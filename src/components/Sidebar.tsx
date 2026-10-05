@@ -18,13 +18,11 @@ import {
   KeyRound,
   ShieldCheck,
   RefreshCw,
-  TrendingUp,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { getEngineHealth, EngineHealthInfo } from "../lib/verifier";
-import { TrendAnalysisCenter } from "./TrendAnalysisCenter";
 
-export type SidebarTab = "batch" | "reputation" | "trends" | "archive" | "engine";
+export type SidebarTab = "batch" | "reputation" | "archive" | "engine";
 
 interface SidebarProps {
   isOpen: boolean;
@@ -36,73 +34,52 @@ interface SidebarProps {
   onClearHistory: () => void;
   onRunBatchItem: (claimText: string, targetUrl: string) => Promise<void>;
   isProcessingBatch?: boolean;
-  onVerifySampleClaim?: (claimText: string) => void;
 }
 
-// Reputable domain registry dataset for Evidence Graph & Reputation Intelligence
-const REPUTATION_REGISTRY = [
+// A fixed reference list of fact-checking outlets. It is a convenience list only: the
+// verification engine does not consult it, and nothing about these outlets is scored here.
+const REFERENCE_OUTLETS = [
   {
     domain: "reuters.com",
     name: "Reuters Fact Check",
-    type: "Wire Service / Fact-Checker",
-    trustScore: 98,
-    status: "Verified High-Trust",
-    trackRecord: "IFCN Signatory. Primary wire source with strict multi-source verification.",
-    clusterTags: ["International", "State Elections", "Crisis Monitoring"],
+    type: "Wire service / fact-checker",
+    clusterTags: ["International", "Elections", "Crisis Monitoring"],
   },
   {
     domain: "apnews.com",
-    name: "Associated Press AP Verify",
-    type: "Wire Service / Fact-Checker",
-    trustScore: 97,
-    status: "Verified High-Trust",
-    trackRecord: "IFCN Signatory. Original reporting with strict cryptographic provenance protocols.",
+    name: "AP Fact Check",
+    type: "Wire service / fact-checker",
     clusterTags: ["Elections", "Breaking News", "Conflict Zones"],
   },
   {
     domain: "altnews.in",
     name: "Alt News India",
-    type: "Independent OSINT Fact-Checker",
-    trustScore: 94,
-    status: "Verified Independent",
-    trackRecord: "Pioneering Indian fact-checking organization specializing in communal misinformation and video geolocation.",
-    clusterTags: ["Subcontinent Misinformation", "Video Forensics", "Religious Claims"],
+    type: "Independent fact-checker",
+    clusterTags: ["India", "Video Geolocation", "Communal Claims"],
   },
   {
     domain: "boomlive.in",
     name: "BOOM Live",
-    type: "Independent Fact-Checker",
-    trustScore: 93,
-    status: "Verified Independent",
-    trackRecord: "IFCN Accredited. Rigorous reverse-image search and ground reporting corroboration.",
+    type: "Independent fact-checker",
     clusterTags: ["Viral Rumors", "Health Claims", "Doctored Footage"],
   },
   {
     domain: "pib.gov.in",
     name: "PIB Fact Check (Government of India)",
-    type: "Official Government Press Bureau",
-    trustScore: 88,
-    status: "Official Record",
-    trackRecord: "Official releases and policy refutations. High utility for administrative notifications.",
-    clusterTags: ["Government Schemes", "Official Gazette", "Statutory Orders"],
+    type: "Government press bureau",
+    clusterTags: ["Government Schemes", "Official Notifications"],
   },
   {
     domain: "snopes.com",
-    name: "Snopes Media Group",
-    type: "Urban Legend & Rumor Fact-Checker",
-    trustScore: 91,
-    status: "Verified Independent",
-    trackRecord: "Oldest online fact-checking site, extensive repository of recurring urban legends and meme variants.",
-    clusterTags: ["Urban Legends", "Satire Misinterpretation", "AI Images"],
+    name: "Snopes",
+    type: "Rumor and urban-legend fact-checker",
+    clusterTags: ["Urban Legends", "Satire", "AI Images"],
   },
   {
     domain: "bbc.com/news",
     name: "BBC Verify",
-    type: "Public Broadcaster / OSINT Team",
-    trustScore: 96,
-    status: "Verified High-Trust",
-    trackRecord: "Dedicated open source intelligence team utilizing satellite imagery, shadows, and metadata analysis.",
-    clusterTags: ["Satellite Geolocation", "War Crimes Investigation", "Deepfake Audio"],
+    type: "Public broadcaster / open-source investigations",
+    clusterTags: ["Satellite Geolocation", "Conflict Investigation", "Audio Deepfakes"],
   },
 ];
 
@@ -116,7 +93,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClearHistory,
   onRunBatchItem,
   isProcessingBatch = false,
-  onVerifySampleClaim,
 }) => {
   // Batch verification state
   const [batchItems, setBatchItems] = useState<
@@ -269,13 +245,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return matchesQuery && matchesVerdict;
   });
 
-  const filteredRegistry = REPUTATION_REGISTRY.filter((r) => {
+  const filteredRegistry = REFERENCE_OUTLETS.filter((r) => {
     if (!repQuery.trim()) return true;
     const q = repQuery.toLowerCase();
     return (
       r.domain.toLowerCase().includes(q) ||
       r.name.toLowerCase().includes(q) ||
-      r.trackRecord.toLowerCase().includes(q) ||
+      r.type.toLowerCase().includes(q) ||
       r.clusterTags.some((t) => t.toLowerCase().includes(q))
     );
   });
@@ -316,11 +292,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sliding Drawer Panel */}
       <aside
-        className={`fixed top-0 left-0 bottom-0 ${
-          activeTab === "trends"
-            ? "w-full sm:w-[580px] md:w-[680px] lg:w-[740px]"
-            : "w-full sm:w-96 md:w-[440px]"
-        } bg-[#FDFBF7] dark:bg-[#1E1B18] border-r border-[#E6E1DA] dark:border-[#2C2824] z-50 flex flex-col shadow-2xl transition-all duration-300 ease-in-out ${
+        className={`fixed top-0 left-0 bottom-0 w-full sm:w-96 md:w-[440px] bg-[#FDFBF7] dark:bg-[#1E1B18] border-r border-[#E6E1DA] dark:border-[#2C2824] z-50 flex flex-col shadow-2xl transition-all duration-300 ease-in-out ${
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label="OSINT Navigation Sidebar"
@@ -368,20 +340,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }`}
           >
             <Globe className="w-3.5 h-3.5 shrink-0" />
-            <span>Reputation</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeTab("trends")}
-            className={`flex-1 py-1.5 px-1.5 rounded-lg font-medium transition-all text-center flex items-center justify-center gap-1 cursor-pointer ${
-              activeTab === "trends"
-                ? "bg-white dark:bg-[#1E1B18] text-[#2D2A26] dark:text-[#EDE8E1] shadow-xs"
-                : "text-[#7D756D] dark:text-neutral-400 hover:text-[#2D2A26]"
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5 shrink-0 text-[#3E664C] dark:text-emerald-400" />
-            <span>Trends</span>
+            <span>Outlets</span>
           </button>
 
           <button
@@ -426,7 +385,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </span>
                 </div>
                 <p className="text-[#7D756D] dark:text-neutral-400 text-[11px] leading-relaxed">
-                  Queue multiple claims or upload a CSV file to execute automated sequential OSINT verifications with the FastAPI cascade.
+                  Queue multiple claims or upload a CSV file. Each one is sent to the verification server in turn.
                 </p>
 
                 {/* CSV Import Button */}
@@ -553,21 +512,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          {/* TAB 2: EVIDENCE GRAPH & REPUTATION INTELLIGENCE */}
+          {/* TAB 2: REFERENCE LIST OF FACT-CHECKING OUTLETS */}
           {activeTab === "reputation" && (
             <div className="space-y-4">
               <div className="p-3 bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl text-xs space-y-2">
                 <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] uppercase tracking-wider text-[10px] block">
-                  Domain Trust &amp; Narrative Intelligence
+                  Fact-Checking Outlets (Reference List)
                 </span>
                 <p className="text-[#7D756D] dark:text-neutral-400 text-[11px] leading-relaxed">
-                  Cryptographically audited news agencies, fact-checkers, and registry sources cross-referenced by the Truth Weaver engine.
+                  A fixed list of outlets you can consult yourself. The verification engine does not use this list, and this app does not score or audit these outlets.
                 </p>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#7D756D] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Search publisher or narrative..."
+                    placeholder="Search outlet or topic..."
                     value={repQuery}
                     onChange={(e) => setRepQuery(e.target.value)}
                     className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] text-[#2D2A26] dark:text-[#EDE8E1] text-xs outline-none focus:border-[#9FBEAA]"
@@ -581,27 +540,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     key={reg.domain}
                     className="p-3.5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-2 shadow-xs"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h4 className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                          {reg.name}
-                        </h4>
-                        <span className="font-mono text-[11px] text-[#3E664C] dark:text-emerald-400">
-                          {reg.domain}
-                        </span>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span className="font-mono font-bold text-sm text-[#2D2A26] dark:text-[#EDE8E1]">
-                          {reg.trustScore}%
-                        </span>
-                        <span className="block text-[9px] uppercase tracking-wider font-semibold text-emerald-600 dark:text-emerald-400">
-                          Trust Rating
-                        </span>
-                      </div>
+                    <div>
+                      <h4 className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
+                        {reg.name}
+                      </h4>
+                      <span className="font-mono text-[11px] text-[#3E664C] dark:text-emerald-400">
+                        {reg.domain}
+                      </span>
                     </div>
 
                     <p className="text-[#7D756D] dark:text-neutral-400 text-[11px] leading-relaxed">
-                      {reg.trackRecord}
+                      {reg.type}
                     </p>
 
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -620,27 +569,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          {/* TAB 3: DISINFORMATION TREND & PROPAGATION INTELLIGENCE */}
-          {activeTab === "trends" && (
-            <div className="space-y-4">
-              <TrendAnalysisCenter
-                onVerifySampleClaim={(claimText) => {
-                  onClose();
-                  if (onVerifySampleClaim) {
-                    onVerifySampleClaim(claimText);
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          {/* TAB 4: VERIFICATION ARCHIVE (HISTORY) */}
+          {/* TAB 3: VERIFICATION ARCHIVE (HISTORY) */}
           {activeTab === "archive" && (
             <div className="space-y-4">
               <div className="p-3 bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl text-xs space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] uppercase tracking-wider text-[10px]">
-                    Audited Dossier History
+                    Saved Results (This Browser)
                   </span>
                   {(history || []).length > 0 && (
                     <button
@@ -657,7 +592,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Search className="w-3.5 h-3.5 text-[#7D756D] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Search past claims or fingerprints..."
+                    placeholder="Search past claims or request IDs..."
                     value={historySearch}
                     onChange={(e) => setHistorySearch(e.target.value)}
                     className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] text-[#2D2A26] dark:text-[#EDE8E1] text-xs outline-none focus:border-[#9FBEAA]"
@@ -691,9 +626,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="space-y-2.5">
                   {filteredHistory.map((item, idx) => {
                     const ov = item.data?.overall_verdict;
-                    const verdict = ov?.verdict_label || "Unverified";
-                    const scope = ov?.scope || "Assertion Verification";
-                    const confidence = item.data?.scores?.overall_confidence_percent ?? 50;
+                    const verdict = item.is_fallback ? "Not checked" : ov?.verdict_label || "Unverified";
+                    const scope = ov?.scope || "(no claim text)";
+                    const confidence = item.data?.scores?.overall_confidence_percent;
                     const fingerprint = item.fingerprint || "unrecorded";
 
                     return (
@@ -713,9 +648,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           >
                             {verdict}
                           </span>
-                          <span className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
-                            {confidence}% Conf.
-                          </span>
+                          {typeof confidence === "number" && (
+                            <span className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
+                              {confidence}% Conf.
+                            </span>
+                          )}
                         </div>
 
                         <p className="text-xs font-medium text-[#2D2A26] dark:text-[#EDE8E1] line-clamp-2 leading-snug group-hover:text-[#3E664C] dark:group-hover:text-emerald-400 transition-colors">
@@ -724,10 +661,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                         <div className="flex items-center justify-between text-[10px] font-mono text-[#7D756D] dark:text-neutral-500 pt-1 border-t border-[#F4F1EC] dark:border-neutral-800">
                           <span className="truncate max-w-[180px]">
-                            SHA: {fingerprint.slice(0, 16)}...
+                            ID: {fingerprint.slice(0, 16)}...
                           </span>
                           <span className="flex items-center gap-1 text-[#3E664C] dark:text-emerald-400 font-sans font-medium">
-                            Load Dossier <ArrowUpRight className="w-3 h-3" />
+                            Open Result <ArrowUpRight className="w-3 h-3" />
                           </span>
                         </div>
                       </div>
@@ -738,140 +675,158 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          {/* TAB 4: ENGINE CASCADE & KEY POOL INTELLIGENCE */}
+          {/* TAB 4: ENGINE (everything here is read from GET /api/health) */}
           {activeTab === "engine" && (
             <div className="space-y-4">
               <div className="p-3 bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl text-xs space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] uppercase tracking-wider text-[10px] block">
-                    Resilient Cascade Engine
+                    Verification Cascade
                   </span>
                   <button
                     type="button"
                     onClick={refreshHealth}
                     disabled={isLoadingHealth}
                     className="p-1 text-[#7D756D] hover:text-[#2D2A26] dark:text-neutral-400 dark:hover:text-neutral-200 rounded hover:bg-[#F4F1EC] dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                    title="Refresh Key Status"
+                    title="Ask the server again"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isLoadingHealth ? "animate-spin" : ""}`} />
                   </button>
                 </div>
                 <p className="text-[#7D756D] dark:text-neutral-400 text-[11px] leading-relaxed">
-                  Truth Weaver utilizes automatic cross-account key rotation and a multi-tier model fallback sequence.
+                  The server tries each tier in order and falls through to the next when a tier has no key or fails. Key counts and model lists below are reported by the server.
                 </p>
               </div>
 
-              {/* TIER 1: GOOGLE GEMINI */}
-              <div className="p-3.5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-2.5 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <h4 className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                      Tier 1: Google Gemini
-                    </h4>
-                  </div>
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 font-semibold">
-                    {engineHealth?.gemini_keys_available ?? 0} Keys Active
-                  </span>
+              {!engineHealth ? (
+                <div className="p-4 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs text-[#7D756D] dark:text-neutral-400 flex items-center gap-2">
+                  {isLoadingHealth ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Asking the server...</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                      <span>The server did not answer, so its configuration is unknown.</span>
+                    </>
+                  )}
                 </div>
+              ) : (
+                <>
+                  {[
+                    { title: "Tier 1: Google Gemini", keys: engineHealth.gemini_keys_available, models: engineHealth.models?.gemini },
+                    { title: "Tier 2: Groq", keys: engineHealth.groq_keys_available, models: engineHealth.models?.groq },
+                    { title: "Tier 3: OpenRouter", keys: engineHealth.openrouter_keys_available, models: engineHealth.models?.openrouter },
+                  ].map((tier) => (
+                    <div
+                      key={tier.title}
+                      className="p-3.5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-2.5 shadow-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-1.5">
+                          <ShieldCheck
+                            className={`w-4 h-4 ${tier.keys > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-neutral-400"}`}
+                          />
+                          <h4 className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{tier.title}</h4>
+                        </div>
+                        <span
+                          className={`font-mono text-[11px] px-2 py-0.5 rounded-full border font-semibold ${
+                            tier.keys > 0
+                              ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                              : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border-neutral-200 dark:border-neutral-700"
+                          }`}
+                        >
+                          {tier.keys > 0 ? `${tier.keys} key${tier.keys === 1 ? "" : "s"} configured` : "No key (tier skipped)"}
+                        </span>
+                      </div>
 
-                <div className="space-y-1.5 pt-1 border-t border-[#F4F1EC] dark:border-neutral-800">
-                  <span className="text-[10px] uppercase font-semibold text-[#7D756D] dark:text-neutral-400 block">
-                    Active Model Fallback Order
-                  </span>
-                  <div className="space-y-1 font-mono text-[11px]">
-                    <div className="flex items-center gap-2 text-[#2D2A26] dark:text-[#EDE8E1]">
-                      <span className="w-4 h-4 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 flex items-center justify-center text-[10px] font-bold">1</span>
-                      <span className="font-semibold">gemini-3.8-flash</span>
-                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans ml-auto">Primary</span>
+                      <div className="space-y-1.5 pt-1 border-t border-[#F4F1EC] dark:border-neutral-800">
+                        <span className="text-[10px] uppercase font-semibold text-[#7D756D] dark:text-neutral-400 block">
+                          Model order
+                        </span>
+                        {tier.models && tier.models.length > 0 ? (
+                          <div className="space-y-1 font-mono text-[11px]">
+                            {tier.models.map((model, idx) => (
+                              <div key={model} className="flex items-center gap-2 text-[#2D2A26] dark:text-[#EDE8E1]">
+                                <span className="w-4 h-4 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 flex items-center justify-center text-[10px] font-bold shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <span className="truncate">{model}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#7D756D] dark:text-neutral-400">Not reported by the server</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 text-[#4A443F] dark:text-neutral-300">
-                      <span className="w-4 h-4 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 flex items-center justify-center text-[10px] font-bold">2</span>
-                      <span>gemini-3.7-flash</span>
-                      <span className="text-[10px] text-[#7D756D] font-sans ml-auto">Fallback 1</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[#4A443F] dark:text-neutral-300">
-                      <span className="w-4 h-4 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 flex items-center justify-center text-[10px] font-bold">3</span>
-                      <span>gemini-3.6-flash</span>
-                      <span className="text-[10px] text-[#7D756D] font-sans ml-auto">Fallback 2</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[#7D756D] dark:text-neutral-400">
-                      <span className="w-4 h-4 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-500 flex items-center justify-center text-[10px]">4</span>
-                      <span>gemini-flash-latest / lite</span>
-                      <span className="text-[10px] text-[#7D756D] font-sans ml-auto">Failsafe</span>
+                  ))}
+
+                  {/* Search, sensors and media tools */}
+                  <div className="p-3.5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-2 shadow-xs">
+                    <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] uppercase tracking-wider text-[10px] block">
+                      Search, Sensors &amp; Media Tools
+                    </span>
+                    <div className="divide-y divide-[#F4F1EC] dark:divide-neutral-800">
+                      {[
+                        {
+                          name: "Tavily search",
+                          note: "Live web search (tried first)",
+                          value: engineHealth.tavily_keys_available > 0 ? `${engineHealth.tavily_keys_available} key(s)` : "No key",
+                          on: engineHealth.tavily_keys_available > 0,
+                        },
+                        {
+                          name: "SerpAPI search",
+                          note: "Live Google search (fallback)",
+                          value: engineHealth.serpapi_keys_available > 0 ? `${engineHealth.serpapi_keys_available} key(s)` : "No key",
+                          on: engineHealth.serpapi_keys_available > 0,
+                        },
+                        {
+                          name: "Sightengine",
+                          note: "AI-generated / deepfake scores for media URLs",
+                          value: engineHealth.sightengine_configured === undefined ? "Unknown" : engineHealth.sightengine_configured ? "Configured" : "Not configured",
+                          on: Boolean(engineHealth.sightengine_configured),
+                        },
+                        {
+                          name: "Resemble AI",
+                          note: "Synthetic-voice score for video URLs",
+                          value: engineHealth.resemble_configured === undefined ? "Unknown" : engineHealth.resemble_configured ? "Configured" : "Not configured",
+                          on: Boolean(engineHealth.resemble_configured),
+                        },
+                        {
+                          name: "ffmpeg",
+                          note: "Samples frames from linked videos",
+                          value: engineHealth.ffmpeg_available === undefined ? "Unknown" : engineHealth.ffmpeg_available ? "Found" : "Not found",
+                          on: Boolean(engineHealth.ffmpeg_available),
+                        },
+                        {
+                          name: "ffprobe",
+                          note: "Reads duration, fps, resolution, codec of uploads",
+                          value: engineHealth.ffprobe_available === undefined ? "Unknown" : engineHealth.ffprobe_available ? "Found" : "Not found",
+                          on: Boolean(engineHealth.ffprobe_available),
+                        },
+                      ].map((row) => (
+                        <div key={row.name} className="flex items-center justify-between gap-2 py-2 first:pt-1 last:pb-0">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] block">{row.name}</span>
+                            <span className="text-[10px] text-[#7D756D] dark:text-neutral-400">{row.note}</span>
+                          </div>
+                          <span
+                            className={`font-mono text-[10px] px-2 py-0.5 rounded font-semibold shrink-0 ${
+                              row.on
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400"
+                                : "bg-[#F4F1EC] dark:bg-neutral-800 text-[#4A443F] dark:text-neutral-300"
+                            }`}
+                          >
+                            {row.value}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                </div>
-              </div>
-
-              {/* TIER 2 & 3: GROQ & OPENROUTER */}
-              <div className="grid grid-cols-2 gap-2">
-                <div className="p-3 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-1.5 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                      Tier 2: Groq
-                    </span>
-                    <span className="font-mono text-[10px] font-bold text-[#3E664C] dark:text-emerald-400">
-                      {engineHealth?.groq_keys_available ?? 0} Keys
-                    </span>
-                  </div>
-                  <p className="text-[10px] font-mono text-[#7D756D] dark:text-neutral-400">
-                    qwen/qwen3.8-27b
-                    <br />
-                    openai/gpt-oss-20b
-                  </p>
-                </div>
-
-                <div className="p-3 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-1.5 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                      Tier 3: OpenRouter
-                    </span>
-                    <span className="font-mono text-[10px] font-bold text-[#3E664C] dark:text-emerald-400">
-                      {engineHealth?.openrouter_keys_available ?? 0} Keys
-                    </span>
-                  </div>
-                  <p className="text-[10px] font-mono text-[#7D756D] dark:text-neutral-400 truncate">
-                    deepseek-chat
-                  </p>
-                </div>
-              </div>
-
-              {/* GROUNDING & SEARCH CORROBORATION */}
-              <div className="p-3.5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs space-y-2 shadow-xs">
-                <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] uppercase tracking-wider text-[10px] block">
-                  Live Web Grounding Engines
-                </span>
-                <div className="space-y-2 pt-1">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] block">
-                        Tavily OSINT Search
-                      </span>
-                      <span className="text-[10px] text-[#7D756D] dark:text-neutral-400">
-                        Primary contextual web crawling
-                      </span>
-                    </div>
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#F4F1EC] dark:bg-neutral-800 text-[#4A443F] dark:text-neutral-300 font-semibold">
-                      {engineHealth?.tavily_keys_available ?? 0} Keys
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1 border-t border-[#F4F1EC] dark:border-neutral-800">
-                    <div>
-                      <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] block">
-                        SerpAPI Google Search
-                      </span>
-                      <span className="text-[10px] text-[#7D756D] dark:text-neutral-400">
-                        Live Google search corroboration
-                      </span>
-                    </div>
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#F4F1EC] dark:bg-neutral-800 text-[#4A443F] dark:text-neutral-300 font-semibold">
-                      {engineHealth?.serpapi_keys_available ?? 0} Keys
-                    </span>
-                  </div>
-                </div>
-              </div>
+                </>
+              )}
 
               {/* MULTI-KEY ROTATION NOTE */}
               <div className="p-3 rounded-xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/50 dark:bg-blue-950/20 text-xs space-y-1.5">
@@ -880,7 +835,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span>Adding &amp; Rotating API Keys</span>
                 </div>
                 <p className="text-blue-800/80 dark:text-blue-300/70 text-[11px] leading-relaxed">
-                  You can provide multiple keys per provider (separated by commas or newlines) in your project environment settings. If any key hits a quota or rate-limit (429/503), the engine automatically rotates to your next healthy key.
+                  Keys are read from the server&apos;s environment (see .env.example). Several keys per provider can be given, separated by commas or newlines; when one fails the server moves on to the next.
                 </p>
               </div>
             </div>

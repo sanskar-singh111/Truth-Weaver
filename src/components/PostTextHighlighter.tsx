@@ -28,8 +28,9 @@ interface TextSpan {
 }
 
 /**
- * Intelligent parser that identifies false, contradicted, or misleading segments
- * within the post text based on atomic claims, text audit, and overall verdict.
+ * Finds the segments of the post text that the model flagged as false or misleading,
+ * from its text audit and its Contradicted / Misleading atomic claims. It never picks a
+ * sentence on its own: with nothing flagged, nothing is highlighted.
  */
 export function extractIncorrectSegments(
   text: string,
@@ -107,29 +108,6 @@ export function extractIncorrectSegments(
               });
             }
           }
-        }
-      }
-    }
-  }
-
-  // 4. Fallback if overall verdict is Contradicted or Misleading but no atomic match
-  if (foundSegments.length === 0 && !isOverallSupported) {
-    if (ov.verdict_label === "Contradicted" || ov.verdict_label === "Misleading") {
-      // If the post has 1-3 sentences, flag the main assertion sentence
-      const sentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
-      for (const sent of sentences) {
-        const trimmed = sent.trim();
-        // Skip obvious boilerplate clickbait wrappers like "🚨 BREAKING:" or "Watch before it's taken down!"
-        if (/^(🚨|⚡|⚠️|watch before|share before|unbelievable photo)/i.test(trimmed) && trimmed.length < 25) {
-          continue;
-        }
-        if (trimmed.length > 20) {
-          foundSegments.push({
-            segment_text: trimmed,
-            issue: ov.what_is_disputed_or_needs_context || ov.takeaway || "Refuted by corroborating investigative intelligence.",
-            verdict: ov.verdict_label,
-          });
-          break; // Flag primary claim sentence
         }
       }
     }
@@ -262,6 +240,7 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
       postText ||
       result.data.social_context?.original_post_content ||
       result.social_context?.original_post_content ||
+      result.submitted_claim ||
       result.data.overall_verdict.scope ||
       ""
     ).trim();
@@ -275,6 +254,9 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
     return buildHighlightedSpans(text, segments);
   }, [text, segments]);
 
+  // Overlapping segments merge into one highlight, so count the highlights themselves
+  const highlightedCount = spans.filter((span) => span.isIncorrect).length;
+
   const handleCopy = () => {
     if (!text) return;
     navigator.clipboard.writeText(text);
@@ -283,6 +265,21 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
   };
 
   if (!text) return null;
+
+  // What can honestly be said when nothing is highlighted: only a Supported verdict
+  // means the text was found accurate.
+  const verdictLabel = result.data.overall_verdict.verdict_label;
+  const isSupported = !result.is_fallback && verdictLabel === "Supported";
+  const noFlagBadge = result.is_fallback
+    ? "Not checked"
+    : isSupported
+    ? "Accurate"
+    : "No specific false statement identified";
+  const noFlagSummary = result.is_fallback
+    ? "No model checked this text, so nothing is highlighted."
+    : isSupported
+    ? "Rated Supported. No statement was flagged as false."
+    : `Rated ${verdictLabel} overall. No specific statement was flagged as false, so nothing is highlighted.`;
 
   return (
     <div
@@ -300,13 +297,17 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
             className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
               hasInaccuracies
                 ? "bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800"
-                : "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
+                : isSupported
+                ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
+                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700"
             }`}
           >
             {hasInaccuracies ? (
               <Highlighter className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-            ) : (
+            ) : isSupported ? (
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Info className="w-4 h-4" />
             )}
           </div>
           <div>
@@ -317,16 +318,22 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
                   Inaccuracies Flagged
                 </span>
               ) : (
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono font-semibold">
-                  Accurate
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold ${
+                    isSupported
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : "bg-neutral-500/15 text-neutral-600 dark:text-neutral-300"
+                  }`}
+                >
+                  {noFlagBadge}
                 </span>
               )}
             </h4>
             <p className="text-[11px] text-[#7D756D] dark:text-neutral-400">
               {subtitle ||
                 (hasInaccuracies
-                  ? "False and contradicted assertions are highlighted in red below"
-                  : "All statements in post text verified accurate — normal text color preserved")}
+                  ? "Statements the model flagged as false or misleading are highlighted in red below"
+                  : noFlagSummary)}
             </p>
           </div>
         </div>
@@ -374,11 +381,11 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
               onClick={() =>
                 setActiveHighlight({
                   segment_text: span.text,
-                  issue: span.issue || "Identified as factually false or misleading.",
-                  verdict: span.verdict || "Contradicted",
+                  issue: span.issue || "No explanation was provided.",
+                  verdict: span.verdict || "Flagged",
                 })
               }
-              title={`Click to view debunk: ${span.issue || "Factually false or misleading statement"}`}
+              title={`Click to view why this was flagged: ${span.issue || "no explanation provided"}`}
               className="bg-rose-500/25 hover:bg-rose-500/35 dark:bg-rose-500/35 dark:hover:bg-rose-500/45 text-rose-950 dark:text-rose-100 border-b-2 border-rose-600 dark:border-rose-400 px-1 py-0.5 rounded-xs font-semibold cursor-pointer transition-all duration-150 inline-block my-0.5"
             >
               {span.text}
@@ -394,9 +401,9 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-bold uppercase tracking-wider text-[11px]">
               <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-              <span>Why This Statement is Wrong:</span>
+              <span>Why This Statement Was Flagged:</span>
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-600 text-white">
-                {activeHighlight.verdict?.toUpperCase() || "REFUTED"}
+                {activeHighlight.verdict?.toUpperCase() || "FLAGGED"}
               </span>
             </div>
             <button
@@ -411,7 +418,7 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
             "{activeHighlight.segment_text}"
           </p>
           <p className="text-rose-800 dark:text-rose-300 text-xs leading-relaxed font-sans">
-            <strong>Debunk Finding:</strong> {activeHighlight.issue}
+            <strong>Model&apos;s explanation:</strong> {activeHighlight.issue}
           </p>
         </div>
       )}
@@ -423,24 +430,29 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
             <>
               <div className="flex items-center gap-1.5">
                 <span className="inline-block w-3.5 h-3 bg-rose-500/30 border-b-2 border-rose-600 rounded-xs" />
-                <span className="font-medium text-rose-700 dark:text-rose-400">Red Highlight = What is Wrong</span>
+                <span className="font-medium text-rose-700 dark:text-rose-400">Red highlight = flagged by the model</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="inline-block w-3.5 h-3 bg-[#E6E1DA] dark:bg-neutral-700 rounded-xs" />
-                <span>Normal Text = Factual Context / Uncontested</span>
+                <span>Normal text = not flagged</span>
               </div>
             </>
-          ) : (
+          ) : isSupported ? (
             <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Everything is verified right — text kept normal colored.</span>
+              <span>{noFlagSummary}</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5" />
+              <span>{noFlagSummary}</span>
             </div>
           )}
         </div>
 
-        {hasInaccuracies && (
+        {hasInaccuracies && highlightedCount > 0 && (
           <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
-            {segments.length} inaccurate assertion{segments.length === 1 ? "" : "s"} highlighted
+            {highlightedCount} flagged passage{highlightedCount === 1 ? "" : "s"} highlighted
           </span>
         )}
       </div>

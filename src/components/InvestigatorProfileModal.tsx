@@ -5,7 +5,6 @@ import {
   Shield,
   ShieldCheck,
   Award,
-  Key,
   Check,
   Save,
   RotateCcw,
@@ -102,7 +101,7 @@ export const InvestigatorProfileModal: React.FC<InvestigatorProfileModalProps> =
                 Investigator Credentials & Profile
               </h3>
               <p className="text-[11px] text-[#7D756D] dark:text-neutral-400">
-                Cryptographic attribution & analyst identity
+                Analyst name and details, saved in this browser only
               </p>
             </div>
           </div>
@@ -224,20 +223,11 @@ export const InvestigatorProfileModal: React.FC<InvestigatorProfileModalProps> =
               </div>
             </div>
 
-            {/* Cryptographic Key Details Readout */}
-            <div className="p-3 rounded-lg bg-[#F8F6F1] dark:bg-[#201D19] border border-[#E6E1DA] dark:border-[#2C2824] space-y-1 text-[11px]">
+            {/* Real count of results saved in this browser */}
+            <div className="p-3 rounded-lg bg-[#F8F6F1] dark:bg-[#201D19] border border-[#E6E1DA] dark:border-[#2C2824] text-[11px]">
               <div className="flex items-center justify-between">
-                <span className="text-[#7D756D] dark:text-neutral-400 flex items-center gap-1.5 font-medium">
-                  <Key className="w-3 h-3 text-[#3E664C] dark:text-emerald-400" />
-                  Assigned Public Signing Key
-                </span>
-                <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  ed25519_pk_{formData.name.toLowerCase().replace(/[^a-z0-9]/g, "")}_9a8f
-                </span>
-              </div>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[#7D756D] dark:text-neutral-400">Total Audited Dossiers:</span>
-                <span className="font-semibold">{historyCount + 4} verified cases</span>
+                <span className="text-[#7D756D] dark:text-neutral-400">Results saved in this browser:</span>
+                <span className="font-semibold">{historyCount}</span>
               </div>
             </div>
 

@@ -9,8 +9,8 @@ interface VerificationNodeGraphProps {
 
 export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ result }) => {
   const [selectedNode, setSelectedNode] = useState<NodeId | null>("claim_core");
-  const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "W7890";
-  const sourcesCount = result.sources?.length || 4;
+  const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "";
+  const sourcesCount = result.sources?.length ?? 0;
 
   const handleNodeClick = (node: NodeId) => {
     setSelectedNode((prev) => (prev === node ? null : node));
@@ -23,20 +23,20 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
         <div className="flex items-center gap-2">
           <Network className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />
           <span className="text-xs font-medium text-[#2D2A26] dark:text-[#EDE8E1] tracking-tight">
-            Verification Topology & Corroboration Clusters
+            What Went Into This Result
           </span>
         </div>
         <div className="flex items-center gap-1 text-[11px] text-[#7D756D] dark:text-neutral-400">
           <Info className="w-3 h-3" />
-          <span>Click any node to inspect sub-telemetry</span>
+          <span>Click a node for details</span>
         </div>
       </div>
 
-      {/* Visual Canvas matching the editorial reference image */}
+      {/* Three clusters: what was retrieved, the claim and the model that answered, and the media checks */}
       <div className="relative w-full overflow-hidden rounded-xl bg-gradient-to-b from-[#FDFBF7]/90 via-white/60 to-[#F4F1EC]/40 dark:from-[#1E1B18] dark:via-[#181614] dark:to-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] p-4 sm:p-6 shadow-xs">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center justify-items-center">
           
-          {/* Cluster 1: Left - Evidence Ingestion & Provenance */}
+          {/* Cluster 1: Left - Evidence Retrieval (live web search and listed sources) */}
           <div className="flex flex-col items-center text-center group w-full">
             <div className="relative w-44 h-44 sm:w-52 sm:h-52 flex items-center justify-center">
               {/* Radiating branches SVG */}
@@ -58,21 +58,21 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Center Golden Orb */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
+                onClick={() => handleNodeClick("web_search")}
                 className="relative z-10 w-11 h-11 rounded-full bg-gradient-to-br from-[#F5EADA] via-[#DCB585] to-[#AC7A36] shadow-[0_0_20px_rgba(220,181,133,0.55)] flex items-center justify-center cursor-pointer hover:scale-110 active:scale-95 transition-transform"
-                title="Inspect Ingestion Subsystem"
+                title="Live web search"
               >
                 <div className="w-4 h-4 rounded-full bg-white/40 blur-[1px]" />
               </button>
 
-              {/* Satellite Node 1: Fact-Check API (Diamond) */}
+              {/* Satellite Node 1: Live web search (Diamond) */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
+                onClick={() => handleNodeClick("web_search")}
                 className={`absolute top-6 left-6 p-1.5 rounded-full cursor-pointer transition-transform hover:scale-125 ${
-                  selectedNode === "fact_check_api" ? "ring-2 ring-[#9FBEAA] ring-offset-2 dark:ring-offset-neutral-900" : ""
+                  selectedNode === "web_search" ? "ring-2 ring-[#9FBEAA] ring-offset-2 dark:ring-offset-neutral-900" : ""
                 }`}
-                title="Google Fact-Check Tools API"
+                title="Live web search"
               >
                 <div className="w-4.5 h-4.5 rotate-45 rounded-xs bg-[#9FBEAA] shadow-[0_0_10px_rgba(159,190,170,0.6)]" />
               </button>
@@ -80,9 +80,9 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 2: Top Diamond Gold */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
+                onClick={() => handleNodeClick("web_search")}
                 className="absolute top-4 left-1/2 -translate-x-1/2 p-1 cursor-pointer transition-transform hover:scale-125"
-                title="Indexed Archival Feeds"
+                title="Live web search"
               >
                 <div className="w-3 h-3 rotate-45 bg-[#DCB585] opacity-80" />
               </button>
@@ -90,21 +90,21 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 3: Glowing Blue Orb */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("c2pa_provenance")}
+                onClick={() => handleNodeClick("sources")}
                 className="absolute top-8 right-8 p-1 cursor-pointer transition-transform hover:scale-125"
-                title="Cryptographic Hash Verification"
+                title="Sources"
               >
                 <div className="w-5 h-5 rounded-full bg-gradient-to-tr from-sky-400 to-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.5)]" />
               </button>
 
-              {/* Satellite Node 4: Mint C2PA */}
+              {/* Satellite Node 4: Sources */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("c2pa_provenance")}
+                onClick={() => handleNodeClick("sources")}
                 className={`absolute bottom-8 right-8 p-1.5 rounded-full cursor-pointer transition-transform hover:scale-125 ${
-                  selectedNode === "c2pa_provenance" ? "ring-2 ring-[#6F987D] ring-offset-2 dark:ring-offset-neutral-900" : ""
+                  selectedNode === "sources" ? "ring-2 ring-[#6F987D] ring-offset-2 dark:ring-offset-neutral-900" : ""
                 }`}
-                title="C2PA Content Credentials"
+                title="Sources"
               >
                 <div className="w-3.5 h-3.5 rounded-full bg-[#6F987D] shadow-[0_0_8px_rgba(111,152,125,0.4)]" />
               </button>
@@ -112,8 +112,9 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 5: Gold Diamond Bottom Left */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
+                onClick={() => handleNodeClick("web_search")}
                 className="absolute bottom-8 left-8 p-1 cursor-pointer transition-transform hover:scale-125"
+                title="Live web search"
               >
                 <div className="w-3 h-3 rotate-45 bg-[#C89552] opacity-70" />
               </button>
@@ -121,26 +122,26 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Direct Node Labels */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
+                onClick={() => handleNodeClick("web_search")}
                 className="absolute -bottom-1 left-2 text-[10px] font-sans font-medium text-[#7D756D] hover:text-[#2D2A26] dark:text-[#9E9589] dark:hover:text-white transition-colors cursor-pointer"
               >
-                Fact-Check API
+                Web Search
               </button>
               <button
                 type="button"
-                onClick={() => handleNodeClick("c2pa_provenance")}
+                onClick={() => handleNodeClick("sources")}
                 className="absolute -bottom-1 right-2 text-[10px] font-sans font-medium text-[#7D756D] hover:text-[#2D2A26] dark:text-[#9E9589] dark:hover:text-white transition-colors cursor-pointer"
               >
-                C2PA Provenance
+                {sourcesCount} {sourcesCount === 1 ? "Source" : "Sources"}
               </button>
             </div>
 
             <p className="mt-2 text-xs font-sans font-medium text-[#7D756D] dark:text-[#9E9589] tracking-tight">
-              Evidence Ingestion & Syndication
+              Search &amp; Sources
             </p>
           </div>
 
-          {/* Cluster 2: Center - Truth Hub (Claim & Satellites) */}
+          {/* Cluster 2: Center - the claim, the model that answered, and the scores it reported */}
           <div className="flex flex-col items-center text-center group w-full">
             <div className="relative w-52 h-52 sm:w-60 sm:h-60 flex items-center justify-center">
               {/* Radiating branches SVG */}
@@ -166,7 +167,7 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
                 className={`relative z-10 w-14 h-14 rounded-full bg-gradient-to-br from-[#FDFBF7] via-[#DCB585] to-[#AC7A36] shadow-[0_0_28px_rgba(220,181,133,0.65)] flex flex-col items-center justify-center border border-white/60 dark:border-white/30 cursor-pointer hover:scale-110 active:scale-95 transition-transform ${
                   selectedNode === "claim_core" ? "ring-4 ring-[#DCB585]/70" : ""
                 }`}
-                title="Inspect Central Claim Core"
+                title="Claim and verdict"
               >
                 <div className="w-5 h-5 rounded-full bg-white/50 blur-[1px]" />
               </button>
@@ -175,75 +176,50 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               <button
                 type="button"
                 onClick={() => handleNodeClick("claim_core")}
-                className="absolute top-[138px] text-center cursor-pointer group-hover:underline"
+                className="absolute top-[138px] sm:top-[156px] text-center cursor-pointer group-hover:underline"
               >
                 <span className="text-[11px] font-mono font-semibold text-[#2D2A26] dark:text-[#EDE8E1] tracking-tight block">
-                  Claim #{claimId}
-                </span>
-                <span className="text-[9px] font-sans text-[#7D756D] dark:text-[#9E9589] block">
-                  (Sept 2026)
+                  {claimId ? `Claim #${claimId}` : "Claim"}
                 </span>
               </button>
 
-              {/* Satellite: Tavily Search Graph Left (Emerald Diamond) */}
+              {/* Satellite: Answering model (Emerald Diamond) */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("tavily_search")}
+                onClick={() => handleNodeClick("answering_model")}
                 className={`absolute top-6 left-8 flex flex-col items-center cursor-pointer transition-transform hover:scale-110 ${
-                  selectedNode === "tavily_search" ? "ring-2 ring-[#6F987D] rounded-lg p-1" : ""
+                  selectedNode === "answering_model" ? "ring-2 ring-[#6F987D] rounded-lg p-1" : ""
                 }`}
-                title="Tavily Real-Time OSINT Search"
+                title="The model that answered"
               >
                 <div className="w-5 h-5 rotate-45 rounded-xs bg-[#6F987D] shadow-[0_0_12px_rgba(111,152,125,0.6)]" />
                 <span className="mt-1.5 text-[9px] font-sans text-[#7D756D] dark:text-[#9E9589] whitespace-nowrap">
-                  Tavily Search Graph
+                  Answering Model
                 </span>
               </button>
 
-              {/* Satellite: Source Reputation db Right (Glowing Blue Orb) */}
+              {/* Satellite: Model-reported scores (Glowing Blue Orb) */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("source_reputation")}
+                onClick={() => handleNodeClick("model_scores")}
                 className={`absolute top-7 right-7 flex flex-col items-center cursor-pointer transition-transform hover:scale-110 ${
-                  selectedNode === "source_reputation" ? "ring-2 ring-sky-400 rounded-lg p-1" : ""
+                  selectedNode === "model_scores" ? "ring-2 ring-sky-400 rounded-lg p-1" : ""
                 }`}
-                title="Source Reputation Database"
+                title="Scores reported by the model"
               >
                 <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-sky-500 via-sky-400 to-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.6)]" />
                 <span className="mt-1 text-[9px] font-sans text-[#7D756D] dark:text-[#9E9589] whitespace-nowrap">
-                  Source Reputation db
-                </span>
-              </button>
-
-              {/* Satellite: Fact Check API (Bottom Left) */}
-              <button
-                type="button"
-                onClick={() => handleNodeClick("fact_check_api")}
-                className="absolute bottom-5 left-5 flex flex-col items-center cursor-pointer hover:text-[#2D2A26] dark:hover:text-white"
-              >
-                <span className="text-[9px] font-sans font-medium text-[#7D756D] dark:text-[#9E9589]">
-                  Fact-Check API
-                </span>
-              </button>
-
-              {/* Satellite: Source Reputation (Bottom Right) */}
-              <button
-                type="button"
-                onClick={() => handleNodeClick("source_reputation")}
-                className="absolute bottom-5 right-5 flex flex-col items-center cursor-pointer hover:text-[#2D2A26] dark:hover:text-white"
-              >
-                <span className="text-[9px] font-sans font-medium text-[#7D756D] dark:text-[#9E9589]">
-                  Independence db
+                  Model Scores
                 </span>
               </button>
             </div>
 
             <p className="mt-2 text-xs font-sans font-medium text-[#2D2A26] dark:text-[#EDE8E1] tracking-tight">
-              Truth Hub (Central Orchestrator)
+              Claim &amp; Verdict
             </p>
           </div>
 
-          {/* Cluster 3: Right - Multimodal Forensics & Cross-Referenced Wire Sources */}
+          {/* Cluster 3: Right - Media Checks (sensor readings and file provenance) */}
           <div className="flex flex-col items-center text-center group w-full">
             <div className="relative w-44 h-44 sm:w-52 sm:h-52 flex items-center justify-center">
               {/* Radiating branches SVG */}
@@ -264,9 +240,9 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Center Golden Orb */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("wire_sources")}
+                onClick={() => handleNodeClick("media_sensors")}
                 className="relative z-10 w-11 h-11 rounded-full bg-gradient-to-br from-[#F5EADA] via-[#DCB585] to-[#AC7A36] shadow-[0_0_20px_rgba(220,181,133,0.55)] flex items-center justify-center cursor-pointer hover:scale-110 active:scale-95 transition-transform"
-                title="Cross-Referenced Wire Outlets"
+                title="Media sensors"
               >
                 <div className="w-4 h-4 rounded-full bg-white/40 blur-[1px]" />
               </button>
@@ -274,11 +250,11 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 1: Green diamond */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("acoustic_ela")}
+                onClick={() => handleNodeClick("media_sensors")}
                 className={`absolute top-7 left-7 p-1 cursor-pointer transition-transform hover:scale-125 ${
-                  selectedNode === "acoustic_ela" ? "ring-2 ring-[#9FBEAA] rounded-full" : ""
+                  selectedNode === "media_sensors" ? "ring-2 ring-[#9FBEAA] rounded-full" : ""
                 }`}
-                title="Acoustic Spectral Analysis"
+                title="Media sensors (Sightengine & Resemble AI)"
               >
                 <div className="w-4.5 h-4.5 rotate-45 rounded-xs bg-[#9FBEAA] shadow-[0_0_10px_rgba(159,190,170,0.5)]" />
               </button>
@@ -286,11 +262,11 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 2: Blue Orb */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("wire_sources")}
+                onClick={() => handleNodeClick("file_provenance")}
                 className={`absolute top-7 right-7 p-1 cursor-pointer transition-transform hover:scale-125 ${
-                  selectedNode === "wire_sources" ? "ring-2 ring-sky-400 rounded-full" : ""
+                  selectedNode === "file_provenance" ? "ring-2 ring-sky-400 rounded-full" : ""
                 }`}
-                title="Wire Corroborators"
+                title="File provenance"
               >
                 <div className="w-5 h-5 rounded-full bg-gradient-to-tr from-sky-400 to-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.5)]" />
               </button>
@@ -298,36 +274,37 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
               {/* Satellite Node 3: Tiny Gold Satellite */}
               <button
                 type="button"
-                onClick={() => handleNodeClick("wire_sources")}
+                onClick={() => handleNodeClick("file_provenance")}
                 className="absolute bottom-7 right-7 p-1 cursor-pointer"
+                title="File provenance"
               >
                 <div className="w-3 h-3 rounded-full bg-[#DCB585] opacity-70" />
               </button>
 
               <button
                 type="button"
-                onClick={() => handleNodeClick("acoustic_ela")}
+                onClick={() => handleNodeClick("media_sensors")}
                 className="absolute -bottom-1 left-4 text-[10px] font-sans font-medium text-[#7D756D] hover:text-[#2D2A26] dark:text-[#9E9589] dark:hover:text-white transition-colors cursor-pointer"
               >
-                Acoustic ELA
+                Media Sensors
               </button>
               <button
                 type="button"
-                onClick={() => handleNodeClick("wire_sources")}
+                onClick={() => handleNodeClick("file_provenance")}
                 className="absolute -bottom-1 right-4 text-[10px] font-sans font-medium text-[#7D756D] hover:text-[#2D2A26] dark:text-[#9E9589] dark:hover:text-white transition-colors cursor-pointer"
               >
-                {sourcesCount} Wire Sources
+                File Provenance
               </button>
             </div>
 
             <p className="mt-2 text-xs font-sans font-medium text-[#7D756D] dark:text-[#9E9589] tracking-tight">
-              Cross-Examined Grounding & Consensus
+              Media Checks
             </p>
           </div>
 
         </div>
 
-        {/* Inline Interactive Telemetry Inspector Drawer */}
+        {/* Inline detail drawer for the selected node */}
         <InteractiveNodeInspector
           selectedNode={selectedNode}
           onClose={() => setSelectedNode(null)}

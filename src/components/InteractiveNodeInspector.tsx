@@ -1,15 +1,15 @@
 import React from "react";
-import { X, ExternalLink, Activity, ShieldCheck, Database, Cpu, ArrowRight } from "lucide-react";
+import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 
 export type NodeId =
-  | "fact_check_api"
-  | "c2pa_provenance"
-  | "tavily_search"
-  | "source_reputation"
   | "claim_core"
-  | "acoustic_ela"
-  | "wire_sources";
+  | "answering_model"
+  | "model_scores"
+  | "web_search"
+  | "sources"
+  | "media_sensors"
+  | "file_provenance";
 
 interface NodeInspectorProps {
   selectedNode: NodeId | null;
@@ -17,6 +17,25 @@ interface NodeInspectorProps {
   result: VerificationResult;
 }
 
+const NEUTRAL_BADGE = "text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 border-neutral-300";
+const GREEN_BADGE = "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300";
+const BLUE_BADGE = "text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 border-sky-300";
+
+// How a C2PA field reads. The server currently never checks C2PA, so this is "Not checked"
+// unless a future server sends a real value; a value such as "Not Embedded" is not a manifest.
+function describeC2pa(value?: string | null): { state: "not_checked" | "absent" | "present"; text: string } {
+  if (!value || !value.trim()) return { state: "not_checked", text: "Not checked" };
+  if (/^\s*(not|no|none|absent|missing)\b|not (embedded|found|present|detected)|no manifest|stripped/i.test(value)) {
+    return { state: "absent", text: value };
+  }
+  return { state: "present", text: value };
+}
+
+/**
+ * Detail drawer for a node of the pipeline graph. Every value comes from the result
+ * returned for this request; anything the server did not measure or receive is
+ * labelled "Not measured" / "Not provided" / "Not checked".
+ */
 export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   selectedNode,
   onClose,
@@ -24,137 +43,171 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
 }) => {
   if (!selectedNode) return null;
 
-  const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "W7890";
-  const scores = result.data?.scores;
-  const ov = result.data?.overall_verdict;
-  const sourcesCount = result.sources?.length || 4;
+  const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "";
+  const scores = result.data.scores;
+  const ov = result.data.overall_verdict;
+  const isFallback = Boolean(result.is_fallback);
+
+  const sources = result.sources || [];
+  const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
+  const modelCitedCount = sources.filter((s) => s.origin === "model-cited").length;
+  const providers = result.grounding?.providers || [];
+
+  const inspection = result.media_inspection;
+  const hasMedia = Boolean(inspection);
+  const sensors = result.data.video_forensics;
+  const anySensorMeasured = Boolean(sensors?.visual_checked || sensors?.acoustic_checked);
+  const fileMeta = result.is_video ? result.backend_vid_data : result.backend_img_data || result.data.image_forensics;
+  const imageMeta = result.backend_img_data || result.data.image_forensics;
+  const c2pa = describeC2pa(imageMeta?.content_credentials_c2pa);
+
+  const percent = (value?: number | null, missing = "Not provided") =>
+    typeof value === "number" ? `${value}%` : missing;
+  const scoreValues = [
+    scores.claim_support_percent,
+    scores.evidence_quality_percent,
+    scores.source_independence_percent,
+    scores.overall_confidence_percent,
+  ];
+  const anyScoreProvided = scoreValues.some((v) => typeof v === "number");
+
+  const modelMediaInput = !inspection
+    ? "No media in this request"
+    : inspection.model_input === "uploaded_file"
+    ? `The uploaded ${inspection.media_kind}`
+    : inspection.model_input === "sampled_frame"
+    ? "One sampled video frame"
+    : "None (media not sent to the model)";
 
   const nodeData: Record<
     NodeId,
     {
       title: string;
-      subsystem: string;
-      latency: string;
       statusBadge: string;
       statusColor: string;
       description: string;
       telemetry: Array<{ label: string; value: string }>;
+      footnote?: string;
       targetSectionId?: string;
     }
   > = {
     claim_core: {
-      title: `Claim Core Hub #${claimId}`,
-      subsystem: "Orchestration & Verification Dispatcher",
-      latency: `${result.duration_seconds}s total`,
-      statusBadge: ov.verdict_label.toUpperCase(),
-      statusColor:
-        ov.verdict_label === "Supported"
-          ? "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300"
-          : ov.verdict_label === "Contradicted"
-          ? "text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-300"
-          : "text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-300",
-      description:
-        "Central evaluation node correlating atomic claims, retrieval weightings, and model consensus.",
+      title: claimId ? `Claim #${claimId}` : "Claim",
+      statusBadge: isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase(),
+      statusColor: isFallback
+        ? NEUTRAL_BADGE
+        : ov.verdict_label === "Supported"
+        ? GREEN_BADGE
+        : ov.verdict_label === "Contradicted"
+        ? "text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-300"
+        : "text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-300",
+      description: isFallback
+        ? "No model answered this request, so there is no verdict to show."
+        : "The claim and the verdict the answering model returned for it.",
       telemetry: [
-        { label: "Fingerprint SHA", value: result.fingerprint.slice(0, 16) + "..." },
-        { label: "Overall Confidence", value: `${scores.overall_confidence_percent}%` },
-        { label: "Engine Cascade", value: result.engine_used },
-        { label: "Evidence Quality", value: `${scores.evidence_quality_percent}%` },
+        { label: "Request ID", value: result.fingerprint ? result.fingerprint.slice(0, 16) + "..." : "Not provided" },
+        { label: "Verdict", value: isFallback ? "Not checked" : ov.verdict_label },
+        { label: "Confidence (model)", value: percent(scores.overall_confidence_percent) },
+        { label: "Claim", value: ov.scope },
       ],
+      footnote: `Total request time: ${result.duration_seconds}s`,
       targetSectionId: "verdict-dossier",
     },
-    tavily_search: {
-      title: "Tavily Real-Time OSINT Search Graph",
-      subsystem: "Dynamic Retrieval Engine",
-      latency: "340ms",
-      statusBadge: "RETRIEVAL ONLINE",
-      statusColor: "text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 border-sky-300",
-      description:
-        "Multi-cluster web search querying authoritative press releases, government repositories, and primary wire feeds.",
+    answering_model: {
+      title: "Answering Model",
+      statusBadge: isFallback ? "NO MODEL ANSWERED" : "ANSWERED",
+      statusColor: isFallback ? NEUTRAL_BADGE : GREEN_BADGE,
+      description: isFallback
+        ? "Every model tier was unavailable or failed, so the server returned its fallback response."
+        : "The model tier that produced this verdict, and what it was given to work with.",
       telemetry: [
-        { label: "Retrieval Coverage", value: `${scores.retrieval_coverage_percent || 92}%` },
-        { label: "Source Relevance", value: `${scores.source_relevance_percent || 94}%` },
-        { label: "Domain Filter Depth", value: "Strict (News, Gov, IFCN FactCheckers)" },
-        { label: "Query Context", value: ov.scope.slice(0, 50) + "..." },
+        { label: "Engine", value: result.engine_used },
+        { label: "Search results given", value: String(retrievedCount) },
+        { label: "Media given", value: modelMediaInput },
+      ],
+      footnote: `Total request time: ${result.duration_seconds}s`,
+    },
+    model_scores: {
+      title: "Model-Reported Scores",
+      statusBadge: anyScoreProvided ? "MODEL ESTIMATES" : "NOT PROVIDED",
+      statusColor: anyScoreProvided ? BLUE_BADGE : NEUTRAL_BADGE,
+      description:
+        "Scores the answering model assigned to its own verdict. They are the model's estimates, not measurements.",
+      telemetry: [
+        { label: "Claim Support", value: percent(scores.claim_support_percent) },
+        { label: "Evidence Quality", value: percent(scores.evidence_quality_percent) },
+        { label: "Source Independence", value: percent(scores.source_independence_percent) },
+        { label: "Overall Confidence", value: percent(scores.overall_confidence_percent) },
+      ],
+      targetSectionId: "section-model-scores",
+    },
+    web_search: {
+      title: "Live Web Search",
+      statusBadge: retrievedCount > 0 ? `${retrievedCount} RETRIEVED` : "NOTHING RETRIEVED",
+      statusColor: retrievedCount > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
+      description:
+        retrievedCount > 0
+          ? "Search results fetched for this request and passed to the model as context."
+          : "No search results were retrieved for this request (no search key configured, or the search returned nothing).",
+      telemetry: [
+        { label: "Results retrieved", value: String(retrievedCount) },
+        { label: "Provider", value: providers.length > 0 ? providers.join(", ") : "None" },
       ],
       targetSectionId: "section-sources",
     },
-    fact_check_api: {
-      title: "Google Fact Check Tools API / ClaimReview",
-      subsystem: "Structured Syndication Registry",
-      latency: "190ms",
-      statusBadge: "REGISTRY HIT",
-      statusColor: "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300",
+    sources: {
+      title: "Sources",
+      statusBadge: `${sources.length} LISTED`,
+      statusColor: sources.length > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
-        "Direct lookup against global Schema.org ClaimReview database for existing verified debunks.",
+        "Retrieved sources came back from the live search. Model-cited sources were written by the model and their links were not checked.",
       telemetry: [
-        { label: "Indexed Records", value: `${sourcesCount} cross-referenced` },
-        { label: "IFCN Accreditation", value: "Verified Signatories" },
-        { label: "Consensus Status", value: ov.verdict_label },
+        { label: "Retrieved by search", value: String(retrievedCount) },
+        { label: "Model-cited (unchecked)", value: String(modelCitedCount) },
+        { label: "Claim Support (model)", value: percent(scores.claim_support_percent) },
       ],
       targetSectionId: "section-sources",
     },
-    source_reputation: {
-      title: "Source Reputation & Trust Registry",
-      subsystem: "Narrative & Provenance Graph",
-      latency: "45ms",
-      statusBadge: `${scores.source_independence_percent}% INDEPENDENCE`,
-      statusColor: "text-[#3E664C] dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300",
+    media_sensors: {
+      title: "Media Sensors (Sightengine & Resemble AI)",
+      statusBadge: !hasMedia ? "N/A (NO MEDIA)" : anySensorMeasured ? "MEASURED" : "NOT CHECKED",
+      statusColor: hasMedia && anySensorMeasured ? GREEN_BADGE : NEUTRAL_BADGE,
       description:
-        "Cross-examines media parentage to protect against circular reporting and coordinated echo chambers.",
+        "AI-generation and deepfake scores from Sightengine and a synthetic-voice score from Resemble AI. They run only when configured and only on media reachable by URL.",
       telemetry: [
-        { label: "Source Independence", value: `${scores.source_independence_percent}%` },
-        { label: "Circular Citation Loops", value: "0 Detected" },
-        { label: "Primary Wire Agencies", value: "Reuters, AP, AltNews, PIB" },
+        { label: "Visual status", value: sensors?.manipulation_status || "Not checked" },
+        {
+          label: "AI-generated score",
+          value: percent(sensors?.visual_analysis?.ai_generated_score_percent, "Not measured"),
+        },
+        {
+          label: "Deepfake score",
+          value: percent(sensors?.visual_analysis?.deepfake_score_percent, "Not measured"),
+        },
+        { label: "Voice status", value: sensors?.voice_clone_likelihood || "Not checked" },
       ],
-      targetSectionId: "section-stance-matrix",
+      targetSectionId: hasMedia ? "section-media-visualizer" : undefined,
     },
-    c2pa_provenance: {
-      title: "C2PA Provenance & Cryptographic Manifest",
-      subsystem: "Asset Integrity Validator",
-      latency: "120ms",
-      statusBadge: result.data.image_forensics?.content_credentials_c2pa ? "MANIFEST DETECTED" : "UNAUTHENTICATED",
-      statusColor: result.data.image_forensics?.content_credentials_c2pa
-        ? "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300"
-        : "text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 border-neutral-300",
+    file_provenance: {
+      title: "File Provenance",
+      statusBadge: !hasMedia
+        ? "N/A (NO MEDIA)"
+        : c2pa.state === "present"
+        ? "MANIFEST DETECTED"
+        : c2pa.state === "absent"
+        ? "NO MANIFEST"
+        : fileMeta?.sha256
+        ? "SHA-256 COMPUTED"
+        : "NOT CHECKED",
+      statusColor: hasMedia && (c2pa.state === "present" || fileMeta?.sha256) ? GREEN_BADGE : NEUTRAL_BADGE,
       description:
-        "Validates hardware C2PA Content Credentials, JUMBF metadata boxes, and SHA-256 binary hash.",
+        "For an uploaded file the server computes its size and SHA-256. It does not read C2PA content credentials or EXIF metadata.",
       telemetry: [
-        { label: "C2PA Credentials", value: result.data.image_forensics?.content_credentials_c2pa || "Not present (Standard for social uploads)" },
-        { label: "EXIF State", value: result.data.image_forensics?.exif_data || "Platform-stripped" },
-        { label: "Perceptual Hash", value: result.data.image_forensics?.perceptual_hash || "fa982187b891823a" },
+        { label: "SHA-256 of file", value: fileMeta?.sha256 ? fileMeta.sha256.slice(0, 16) + "..." : "Not computed" },
+        { label: "C2PA credentials", value: c2pa.text },
+        { label: "EXIF metadata", value: imageMeta?.exif_data || "Not checked" },
       ],
-      targetSectionId: "section-media-visualizer",
-    },
-    acoustic_ela: {
-      title: "Acoustic Spectral & Video ELA Forensics",
-      subsystem: "Multimodal Deepfake Detector",
-      latency: "840ms",
-      statusBadge: result.is_video ? "SPECTRAL AUDIT DONE" : "RESAMPLING CHECKED",
-      statusColor: "text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 border-sky-300",
-      description:
-        "Evaluates 8.4kHz acoustic vocoder cutoffs, phonetic lip sync lag, and Error Level Analysis compression variance.",
-      telemetry: [
-        { label: "Synthesis Likelihood", value: result.data.video_analysis?.[0]?.audio_deepfake_analysis?.overall_synthetic_voice_likelihood || "Low" },
-        { label: "Spectral Inconsistencies", value: result.is_video ? "Vocoder anomalies evaluated" : "ELA baseline within normal variance" },
-        { label: "Context Match", value: `${scores.media_context_match_percent || 90}%` },
-      ],
-      targetSectionId: "section-media-visualizer",
-    },
-    wire_sources: {
-      title: "Cross-Referenced Wire Corroborators",
-      subsystem: "Journalistic Wire Aggregator",
-      latency: "210ms",
-      statusBadge: `${sourcesCount} SOURCES VERIFIED`,
-      statusColor: "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300",
-      description:
-        "Synchronous corroboration across official records, wire archives, and independent fact-checking databases.",
-      telemetry: [
-        { label: "Corroborating Outlets", value: `${sourcesCount} verified publishers` },
-        { label: "Claim Support", value: `${scores.claim_support_percent}%` },
-        { label: "First Release Lag", value: "< 40 mins of initial virality" },
-      ],
-      targetSectionId: "section-sources",
+      targetSectionId: hasMedia ? "section-media-visualizer" : undefined,
     },
   };
 
@@ -172,8 +225,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   return (
     <div className="mt-4 p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#151311] border border-[#C4DACB] dark:border-emerald-900/60 shadow-xs animate-in fade-in duration-200">
       <div className="flex items-start justify-between gap-3 border-b border-[#E6E1DA] dark:border-[#2C2824] pb-2.5">
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-[#3E664C] dark:bg-emerald-400 animate-pulse" />
+        <div className="flex flex-wrap items-center gap-2">
           <h4 className="text-xs font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
             {activeInfo.title}
           </h4>
@@ -208,25 +260,27 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
               <span className="text-[10px] text-[#7D756D] dark:text-neutral-400 font-sans block">
                 {t.label}
               </span>
-              <span className="text-[#2D2A26] dark:text-[#EDE8E1] font-medium truncate block">
+              <span className="text-[#2D2A26] dark:text-[#EDE8E1] font-medium truncate block" title={t.value}>
                 {t.value}
               </span>
             </div>
           ))}
         </div>
 
-        <div className="flex items-center justify-between pt-1 text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
-          <span>Subsystem: {activeInfo.subsystem} • Latency: {activeInfo.latency}</span>
-          {activeInfo.targetSectionId && (
-            <button
-              type="button"
-              onClick={handleScrollToSection}
-              className="text-[#3E664C] dark:text-emerald-400 font-sans font-medium flex items-center gap-1 hover:underline cursor-pointer"
-            >
-              Jump to Dossier Section <ArrowRight className="w-3 h-3" />
-            </button>
-          )}
-        </div>
+        {(activeInfo.footnote || activeInfo.targetSectionId) && (
+          <div className="flex items-center justify-between pt-1 text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
+            <span>{activeInfo.footnote}</span>
+            {activeInfo.targetSectionId && (
+              <button
+                type="button"
+                onClick={handleScrollToSection}
+                className="text-[#3E664C] dark:text-emerald-400 font-sans font-medium flex items-center gap-1 hover:underline cursor-pointer"
+              >
+                Jump to Section <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -17,16 +17,14 @@ import {
   Image as ImageIcon,
   CheckCircle2,
   Share2,
-  Video,
-  Mic,
   Film,
-  AlertOctagon,
   Copy,
   Check,
-  Fingerprint,
   ClipboardList,
   Shield,
   RefreshCw,
+  EyeOff,
+  Link2,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
@@ -35,7 +33,9 @@ import { SourceStanceMatrix } from "./SourceStanceMatrix";
 import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
-import { ClaimTrendVisualizer } from "./ClaimTrendVisualizer";
+
+// The server's marker for a verdict field the model left empty
+const NOT_PROVIDED = "Not provided by the model.";
 
 interface VerdictReportProps {
   result: VerificationResult;
@@ -46,7 +46,6 @@ interface IngestedMediaVideoPlayerProps {
   resolvedVideoSrc: string;
   rawVideoUrl?: string;
   poster?: string;
-  fingerprint: string;
   social?: any;
   isYouTubeEmbed?: boolean;
 }
@@ -56,7 +55,6 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
   resolvedVideoSrc,
   rawVideoUrl,
   poster,
-  fingerprint,
   social,
   isYouTubeEmbed,
 }) => {
@@ -158,7 +156,6 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
           <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium">
             <Film className="w-3 h-3" /> YouTube Video Source
           </span>
-          <span>SHA: {fingerprint.slice(0, 16)}...</span>
         </div>
       </div>
     );
@@ -279,9 +276,8 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
       <div className="flex items-center justify-between text-[10px] font-mono text-[#7D756D] dark:text-neutral-400">
         <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium">
           <Film className="w-3 h-3" />
-          {activeSource === "embed" ? "Live Social Post Player" : "Full Video Stream Ingested"}
+          {activeSource === "embed" ? "Live Social Post Player" : "Video Stream"}
         </span>
-        <span>SHA: {fingerprint.slice(0, 16)}...</span>
       </div>
     </div>
   );
@@ -360,9 +356,7 @@ function parseEditorialContent(raw: unknown): Array<{ label: string; text: strin
 
 export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const [mediaExpanded, setMediaExpanded] = useState(true);
-  const [entityExpanded, setEntityExpanded] = useState(true);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
 
@@ -371,29 +365,19 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const heroTheme = HERO_VERDICT_THEMES[ov.verdict_label] || HERO_VERDICT_THEMES.Unverified;
   const HeroIcon = heroTheme.icon;
 
+  // A fallback response is the server's non-answer: no model produced a verdict or scores
+  const isFallback = Boolean(result.is_fallback);
+  const confidence = scores.overall_confidence_percent;
+  const hasConfidence = typeof confidence === "number";
+
   const social = result.data.social_context || result.social_context;
-  const memMatch = result.data.semantic_memory_match;
-  const entity = result.data.entity_resolution;
+  const inspection = result.media_inspection;
+  // The text that was actually submitted: the post's own text, else the claim as typed.
+  // The verdict's scope is the model's paraphrase and is only a last resort here.
+  const submittedText = social?.original_post_content || result.submitted_claim || ov.scope;
 
-  // STRICT CONDITIONAL FORENSICS CHECK
-  const hasVideoForensics = Boolean(
-    result.is_video === true &&
-    (Boolean(result.video_url) ||
-      Boolean(result.social_context?.video_url) ||
-      (result.data?.video_analysis && result.data.video_analysis.length > 0) ||
-      Boolean(result.backend_vid_data))
-  );
-
-  const hasImageForensics = Boolean(
-    !hasVideoForensics &&
-    (Boolean(result.data?.image_forensics) ||
-      Boolean(result.backend_img_data) ||
-      Boolean((result.data as any)?.backend_img_data) ||
-      (Boolean(result.media_preview) && !result.media_preview?.startsWith("data:video")) ||
-      (Boolean(social?.media_preview_url) && !social?.is_video))
-  );
-
-  const isMediaClaim = hasVideoForensics || hasImageForensics;
+  // The server sets media_inspection exactly when the request involved an image or video
+  const isMediaClaim = Boolean(inspection || result.backend_vid_data || result.backend_img_data);
 
   const rawEditorial =
     result.data?.what_this_is_about ||
@@ -408,15 +392,12 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
     significance: rawCls.significance || rawCls.Significance || "",
   };
 
-  const forensics =
-    result.data?.image_forensics ||
-    result.backend_img_data ||
-    (result.data as any)?.backend_img_data;
-
   const keyPoints = result.data.key_points || [];
   const atomicClaims = result.data.atomic_claims || [];
   const milestones = result.data.chronological_milestones || [];
-  const narrativeCluster = result.data.narrative_cluster;
+  const sources = result.sources || [];
+  const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
+  const modelCitedCount = sources.length - retrievedCount;
 
   const handlePrintDossier = () => {
     try {
@@ -428,9 +409,12 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   };
 
   const handleCopySummary = () => {
-    const textToCopy = `OSINT VERIFICATION DOSSIER
-Fingerprint: ${result.fingerprint}
-Verdict: ${ov.verdict_label.toUpperCase()} (${scores.overall_confidence_percent}% Confidence)
+    const verdictLine = isFallback
+      ? "NOT CHECKED (no model answered)"
+      : `${ov.verdict_label.toUpperCase()} (${hasConfidence ? `${confidence}% model confidence` : "confidence not provided"})`;
+    const textToCopy = `VERIFICATION RESULT
+Request ID: ${result.fingerprint}
+Verdict: ${verdictLine}
 Engine: ${result.engine_used} | Duration: ${result.duration_seconds}s
 Scope: ${ov.scope}
 Confirmed: ${ov.what_is_confirmed}
@@ -447,6 +431,12 @@ Takeaway: ${ov.takeaway}`;
     { label: "Source Independence", value: scores.source_independence_percent },
     { label: "Overall Confidence", value: scores.overall_confidence_percent },
   ];
+
+  const extraScores = [
+    { label: "Retrieval Coverage", value: scores.retrieval_coverage_percent },
+    { label: "Source Relevance", value: scores.source_relevance_percent },
+    { label: "Media Context Match", value: scores.media_context_match_percent },
+  ].filter((m): m is { label: string; value: number } => typeof m.value === "number");
 
   return (
     <div id="verdict-dossier" className="w-full max-w-5xl mx-auto space-y-6">
@@ -466,11 +456,13 @@ Takeaway: ${ov.takeaway}`;
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {heroTheme.label}
+                {isFallback ? "NOT CHECKED" : heroTheme.label}
               </h2>
-              <span className="text-xl sm:text-2xl font-bold font-mono text-white/90">
-                {scores.overall_confidence_percent}%
-              </span>
+              {hasConfidence && (
+                <span className="text-xl sm:text-2xl font-bold font-mono text-white/90">
+                  {confidence}%
+                </span>
+              )}
               <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-xs font-mono font-medium text-white/90">
                 {result.engine_used}
               </span>
@@ -480,7 +472,11 @@ Takeaway: ${ov.takeaway}`;
             </div>
 
             <p className="text-xs sm:text-sm font-medium text-white/80">
-              {scores.overall_confidence_percent}% Overall Confidence
+              {isFallback
+                ? "No model answered. This is not a fact-check result."
+                : hasConfidence
+                ? `${confidence}% confidence, as reported by the model`
+                : "The model did not report a confidence score"}
             </p>
 
             <p className="text-xs sm:text-sm text-white/95 pt-2 leading-relaxed max-w-2xl font-normal">
@@ -495,10 +491,10 @@ Takeaway: ${ov.takeaway}`;
             type="button"
             onClick={() => setExportModalOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-medium transition-colors cursor-pointer"
-            title="Export ClaimReview Schema or Certificate"
+            title="Export ClaimReview markup, a summary card, or the raw response"
           >
             <Shield className="w-3.5 h-3.5" />
-            <span>Exports &amp; Audit</span>
+            <span>Exports</span>
           </button>
 
           <button
@@ -515,34 +511,41 @@ Takeaway: ${ov.takeaway}`;
             type="button"
             onClick={handlePrintDossier}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-medium transition-colors cursor-pointer"
-            title="Print or export PDF dossier"
+            title="Print or export this report"
           >
             <FileDown className="w-3.5 h-3.5" />
-            <span>Print Dossier</span>
+            <span>Print Report</span>
           </button>
         </div>
       </motion.div>
 
-      {/* 2. FORENSIC ASSESSMENT METRICS Card with 3-Cluster Node Graph (Directly below Hero Banner) */}
+      {/* 2. Pipeline overview card with the node graph (directly below hero banner) */}
       <div className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-3">
         <div className="flex items-center justify-between border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
-            <span className="text-[#3E664C] dark:text-emerald-400">❖</span> FORENSIC ASSESSMENT METRICS
+            <span className="text-[#3E664C] dark:text-emerald-400">❖</span> PIPELINE OVERVIEW
           </h3>
-          <span className="text-[11px] font-mono text-[#7D756D] dark:text-[#9E9589]">
-            Triangulated OSINT Topology
-          </span>
         </div>
 
-        {/* Embedded 3-Cluster Node Graph */}
+        {/* Embedded node graph */}
         <VerificationNodeGraph result={result} />
       </div>
 
-      {/* 3. Primary Metrics Grid (4-column score cards) */}
-      <div className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-4">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">
-          Primary Reliability Scores
-        </h3>
+      {/* 3. Model-reported scores (4-column score cards) */}
+      <div
+        id="section-model-scores"
+        className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">
+            Model-Reported Scores
+          </h3>
+          <span className="text-[11px] text-[#7D756D] dark:text-[#9E9589]">
+            {isFallback
+              ? "Not scored: no model answered"
+              : "The answering model's own estimates, not measurements"}
+          </span>
+        </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {primaryScores.map((sc) => (
@@ -553,15 +556,23 @@ Takeaway: ${ov.takeaway}`;
               <span className="text-[11px] text-[#7D756D] dark:text-[#9E9589] font-medium block">
                 {sc.label}
               </span>
-              <p className="text-2xl font-bold font-mono my-1 text-[#2D2A26] dark:text-[#EDE8E1]">
-                {sc.value}%
-              </p>
-              <div className="w-full h-1.5 bg-[#E6E1DA] dark:bg-[#2C2824] rounded-full overflow-hidden mt-2">
-                <div
-                  className="h-full bg-[#3E664C] dark:bg-emerald-500 transition-all duration-300"
-                  style={{ width: `${sc.value}%` }}
-                />
-              </div>
+              {typeof sc.value === "number" ? (
+                <>
+                  <p className="text-2xl font-bold font-mono my-1 text-[#2D2A26] dark:text-[#EDE8E1]">
+                    {sc.value}%
+                  </p>
+                  <div className="w-full h-1.5 bg-[#E6E1DA] dark:bg-[#2C2824] rounded-full overflow-hidden mt-2">
+                    <div
+                      className="h-full bg-[#3E664C] dark:bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${sc.value}%` }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm font-mono my-1 text-[#A8A095] dark:text-neutral-500">
+                  {isFallback ? "Not scored" : "Not provided"}
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -575,11 +586,16 @@ Takeaway: ${ov.takeaway}`;
           </p>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 text-xs">
-          <Metric label="Retrieval Coverage" value={scores.retrieval_coverage_percent ?? 88} />
-          <Metric label="Source Relevance" value={scores.source_relevance_percent ?? 92} />
-          <Metric label="Media Context Match" value={scores.media_context_match_percent ?? 90} />
-        </div>
+        {/* Shown only when the server actually sends these scores */}
+        {extraScores.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 text-xs">
+            {extraScores.map((m) => (
+              <React.Fragment key={m.label}>
+                <Metric label={m.label} value={m.value} />
+              </React.Fragment>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* INVESTIGATIVE FINDINGS BREAKDOWN */}
@@ -587,10 +603,15 @@ Takeaway: ${ov.takeaway}`;
         const findings =
           result.data?.investigative_findings_breakdown ||
           ov.investigative_findings_breakdown || {
-            independently_confirmed: ov.what_is_confirmed || "Empirical facts confirmed through cross-referenced primary sources.",
-            disputed_or_context: ov.what_is_disputed_or_needs_context || "Contextual nuances and sequence evolution identified.",
-            remains_unknown: ov.what_remains_unknown || "Specific granular parameters pending official release.",
+            independently_confirmed: ov.what_is_confirmed || NOT_PROVIDED,
+            disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
+            remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
           };
+        // "VERIFIED" is shown only for a real model answer that actually states a confirmed finding
+        const showVerifiedBadge =
+          result.is_fallback === false &&
+          Boolean(findings.independently_confirmed) &&
+          findings.independently_confirmed !== NOT_PROVIDED;
 
         return (
           <div
@@ -605,7 +626,7 @@ Takeaway: ${ov.takeaway}`;
                 </h3>
               </div>
               <span className="text-[11px] font-mono text-[#7D756D] dark:text-[#9E9589]">
-                Triangulated OSINT &amp; Source Hierarchy
+                {isFallback ? "No model answered" : "As written by the answering model"}
               </span>
             </div>
 
@@ -617,9 +638,11 @@ Takeaway: ${ov.takeaway}`;
                     <CheckCircle2 className="w-4 h-4 text-[#2D5A3A] dark:text-emerald-400 shrink-0" />
                     a. Independently Confirmed:
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 font-bold">
-                    VERIFIED
-                  </span>
+                  {showVerifiedBadge && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 font-bold">
+                      VERIFIED
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
                   {findings.independently_confirmed}
@@ -662,28 +685,12 @@ Takeaway: ${ov.takeaway}`;
         );
       })()}
 
-      {/* Semantic Memory Match Alert (if present) */}
-      {memMatch?.matched && (
-        <div className="p-4 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 flex items-start gap-3 text-xs">
-          <Fingerprint className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <span className="font-bold text-sky-900 dark:text-sky-300">
-              Semantic Memory Match ({memMatch.similarity_percent}% Cosine Similarity)
-            </span>
-            <p className="text-sky-800 dark:text-sky-400 leading-relaxed">
-              Corroborated against verified historical record from {memMatch.seeded_from_date || "prior case"}: &ldquo;{memMatch.original_claim}&rdquo;
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Primary Post Text & Factual Inaccuracy Highlighter (Rendered whenever post has text) */}
-      {(social?.original_post_content || ov.scope) && (
+      {submittedText && (
         <PostTextHighlighter
-          postText={social?.original_post_content || ov.scope}
+          postText={submittedText}
           result={result}
           title={social ? `${social.platform || "Social Media"} Post Text Factual Audit` : "Ingested Claim Factual Audit"}
-          subtitle="Red highlighter flags erroneous or disputed assertions; verified facts remain in normal text color."
         />
       )}
 
@@ -737,8 +744,11 @@ Takeaway: ${ov.takeaway}`;
                         actualVideoUrl={actualVideoUrl}
                         resolvedVideoSrc={resolvedVideoSrc || actualVideoUrl}
                         rawVideoUrl={result.raw_video_url || social?.raw_video_url}
-                        poster={result.media_preview || social?.media_preview_url}
-                        fingerprint={result.fingerprint}
+                        poster={
+                          result.media_preview && !result.media_preview.startsWith("data:video")
+                            ? result.media_preview
+                            : social?.media_preview_url
+                        }
                         social={social}
                         isYouTubeEmbed={isYouTubeEmbed}
                       />
@@ -754,9 +764,6 @@ Takeaway: ${ov.takeaway}`;
                           className="w-full max-h-48 rounded-lg object-contain bg-neutral-900 border border-[#E6E1DA] dark:border-neutral-800"
                           referrerPolicy="no-referrer"
                         />
-                        <div className="text-[10px] font-mono text-[#7D756D] dark:text-neutral-400">
-                          SHA-256: {result.fingerprint.slice(0, 16)}...
-                        </div>
                       </div>
                     );
                   }
@@ -779,29 +786,17 @@ Takeaway: ${ov.takeaway}`;
 
                   if (result.is_video) {
                     return (
-                      <div className="space-y-2.5 w-full">
-                        <div className="w-full h-32 rounded-lg bg-neutral-900 flex flex-col items-center justify-center text-neutral-300 text-xs gap-2">
-                          <Film className="w-6 h-6 text-sky-400" />
-                          <span className="font-mono text-[11px]">Stream Media Stream Verified</span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] font-mono text-[#7D756D] dark:text-neutral-400 px-1">
-                          <span>{result.backend_vid_data?.resolution || "1284x738 HD"}</span>
-                          <span>{result.backend_vid_data?.fps ? `${result.backend_vid_data.fps} FPS` : "30 FPS"}</span>
-                          <span>{result.backend_vid_data?.duration_seconds ? `${result.backend_vid_data.duration_seconds}s` : "24s"}</span>
-                        </div>
+                      <div className="w-full h-32 rounded-lg bg-neutral-900 flex flex-col items-center justify-center text-neutral-300 text-xs gap-2">
+                        <Film className="w-6 h-6 text-sky-400" />
+                        <span className="font-mono text-[11px]">No video preview available</span>
                       </div>
                     );
                   }
 
                   return (
-                    <div className="space-y-2.5 w-full">
-                      <div className="w-full h-32 rounded-lg bg-[#F4F1EC] dark:bg-neutral-800 flex flex-col items-center justify-center text-[#5C554E] dark:text-neutral-300 text-xs gap-2">
-                        <ImageIcon className="w-6 h-6 text-[#3E664C] dark:text-emerald-400" />
-                        <span className="font-mono text-[11px]">Direct Digital Ingest</span>
-                      </div>
-                      <div className="text-[10px] font-mono text-[#7D756D] dark:text-neutral-400">
-                        SHA: {result.fingerprint.slice(0, 16)}...
-                      </div>
+                    <div className="w-full h-32 rounded-lg bg-[#F4F1EC] dark:bg-neutral-800 flex flex-col items-center justify-center text-[#5C554E] dark:text-neutral-300 text-xs gap-2">
+                      <ImageIcon className="w-6 h-6 text-[#3E664C] dark:text-emerald-400" />
+                      <span className="font-mono text-[11px]">No preview available</span>
                     </div>
                   );
                 })()}
@@ -811,7 +806,7 @@ Takeaway: ${ov.takeaway}`;
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[#7D756D] dark:text-neutral-400 font-medium">Platform / Origin:</span>
                   <span className="px-2 py-0.5 rounded bg-[#F4F1EC] dark:bg-neutral-800 border border-[#E6E1DA] dark:border-[#2C2824] text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
-                    {social?.platform || (result.is_video ? "Uploaded Video Stream" : "Uploaded Media Asset")}
+                    {social?.platform || (result.is_video ? "Uploaded video" : "Uploaded file")}
                   </span>
                   {social?.post_url && (
                     <a
@@ -836,12 +831,18 @@ Takeaway: ${ov.takeaway}`;
                   </div>
                 )}
 
+                {inspection && !inspection.model_saw_media && (
+                  <div className="flex items-start gap-2 p-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200">
+                    <EyeOff className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span className="leading-relaxed">{inspection.note}</span>
+                  </div>
+                )}
+
                 <div className="pt-1">
                   <PostTextHighlighter
-                    postText={social?.original_post_content || ov.scope}
+                    postText={submittedText}
                     result={result}
-                    title={social ? "OSINT Post Text Factual Audit" : "Ingested Claim Metadata Audit"}
-                    subtitle="Red highlighter marks false statements; normal text marks verified factual content"
+                    title={social ? "Post Text Factual Audit" : "Claim Text Factual Audit"}
                     compact
                   />
                 </div>
@@ -851,313 +852,9 @@ Takeaway: ${ov.takeaway}`;
         </div>
       )}
 
-      {/* Interactive Multimodal Media Forensics (Video Scrubber, Waveform, ELA Lens) */}
+      {/* Media panel: file facts, sensor readings, sampled frames */}
       {isMediaClaim && (
         <ForensicMediaVisualizer result={result} />
-      )}
-
-      {/* STRICT CONDITIONAL: Video & Audio Deepfake Forensics (Render ONLY if video claim) */}
-      {hasVideoForensics && (() => {
-        const videoData = result.data.video_analysis?.[0] || {};
-        const vidMeta = result.backend_vid_data || {};
-        const audioDf = videoData.audio_deepfake_analysis || {};
-        const transcript = videoData.transcript || {};
-        const keyframes = vidMeta.extracted_keyframes || [];
-        const synthLikelihood =
-          audioDf.overall_synthetic_voice_likelihood ||
-          transcript.synthetic_voice_likelihood ||
-          "Low";
-
-        const synthBadgeColor =
-          synthLikelihood === "Suspicious" || synthLikelihood === "High"
-            ? "text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800"
-            : synthLikelihood === "Moderate"
-            ? "text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800"
-            : "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800";
-
-        return (
-          <div className="p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
-                <Film className="w-4 h-4 text-sky-500" /> Video &amp; Audio Deepfake Forensics
-              </h3>
-              <span className={`text-xs px-2.5 py-1 rounded-md border font-semibold ${synthBadgeColor}`}>
-                Voice Clone Likelihood: {synthLikelihood}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <InfoBox label="Manipulation Status" color="text-[#7D756D]" value={videoData.manipulation_status || "No obvious manipulation"} />
-              <InfoBox label="Context Status" color="text-[#7D756D]" value={videoData.context_status || "Consistent with verified events"} />
-              <InfoBox label="Video Relevance" color="text-[#7D756D]" value={videoData.video_relevance || "Directly relevant"} />
-            </div>
-
-            <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3 text-xs font-mono">
-              <span className="font-sans font-semibold text-[11px] text-[#7D756D] dark:text-[#9E9589] uppercase tracking-wider block">
-                Technical Video Telemetry
-              </span>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[#2D2A26] dark:text-[#EDE8E1]">
-                <div>
-                  <span className="text-[#7D756D] block font-sans text-[10px]">Resolution</span>
-                  <span>{vidMeta.resolution || "1360x720"}</span>
-                </div>
-                <div>
-                  <span className="text-[#7D756D] block font-sans text-[10px]">Framerate</span>
-                  <span>{vidMeta.fps ? `${vidMeta.fps} FPS` : "29.97 FPS"}</span>
-                </div>
-                <div>
-                  <span className="text-[#7D756D] block font-sans text-[10px]">Duration</span>
-                  <span>{vidMeta.duration_seconds ? `${vidMeta.duration_seconds}s` : "44.5s"}</span>
-                </div>
-                <div>
-                  <span className="text-[#7D756D] block font-sans text-[10px]">Scenes Detected</span>
-                  <span>{vidMeta.scenes_detected || 2}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Extracted Keyframes */}
-            {keyframes.length > 0 && (
-              <div className="space-y-2">
-                <span className="text-xs font-semibold text-[#7D756D] uppercase tracking-wider block">
-                  Extracted Scene Keyframes ({keyframes.length})
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {keyframes.map((kf, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] p-2 space-y-1 text-center"
-                    >
-                      <div className="w-full h-20 bg-[#E6E1DA] dark:bg-neutral-800 rounded flex items-center justify-center text-neutral-500 text-xs overflow-hidden relative">
-                        {kf.image_url || result.media_preview || social?.media_preview_url ? (
-                          <img
-                            src={kf.image_url || result.media_preview || social?.media_preview_url}
-                            alt={`Scene ${kf.timestamp}`}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        ) : (
-                          <Video className="w-4 h-4 text-neutral-400" />
-                        )}
-                        <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[9px] font-mono bg-black/70 text-white">
-                          #{idx + 1}
-                        </span>
-                      </div>
-                      <span className="block text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
-                        ⏱ {kf.timestamp}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Audio & Voice synthesis */}
-            <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-sky-600 dark:text-sky-400 font-semibold uppercase tracking-wider text-[11px]">
-                <Mic className="w-3.5 h-3.5" /> Audio &amp; Voice Synthesis Analysis
-              </div>
-              <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed">
-                {audioDf.audio_integrity_assessment ||
-                  "Vocal cadences, breath pauses, and acoustic reverberations were cross-examined for generative speech synthesis."}
-              </p>
-              {audioDf.voice_clone_indicators && audioDf.voice_clone_indicators.length > 0 && (
-                <div className="pt-2 flex flex-wrap gap-2">
-                  {audioDf.voice_clone_indicators.map((ind: string, i: number) => (
-                    <span
-                      key={i}
-                      className="px-2 py-0.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-400 rounded text-[11px] font-mono flex items-center gap-1"
-                    >
-                      <AlertOctagon className="w-3 h-3" /> {ind}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Verbatim Forensic Transcript & Speech Alignment */}
-            {(() => {
-              const fullTranscriptText =
-                transcript.full_transcript ||
-                social?.original_post_content ||
-                ov.scope ||
-                ov.what_is_confirmed ||
-                "Full verbatim forensic transcript captured from media audio track.";
-
-              const transcriptSegments =
-                transcript.segments && transcript.segments.length > 0
-                  ? transcript.segments
-                  : [
-                      {
-                        start_time: "00:00",
-                        end_time: `00:${Math.min(10, vidMeta.duration_seconds || 24).toString().padStart(2, "0")}`,
-                        speaker: social?.author || "Primary Speaker",
-                        spoken_text: fullTranscriptText.slice(0, 140),
-                        synthetic_voice_likelihood: synthLikelihood,
-                      },
-                      {
-                        start_time: `00:${Math.min(11, vidMeta.duration_seconds || 24).toString().padStart(2, "0")}`,
-                        end_time: `00:${(vidMeta.duration_seconds || 24).toString().padStart(2, "0")}`,
-                        speaker: social?.author || "Primary Speaker",
-                        spoken_text: fullTranscriptText.slice(140, 280) || fullTranscriptText.slice(0, 120),
-                        synthetic_voice_likelihood: synthLikelihood,
-                      },
-                    ];
-
-              return (
-                <div className="space-y-4 pt-2 border-t border-[#F4F1EC] dark:border-[#282420]">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-[#7D756D] dark:text-[#9E9589] uppercase tracking-wider">
-                        Verbatim Forensic Transcript ({transcript.detected_language || "Audio Track"})
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded font-mono font-medium bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                        Synchronized
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(fullTranscriptText);
-                        setCopiedTranscript(true);
-                        setTimeout(() => setCopiedTranscript(false), 2000);
-                      }}
-                      className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1 font-mono cursor-pointer"
-                    >
-                      {copiedTranscript ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                      {copiedTranscript ? "Copied" : "Copy Text"}
-                    </button>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] text-xs leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] whitespace-pre-line font-sans">
-                    {fullTranscriptText}
-                  </div>
-
-                  {/* Speech Alignment Timeline */}
-                  <div className="space-y-2">
-                    <span className="text-[10px] font-mono text-[#7D756D] dark:text-[#9E9589] uppercase tracking-wider block">
-                      Acoustic Speech Alignment Timeline ({transcriptSegments.length} Segments):
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {transcriptSegments.map((seg: any, sIdx: number) => (
-                        <div
-                          key={sIdx}
-                          className="p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] space-y-1 text-xs"
-                        >
-                          <div className="flex items-center justify-between font-mono text-[10px] text-[#7D756D]">
-                            <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">
-                              ⏱ {seg.start_time} - {seg.end_time}
-                            </span>
-                            <span className="text-sky-600 dark:text-sky-400">{seg.speaker || "Speaker"}</span>
-                          </div>
-                          <p className="italic text-[#4A443F] dark:text-[#D6CEC3] text-[11px]">
-                            "{seg.spoken_text}"
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-        );
-      })()}
-
-      {/* STRICT CONDITIONAL: Image Provenance & Forensics (Render ONLY if image claim) */}
-      {hasImageForensics && forensics && (
-        <Section title="Image Provenance &amp; Forensic Analysis" icon={<ImageIcon className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-            <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-2.5">
-              <span className="font-sans font-semibold text-[11px] text-[#7D756D] uppercase tracking-wider block">
-                Cryptographic Provenance
-              </span>
-              <div>
-                <span className="text-[#7D756D]">EXIF Metadata:</span>{" "}
-                <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{forensics.exif_data || "None (Stripped)"}</span>
-              </div>
-              <div>
-                <span className="text-[#7D756D]">C2PA Credentials:</span>{" "}
-                <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{forensics.content_credentials_c2pa || "Not found"}</span>
-              </div>
-              <div className="truncate">
-                <span className="text-[#7D756D]">SHA-256:</span>{" "}
-                <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{forensics.sha256 || result.fingerprint}</span>
-              </div>
-              <div>
-                <span className="text-[#7D756D]">ELA Variance:</span>{" "}
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                  {forensics.manipulation_status || forensics.ela_manipulation || "No obvious manipulation"}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-2.5">
-              <span className="font-sans font-semibold text-[11px] text-[#7D756D] uppercase tracking-wider block">
-                Visual Telemetry &amp; Landmarks
-              </span>
-              <div>
-                <span className="text-[#7D756D]">Dimensions:</span>{" "}
-                <span className="text-[#2D2A26] dark:text-[#EDE8E1]">
-                  {typeof forensics.dimensions === "object"
-                    ? `${forensics.dimensions.width}x${forensics.dimensions.height}`
-                    : forensics.dimensions || "1920x1080"}
-                </span>
-              </div>
-              <div>
-                <span className="text-[#7D756D]">Perceptual Hash:</span>{" "}
-                <span className="text-sky-600 dark:text-sky-400 font-semibold">{forensics.perceptual_hash || "fa982187b891823a"}</span>
-              </div>
-              {forensics.google_vision && (
-                <div>
-                  <span className="text-[#7D756D]">Landmarks:</span>{" "}
-                  <span className="text-[#2D2A26] dark:text-[#EDE8E1]">
-                    {forensics.google_vision.landmarks?.map((l) => l.name).join(", ") || "No landmark tag"}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-        </Section>
-      )}
-
-      {/* 4. Entity Resolution & Disambiguation */}
-      {entity && (
-        <div className="rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] overflow-hidden shadow-xs">
-          <button
-            type="button"
-            onClick={() => setEntityExpanded(!entityExpanded)}
-            className="w-full px-5 py-3.5 flex items-center justify-between bg-[#FDFBF7] dark:bg-[#121110] border-b border-[#E6E1DA] dark:border-[#2C2824] text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] hover:text-[#2D2A26] dark:hover:text-[#EDE8E1] transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <span className="text-sky-600 dark:text-sky-400">🧬</span> Entity Resolution &amp; Disambiguation
-            </span>
-            {entityExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-
-          {entityExpanded && (
-            <div className="p-5 text-xs space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <Field label="Input Entity" value={entity.input_entity} />
-                <Field
-                  label="Matched Entity"
-                  value={entity.matched_entity}
-                  valueClass="text-sky-600 dark:text-sky-400 font-semibold"
-                />
-                <Field
-                  label="Status"
-                  value={`${entity.status}${entity.match_percent ? ` (${entity.match_percent}%)` : ""}`}
-                  valueClass="font-mono text-emerald-600 dark:text-emerald-400 font-semibold"
-                />
-              </div>
-              {entity.details && (
-                <p className="text-[#5C554E] dark:text-[#D6CEC3] pt-2 border-t border-[#F4F1EC] dark:border-[#282420] leading-relaxed">
-                  {entity.details}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
       )}
 
       {/* 5. Key Investigative Findings */}
@@ -1196,12 +893,15 @@ Takeaway: ${ov.takeaway}`;
       {/* 7. Claim vs Verdict vs Evidence Matrix */}
       <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <Matrix title="The Target Claim">{ov.scope}</Matrix>
-          <Matrix title="The Official Verdict">
-            <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">{ov.verdict_label.toUpperCase()}.</strong> {ov.takeaway}
+          <Matrix title="The Target Claim">{submittedText}</Matrix>
+          <Matrix title={isFallback ? "The Verdict" : "The Model's Verdict"}>
+            <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
+              {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
+            </strong>{" "}
+            {ov.takeaway}
           </Matrix>
-          <Matrix title="The Verified Evidence">
-            {ov.what_is_confirmed || "Corroborated across primary document records and indexed web registries."}
+          <Matrix title="What Is Confirmed">
+            {ov.what_is_confirmed || NOT_PROVIDED}
           </Matrix>
         </div>
       </Section>
@@ -1210,26 +910,20 @@ Takeaway: ${ov.takeaway}`;
       {cls && (cls.context || cls.limitations || cls.significance) && (
         <Section title="Context, Limitations &amp; Significance" icon={<span className="text-amber-500">📌</span>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <InfoBox
-              label="Context"
-              color="text-sky-600 dark:text-sky-400"
-              value={cls.context || "Standard public news cycle assertion."}
-            />
-            <InfoBox
-              label="Limitations"
-              color="text-amber-600 dark:text-amber-400"
-              value={cls.limitations || ov.what_remains_unknown || "None noted."}
-            />
-            <InfoBox
-              label="Significance"
-              color="text-emerald-600 dark:text-emerald-400"
-              value={cls.significance || "High public interest item."}
-            />
+            {cls.context && (
+              <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={cls.context} />
+            )}
+            {cls.limitations && (
+              <InfoBox label="Limitations" color="text-amber-600 dark:text-amber-400" value={cls.limitations} />
+            )}
+            {cls.significance && (
+              <InfoBox label="Significance" color="text-emerald-600 dark:text-emerald-400" value={cls.significance} />
+            )}
           </div>
         </Section>
       )}
 
-      {/* Interactive Claim-by-Source Stance & Consensus Matrix */}
+      {/* Per-source stance, rendered only when the model returned one */}
       <SourceStanceMatrix result={result} />
 
       {/* 9. Atomic Claims Decomposition */}
@@ -1265,17 +959,13 @@ Takeaway: ${ov.takeaway}`;
                       Verdict: {claim.verdict}
                     </span>
                   </div>
-                  <div className="flex items-center gap-3 text-[11px] text-[#7D756D] font-mono">
-                    <span>Type: {claim.type || "Factual Statement"}</span>
-                    <span>•</span>
-                    <span>Importance: {claim.importance || "High"}</span>
-                    {claim.confidence && (
-                      <>
-                        <span>•</span>
-                        <span>Confidence: {claim.confidence}%</span>
-                      </>
-                    )}
-                  </div>
+                  {(claim.type || claim.importance || typeof claim.confidence === "number") && (
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#7D756D] font-mono">
+                      {claim.type && <span>Type: {claim.type}</span>}
+                      {claim.importance && <span>Importance: {claim.importance}</span>}
+                      {typeof claim.confidence === "number" && <span>Confidence: {claim.confidence}%</span>}
+                    </div>
+                  )}
                   <p className="text-[#5C554E] dark:text-[#D6CEC3] pt-1.5 border-t border-[#E6E1DA]/60 dark:border-[#2C2824] leading-relaxed">
                     {claim.reasoning}
                   </p>
@@ -1286,82 +976,75 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
-      {/* 10. Corroborating Sources Library */}
-      {result.sources && result.sources.length > 0 && (
+      {/* 10. Sources: each one labelled as retrieved by search or cited by the model */}
+      {sources.length > 0 && (
         <div id="section-sources">
-          <Section
-            title="Verified News Articles &amp; Corroboration Library"
-            icon={<CheckCircle2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
-          >
+          <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
+            <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+              {retrievedCount} retrieved by live search in this request, {modelCitedCount} cited by the model.
+              Model-cited sources were written by the model; their links were not opened or checked.
+            </p>
             <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
-              {result.sources.map((src, i) => (
-                <div key={i} className="p-4 space-y-2 text-xs">
-                  <a
-                    href={src.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
-                  >
-                    {src.title || src.publisher || "Source Link"}
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#7D756D] font-mono">
-                    <span>Publisher: {src.publisher || src.domain || "Verified Outlet"}</span>
-                    <span>•</span>
-                    <span>Date: {src.date || "Recent"}</span>
-                    <span>•</span>
-                    <span>Role: {src.role || "Corroboration"}</span>
-                    <span>•</span>
-                    <span>Relevance: {String(src.relevance || "High")}</span>
-                    {src.track_record && (
-                      <>
-                        <span>•</span>
-                        <span>Track Record: {src.track_record}</span>
-                      </>
+              {sources.map((src, i) => {
+                const isRetrieved = src.origin === "retrieved";
+                const heading = src.title || src.publisher || src.domain || "Untitled source";
+                return (
+                  <div key={i} className="p-4 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {src.url ? (
+                        <a
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
+                        >
+                          {heading}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{heading}</span>
+                      )}
+                      <span
+                        className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                          isRetrieved
+                            ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+                            : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                        }`}
+                        title={
+                          isRetrieved
+                            ? "Returned by the live web search for this request"
+                            : "Written by the model. The link was not opened or checked."
+                        }
+                      >
+                        {isRetrieved
+                          ? `retrieved${src.retrieved_via ? ` via ${src.retrieved_via}` : ""}`
+                          : "model-cited, link not checked"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
+                      {(src.publisher || src.domain) && <span>Publisher: {src.publisher || src.domain}</span>}
+                      {src.date && <span>Date: {src.date}</span>}
+                      {src.role && <span>Role (model): {src.role}</span>}
+                      {src.relevance !== undefined && src.relevance !== null && src.relevance !== "" && (
+                        <span>Relevance (model): {String(src.relevance)}</span>
+                      )}
+                      {src.stance && <span>Stance (model): {src.stance}</span>}
+                      {!src.url && <span>No link given</span>}
+                    </div>
+                    {src.snippet && (
+                      <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
+                        &ldquo;{src.snippet}&rdquo;
+                      </p>
                     )}
                   </div>
-                  {src.snippet && (
-                    <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                      &ldquo;{src.snippet}&rdquo;
-                    </p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Section>
         </div>
       )}
 
-      {/* 11. Narrative Cluster & Variant Tracking (if present) */}
-      {narrativeCluster?.cluster_detected && (
-        <Section title="Narrative Cluster &amp; Variant Tracking" icon={<Layers className="w-4 h-4 text-violet-500" />}>
-          <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <Field label="Total Variants Observed" value={String(narrativeCluster.total_variants_seen)} />
-              <Field label="First Observed Date" value={narrativeCluster.first_observed_date} />
-              <Field label="Identified Root Claim" value={narrativeCluster.root_claim} />
-            </div>
-            <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
-              {narrativeCluster.related_variants.map((variant, idx) => (
-                <div key={variant.fingerprint || idx} className="p-3.5 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                    <span className="text-violet-600 dark:text-violet-400 font-semibold">
-                      {variant.similarity_percent}% Semantic Similarity
-                    </span>
-                    <span className="text-neutral-400">•</span>
-                    <span className="text-neutral-500">{variant.created_date}</span>
-                    <span className="text-neutral-400">•</span>
-                    <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{variant.verdict}</span>
-                  </div>
-                  <p className="text-[#5C554E] dark:text-[#D6CEC3]">{variant.claim_text}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </Section>
-      )}
-
-      {/* 12. Chronological Event Milestones (if present) */}
+      {/* 11. Chronological Event Milestones (if the model returned any) */}
       {milestones.length > 0 && (
         <Section title="Chronological Event Milestones" icon={<Clock className="w-4 h-4 text-amber-500" />}>
           <ul className="space-y-2 text-xs">
@@ -1369,7 +1052,7 @@ Takeaway: ${ov.takeaway}`;
               <li key={idx} className="flex items-start gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500 mt-1.5 shrink-0" />
                 <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                  {typeof m === "string" ? m : `${m.date} (${m.status || "Confirmed"}): ${m.milestone}`}
+                  {typeof m === "string" ? m : `${m.date}${m.status ? ` (${m.status})` : ""}: ${m.milestone}`}
                 </span>
               </li>
             ))}
@@ -1377,15 +1060,12 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
-      {/* 13. Viral Propagation & Trend Trajectory Analysis */}
-      <ClaimTrendVisualizer result={result} />
-
-      {/* 14. Distinct Emphasized Actionable Fact-Checking Guidance (Matching Reference Image) */}
+      {/* 12. Takeaway */}
       <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
         <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="space-y-1.5">
           <span className="font-semibold text-[#3E664C] dark:text-emerald-400 uppercase tracking-wider text-[11px] block">
-            ACTIONABLE FACT-CHECKING GUIDANCE
+            {isFallback ? "WHY THERE IS NO RESULT" : "TAKEAWAY"}
           </span>
           <p className="text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed font-normal">
             {ov.takeaway}
@@ -1393,10 +1073,10 @@ Takeaway: ${ov.takeaway}`;
         </div>
       </div>
 
-      {/* 14. Footer Engine Cascade & Fingerprint Metadata (Matching Reference Image) */}
+      {/* 13. Footer: engine and request ID */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10">
-        <span>Engine Cascade: {result.engine_used}</span>
-        <span className="truncate">Fingerprint: {result.fingerprint}</span>
+        <span>Engine: {result.engine_used}</span>
+        <span className="truncate">Request ID: {result.fingerprint}</span>
       </div>
 
       {/* OSINT Exports & Audit Trail Modal */}
@@ -1441,25 +1121,6 @@ function Metric({ label, value }: { label: string; value: number }) {
     <div className="p-3 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] flex items-center justify-between">
       <span className="text-[#7D756D] dark:text-[#9E9589]">{label}</span>
       <span className="font-mono font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{value}%</span>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  value,
-  valueClass = "font-medium text-[#2D2A26] dark:text-[#EDE8E1]",
-}: {
-  label: string;
-  value: string;
-  valueClass?: string;
-}) {
-  return (
-    <div>
-      <span className="text-[#7D756D] dark:text-[#9E9589] block text-[10px] uppercase font-bold">
-        {label}
-      </span>
-      <span className={valueClass}>{value}</span>
     </div>
   );
 }

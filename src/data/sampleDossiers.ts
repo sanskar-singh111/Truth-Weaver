@@ -1,6 +1,7 @@
-import { VerificationResult } from "../types/verification";
-
-export const SAMPLE_DOSSIERS: Record<string, { label: string; category: string; description: string; result: VerificationResult }> = {
+// Unused legacy sample data: hand-written example results, imported only by the unused
+// ClaimForm and CommandPalette components. Nothing here is rendered by the app. The entries
+// predate the current VerificationResult shape, so `result` is typed loosely.
+export const SAMPLE_DOSSIERS: Record<string, { label: string; category: string; description: string; result: any }> = {
   deepfake_speech: {
     label: "Video & Voice Clone Deepfake",
     category: "Multimodal Video Forensics",

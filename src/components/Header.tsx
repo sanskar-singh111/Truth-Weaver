@@ -6,7 +6,6 @@ import {
   PanelLeft,
   ChevronDown,
   ShieldCheck,
-  Key,
   Archive,
   RotateCcw,
   Sparkles,
@@ -15,19 +14,18 @@ import {
   Award,
   LogOut,
   Sliders,
-  TrendingUp,
 } from "lucide-react";
 import {
   InvestigatorProfileModal,
   AnalystProfile,
 } from "./InvestigatorProfileModal";
+import { HISTORY_STORAGE_KEY } from "../lib/verifier";
 
 interface HeaderProps {
   darkMode?: boolean;
   onToggleDarkMode?: () => void;
   onToggleSidebar?: () => void;
   onOpenHistory?: () => void;
-  onOpenTrends?: () => void;
   historyCount?: number;
 }
 
@@ -44,7 +42,6 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleDarkMode,
   onToggleSidebar,
   onOpenHistory,
-  onOpenTrends,
   historyCount = 0,
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -100,7 +97,7 @@ export const Header: React.FC<HeaderProps> = ({
   const handleClearLocalSession = () => {
     if (window.confirm("Clear active session verification cache and local storage?")) {
       try {
-        localStorage.removeItem("truth_weaver_history");
+        localStorage.removeItem(HISTORY_STORAGE_KEY);
         localStorage.removeItem("truth_weaver_analyst_profile");
       } catch {
         // ignore
@@ -122,7 +119,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onToggleSidebar}
                 className="p-1.5 -ml-1.5 text-[#7D756D] hover:text-[#2D2A26] dark:text-[#9E9589] dark:hover:text-[#EDE8E1] rounded-lg hover:bg-[#F4F1EC] dark:hover:bg-[#282420] transition-colors cursor-pointer"
-                title="Toggle OSINT Navigation Sidebar (Batch, Reputation, Archive)"
+                title="Toggle sidebar (Batch, Outlets, Archive, Engine)"
                 aria-label="Toggle navigation sidebar"
               >
                 <PanelLeft className="w-4 h-4" />
@@ -136,20 +133,6 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Right: Functional Theme Switcher & Minimalist profile badge with avatar and name */}
           <div className="flex items-center gap-2 sm:gap-3">
-            {onOpenTrends && (
-              <button
-                type="button"
-                id="header-trends-button"
-                onClick={onOpenTrends}
-                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg text-[#3E664C] dark:text-emerald-400 bg-[#3E664C]/10 dark:bg-emerald-500/10 hover:bg-[#3E664C]/15 dark:hover:bg-emerald-500/20 border border-[#3E664C]/20 dark:border-emerald-500/30 transition-all cursor-pointer shadow-2xs"
-                title="Open Disinformation Trend & Propagation Intelligence Radar"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <TrendingUp className="w-3.5 h-3.5" />
-                <span>Trend Radar</span>
-              </button>
-            )}
-
             {onToggleDarkMode && (
               <button
                 type="button"
@@ -264,27 +247,6 @@ export const Header: React.FC<HeaderProps> = ({
                       type="button"
                       onClick={() => {
                         setIsMenuOpen(false);
-                        if (onOpenTrends) {
-                          onOpenTrends();
-                        } else if (onToggleSidebar) {
-                          onToggleSidebar();
-                        }
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[#F4F1EC] dark:hover:bg-[#282420] text-left transition-colors cursor-pointer"
-                    >
-                      <TrendingUp className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400 shrink-0" />
-                      <div className="flex-1">
-                        <div className="font-medium">Trend Radar &amp; Analytics</div>
-                        <div className="text-[10px] text-[#7D756D] dark:text-neutral-400">
-                          Disinformation surges &amp; vectors
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsMenuOpen(false);
                         if (onOpenHistory) {
                           onOpenHistory();
                         } else if (onToggleSidebar) {
@@ -297,27 +259,11 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="flex-1">
                         <div className="font-medium">Audit History &amp; Archives</div>
                         <div className="text-[10px] text-[#7D756D] dark:text-neutral-400">
-                          {historyCount} verified dossier{historyCount === 1 ? "" : "s"} logged
+                          {historyCount} saved result{historyCount === 1 ? "" : "s"} in this browser
                         </div>
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        setIsModalOpen(true);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[#F4F1EC] dark:hover:bg-[#282420] text-left transition-colors cursor-pointer"
-                    >
-                      <Key className="w-3.5 h-3.5 text-[#7D756D] dark:text-neutral-400 shrink-0" />
-                      <div className="flex-1">
-                        <div className="font-medium">Cryptographic Signing</div>
-                        <div className="text-[10px] text-[#7D756D] dark:text-neutral-400 font-mono">
-                          Ed25519 Verified Key
-                        </div>
-                      </div>
-                    </button>
                   </div>
 
                   {/* Dropdown Footer Actions */}

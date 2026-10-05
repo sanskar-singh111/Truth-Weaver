@@ -17,14 +17,15 @@ export interface AtomicClaim {
   reasoning: string;
 }
 
+// Scores are the answering model's own estimates. null means it did not supply one.
 export interface VerificationScores {
-  claim_support_percent: number;
-  evidence_quality_percent: number;
-  source_independence_percent: number;
-  overall_confidence_percent: number;
-  media_context_match_percent?: number;
-  retrieval_coverage_percent?: number;
-  source_relevance_percent?: number;
+  claim_support_percent: number | null;
+  evidence_quality_percent: number | null;
+  source_independence_percent: number | null;
+  overall_confidence_percent: number | null;
+  media_context_match_percent?: number | null;
+  retrieval_coverage_percent?: number | null;
+  source_relevance_percent?: number | null;
   confidence_rationale?: string;
 }
 
@@ -36,7 +37,7 @@ export interface InvestigativeFindingsBreakdown {
 
 export interface OverallVerdict {
   verdict_label: VerdictType;
-  confidence_score?: number;
+  confidence_score?: number | null;
   scope: string;
   what_is_confirmed: string;
   what_is_disputed_or_needs_context: string;
@@ -44,6 +45,11 @@ export interface OverallVerdict {
   investigative_findings_breakdown?: InvestigativeFindingsBreakdown;
   takeaway: string;
 }
+
+// "retrieved": returned by Tavily/SerpAPI in this request.
+// "model-cited": written by the model; the link was not fetched or checked.
+export type SourceOrigin = "retrieved" | "model-cited";
+export type SourceStance = "supports" | "refutes" | "neutral" | "unclear";
 
 export interface SourceItem {
   id?: string;
@@ -53,21 +59,13 @@ export interface SourceItem {
   url: string;
   snippet?: string;
   date?: string;
-  published_at?: string;
   role?: string;
   relevance?: string | number;
-  track_record?: string;
-  score?: number;
-  is_official_domain?: boolean;
-}
-
-export interface EntityResolution {
-  input_entity: string;
-  entity_type?: string;
-  matched_entity: string;
-  status: string;
-  match_percent?: number;
-  details?: string;
+  score?: number | null;
+  origin?: SourceOrigin;
+  retrieved_via?: "tavily" | "serpapi";
+  // Present only when the model assigned a stance to this source
+  stance?: SourceStance;
 }
 
 export interface EditorialContext {
@@ -84,20 +82,18 @@ export interface ContextLimitationsSignificance {
   significance?: string;
 }
 
+// Facts about an image. Only the file fields are ever filled in, and only for an uploaded
+// file; the server has no EXIF, C2PA, dimension, or perceptual-hash check, so those are null.
 export interface ImageForensics {
+  file_name?: string | null;
+  mime_type?: string | null;
+  file_size_bytes?: number | null;
+  sha256?: string | null;
+  dimensions?: { width: number; height: number } | string | null;
   exif_data?: string | null;
-  content_credentials_c2pa?: string;
-  sha256?: string;
-  ela_manipulation?: string | null;
-  manipulation_status?: string;
-  dimensions?: { width: number; height: number } | string;
-  perceptual_hash?: string;
-  google_vision?: {
-    status: string;
-    landmarks?: Array<{ name: string; score: number }>;
-    logos?: Array<{ name: string; score: number }>;
-    web_entities?: Array<{ description: string; score: number }>;
-  };
+  content_credentials_c2pa?: string | null;
+  perceptual_hash?: string | null;
+  manipulation_status?: string | null;
 }
 
 export interface IncorrectTextSegment {
@@ -127,106 +123,55 @@ export interface SocialContext {
   video_embed_url?: string;
 }
 
-export interface SemanticMemoryMatch {
-  matched: boolean;
-  similarity_percent: number;
-  seeded_from_date?: string;
-  original_claim?: string;
-}
-
-export interface TranscriptSegment {
-  start_time: string;
-  end_time: string;
-  speaker: string;
-  spoken_text: string;
-  synthetic_voice_likelihood?: "Low" | "Moderate" | "High" | "Suspicious" | string;
-}
-
-export interface VideoTranscript {
-  status: string;
-  detected_language?: string;
-  full_transcript?: string;
-  synthetic_voice_likelihood?: "Low" | "Moderate" | "High" | "Suspicious" | string;
-  segments?: TranscriptSegment[];
-  flags?: string[];
-}
-
-export interface AudioDeepfakeAnalysis {
-  overall_synthetic_voice_likelihood?: "Low" | "Moderate" | "High" | "Suspicious" | string;
-  audio_integrity_assessment?: string;
-  voice_clone_indicators?: string[];
-}
-
+// Sensor readings (Sightengine / Resemble AI). A null score means it was not measured;
+// the status strings then read "Not checked (...)" or "N/A - ...".
 export interface VideoForensics {
+  visual_checked?: boolean;
+  acoustic_checked?: boolean;
   voice_clone_likelihood: string;
   manipulation_status: string;
-  scenes_detected?: number;
+  frames_analyzed?: number | null;
   peak_ai_percent?: number | null;
   detected_timestamps?: string[];
   temporal_breakdown?: Array<{
     timestamp: string;
     ai_generated: number;
-    deepfake: number;
+    deepfake: number | null;
     frame_url?: string;
   }>;
-  acoustic_analysis: {
-    synthetic_probability_percent?: number;
+  acoustic_analysis?: {
+    synthetic_probability_percent?: number | null;
     voice_clone_likelihood?: string;
-    spectral_consistency?: string;
-    details?: string;
-  } | string;
+    details?: string | null;
+  };
   visual_analysis?: {
     ai_generated_score_percent?: number | null;
     deepfake_score_percent?: number | null;
     manipulation_status?: string;
+    details?: string | null;
   };
-}
-
-export interface VideoAnalysisItem {
-  file_name?: string;
-  manipulation_status?: string;
-  context_status?: string;
-  video_relevance?: string;
-  audio_deepfake_analysis?: AudioDeepfakeAnalysis;
-  transcript?: VideoTranscript;
-  video_forensics?: VideoForensics;
-  voice_clone_likelihood?: string;
 }
 
 export interface KeyframeItem {
   timestamp: string;
-  image_b64?: string;
   image_url?: string;
 }
 
+// Facts about a video: ffprobe output for an upload, or what the post's API reported.
+// Anything that was not read is null.
 export interface BackendVidData {
-  file_name?: string;
-  mime_type?: string;
-  file_size_bytes?: number;
-  sha256?: string;
-  duration_seconds?: number;
-  fps?: number;
-  resolution?: string;
-  codec?: string;
-  scenes_detected?: number;
+  file_name?: string | null;
+  mime_type?: string | null;
+  file_size_bytes?: number | null;
+  sha256?: string | null;
+  duration_seconds?: number | null;
+  fps?: number | null;
+  resolution?: string | null;
+  codec?: string | null;
+  has_audio?: boolean | null;
+  metadata_source?: "ffprobe" | "post" | null;
+  frames_analyzed?: number | null;
   extracted_keyframes?: KeyframeItem[];
-  provenance?: { content_credentials_status?: string };
-}
-
-export interface NarrativeVariant {
-  fingerprint: string;
-  claim_text: string;
-  similarity_percent: number;
-  created_date: string;
-  verdict: string;
-}
-
-export interface NarrativeCluster {
-  cluster_detected: boolean;
-  total_variants_seen: number;
-  root_claim: string;
-  first_observed_date: string;
-  related_variants: NarrativeVariant[];
 }
 
 export interface ChronologicalMilestone {
@@ -235,35 +180,32 @@ export interface ChronologicalMilestone {
   status?: string;
 }
 
-export interface PlatformSpreadItem {
-  platform: string;
-  share_percent: number;
-  estimated_shares?: string;
+// Whether the model that answered was actually given the media
+export interface MediaInspection {
+  media_kind: "image" | "video";
+  media_source: "upload" | "url";
+  model_saw_media: boolean;
+  model_input: "uploaded_file" | "sampled_frame" | "none";
+  answered_by: string | null;
+  note: string;
 }
 
-export interface TrendTimelinePoint {
-  time_label: string;
-  velocity_index: number;
-  interventions_count: number;
-}
-
-export interface TrendPropagationData {
-  velocity_status: "Surging" | "Peaking" | "Decaying" | "Contained" | "Steady";
-  virality_score: number;
-  estimated_reach: string;
-  bot_amplification_ratio_percent: number;
-  primary_vector_platform: string;
-  cross_platform_contagion_risk: "High" | "Moderate" | "Low";
-  hours_to_first_debunk?: number;
-  lifecycle_stage: "Emergence" | "Peak Virality" | "Algorithmic Cascade" | "Post-Debunk Decay" | "Suppressed";
-  platform_breakdown?: PlatformSpreadItem[];
-  timeline_points?: TrendTimelinePoint[];
-  coordinated_bot_cluster_detected?: boolean;
+export interface SearchGrounding {
+  retrieved_count: number;
+  providers: string[];
 }
 
 export interface VerificationResult {
+  // Request ID: a hash of the claim text and time. It is not a hash of any media file.
   fingerprint: string;
   status: string;
+  // The claim text exactly as submitted; overall_verdict.scope is the model's paraphrase of it
+  submitted_claim?: string | null;
+  // true when no model answered and the server returned its non-answer
+  is_fallback?: boolean;
+  fallback_reason?: string | null;
+  grounding?: SearchGrounding;
+  media_inspection?: MediaInspection | null;
   is_video: boolean;
   video_url?: string;
   raw_video_url?: string;
@@ -280,28 +222,13 @@ export interface VerificationResult {
     key_points?: string[];
     chronological_milestones?: ChronologicalMilestone[] | string[];
     atomic_claims?: AtomicClaim[];
-    entity_resolution?: EntityResolution;
     image_forensics?: ImageForensics;
-    video_analysis?: VideoAnalysisItem[];
     video_forensics?: VideoForensics;
     social_context?: SocialContext;
-    semantic_memory_match?: SemanticMemoryMatch;
-    narrative_cluster?: NarrativeCluster;
     text_audit?: TextAudit;
-    trend_propagation?: TrendPropagationData;
   };
   sources: SourceItem[];
   backend_vid_data?: BackendVidData;
   backend_img_data?: ImageForensics;
   social_context?: SocialContext;
-}
-
-export interface BackendHealth {
-  status: string;
-  gemini_pool: number;
-  groq_pool: number;
-  openrouter_pool: number;
-  tavily_configured: boolean;
-  fact_check_tools_active: boolean;
-  latency_ms?: number;
 }

@@ -16,50 +16,93 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
+  const NOT_PROVIDED = "Not provided by the model.";
+  const NOT_MEASURED = "Not measured";
+
   const data = result.data;
   const ov = data.overall_verdict;
-  const scores = data.scores || (result as any).scores || {};
-  const confidenceScore =
-    scores.overall_confidence_percent !== undefined && scores.overall_confidence_percent !== null
-      ? Number(scores.overall_confidence_percent)
-      : typeof ov.confidence_score === "number"
-      ? ov.confidence_score
-      : 88;
+  const scores = data.scores;
+  const isFallback = Boolean(result.is_fallback);
+  const confidenceScore = typeof scores?.overall_confidence_percent === "number" ? scores.overall_confidence_percent : null;
+  const verdictText = isFallback ? "NOT CHECKED" : ov.verdict_label;
+  const confidenceText = isFallback
+    ? "no model answered"
+    : confidenceScore !== null
+    ? `${confidenceScore}% model confidence`
+    : "confidence not provided";
 
   const sources = result.sources || [];
   const atomic = data.atomic_claims || [];
-  const videoAnalysis = data.video_analysis?.[0];
-  const transcript = videoAnalysis?.transcript;
   const social = data.social_context || result.social_context;
-  const vidMeta = result.backend_vid_data || {};
-  const imgMeta = result.backend_img_data || result.data?.image_forensics;
+  const inspection = result.media_inspection;
+  const sensors = data.video_forensics;
+  const vidMeta = result.backend_vid_data;
+  const imgMeta = result.backend_img_data || data.image_forensics;
+  const originLabel = (origin?: string) => (origin === "retrieved" ? "Retrieved by search" : "Model-cited, link not checked");
 
-  const findings =
-    result.data?.investigative_findings_breakdown ||
-    (ov as any).investigative_findings_breakdown || {
-      independently_confirmed: ov.what_is_confirmed || "Empirical facts confirmed through cross-referenced primary sources.",
-      disputed_or_context: ov.what_is_disputed_or_needs_context || "Contextual nuances and sequence evolution identified.",
-      remains_unknown: ov.what_remains_unknown || "Specific granular parameters pending official release.",
+  const findings = data.investigative_findings_breakdown ||
+    ov.investigative_findings_breakdown || {
+      independently_confirmed: ov.what_is_confirmed || NOT_PROVIDED,
+      disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
+      remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
     };
 
-  const fullTranscript =
-    transcript?.full_transcript ||
-    social?.original_post_content ||
-    ov.scope ||
-    ov.what_is_confirmed ||
-    "Full verbatim transcript extracted and corroborated.";
+  // Media facts for the report: only what the server measured or read for this request
+  const percentOrUnmeasured = (v?: number | null) => (typeof v === "number" ? `${v}%` : NOT_MEASURED);
+  const mediaRows: Array<{ label: string; value: string }> = [];
+  if (inspection) {
+    mediaRows.push({ label: "Model access to media", value: inspection.note });
+    mediaRows.push({ label: "Visual sensor status", value: sensors?.manipulation_status || "Not checked" });
+    mediaRows.push({
+      label: "Sightengine AI-generated score",
+      value: percentOrUnmeasured(sensors?.visual_analysis?.ai_generated_score_percent),
+    });
+    mediaRows.push({
+      label: "Sightengine deepfake score",
+      value: percentOrUnmeasured(sensors?.visual_analysis?.deepfake_score_percent),
+    });
+    if (result.is_video) {
+      mediaRows.push({ label: "Voice sensor status", value: sensors?.voice_clone_likelihood || "Not checked" });
+      mediaRows.push({
+        label: "Resemble AI synthetic-voice score",
+        value: percentOrUnmeasured(sensors?.acoustic_analysis?.synthetic_probability_percent),
+      });
+      mediaRows.push({
+        label: "Duration",
+        value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED,
+      });
+      mediaRows.push({ label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED });
+      mediaRows.push({ label: "Frame rate", value: typeof vidMeta?.fps === "number" ? `${vidMeta.fps} FPS` : NOT_MEASURED });
+      mediaRows.push({ label: "Codec", value: vidMeta?.codec || NOT_MEASURED });
+    }
+    const fileMeta = result.is_video ? vidMeta : imgMeta;
+    mediaRows.push({ label: "File name", value: fileMeta?.file_name || NOT_MEASURED });
+    mediaRows.push({
+      label: "File size",
+      value: typeof fileMeta?.file_size_bytes === "number" ? `${fileMeta.file_size_bytes} bytes` : NOT_MEASURED,
+    });
+    mediaRows.push({ label: "SHA-256 of file", value: fileMeta?.sha256 || "Not computed (file was not uploaded)" });
+  }
+
+  // Text from posts and models is untrusted; escape it before it goes into the HTML document
+  const esc = (v: unknown) =>
+    String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
 
   // Generate standalone, self-contained clean HTML document that can be opened in a new tab or downloaded
   const generateStandaloneHtml = () => {
-    const rawClaimText = result.social_context?.original_post_content || ov.scope || "Public Claim";
+    const rawClaimText = social?.original_post_content || result.submitted_claim || ov.scope || "";
     const { hasInaccuracies: printHasErrors, segments: printSegments } = extractIncorrectSegments(rawClaimText, result);
-    let printedClaimHtml = rawClaimText;
+    let printedClaimHtml = esc(rawClaimText);
     if (printHasErrors && printSegments.length > 0) {
       for (const seg of printSegments) {
         if (seg.segment_text) {
-          const escaped = seg.segment_text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const escaped = esc(seg.segment_text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
           const regex = new RegExp(escaped, "gi");
-          printedClaimHtml = printedClaimHtml.replace(regex, (m) => `<mark style="background-color: #fee2e2; color: #991b1b; border-bottom: 2px solid #ef4444; font-weight: bold; padding: 1px 4px; border-radius: 2px;">${m} [REFUTED]</mark>`);
+          printedClaimHtml = printedClaimHtml.replace(regex, (m) => `<mark style="background-color: #fee2e2; color: #991b1b; border-bottom: 2px solid #ef4444; font-weight: bold; padding: 1px 4px; border-radius: 2px;">${m} [FLAGGED]</mark>`);
         }
       }
     }
@@ -68,7 +111,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Veritas Dossier - ${result.fingerprint}</title>
+  <title>Truth Weaver Report - ${esc(result.fingerprint)}</title>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap');
     
@@ -186,27 +229,27 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 <body>
   <div class="header">
     <div>
-      <div class="title">Veritas Forensic Verification Dossier</div>
-      <div style="font-size: 12px; color: #555; margin-top: 4px;">Independent Multi-Source OSINT & Forensic Evidence Report</div>
-      <div class="badge badge-${ov.verdict_label.toLowerCase()}">VERDICT: ${ov.verdict_label} (${confidenceScore}% Confidence)</div>
+      <div class="title">Truth Weaver Verification Report</div>
+      <div style="font-size: 12px; color: #555; margin-top: 4px;">Output of one automated verification request. Not a certificate.</div>
+      <div class="badge badge-${isFallback ? "unverified" : esc(ov.verdict_label.toLowerCase())}">VERDICT: ${esc(verdictText)} (${esc(confidenceText)})</div>
     </div>
     <div style="text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
-      <div><strong>CASE ID:</strong> ${result.fingerprint}</div>
-      <div><strong>DATE:</strong> ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC</div>
-      <div><strong>ENGINE:</strong> ${result.engine_used}</div>
+      <div><strong>REQUEST ID:</strong> ${esc(result.fingerprint)}</div>
+      <div><strong>PRINTED:</strong> ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC</div>
+      <div><strong>ENGINE:</strong> ${esc(result.engine_used)}</div>
     </div>
   </div>
 
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}</div>
-    <div><strong>ORIGIN / SOURCE:</strong><br>${social?.platform || "Digital Asset Ingest"}${social?.author ? " — " + social.author : ""}</div>
-    <div><strong>AUTHENTICITY INDEX:</strong><br>${confidenceScore}% Integrity Rating</div>
+    <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
+    <div><strong>MODEL CONFIDENCE:</strong><br>${isFallback ? "Not scored (no model answered)" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
   </div>
 
   <div class="section">
     <div class="section-title">Executive Takeaway</div>
     <div class="card">
-      <div style="font-size: 14px; font-weight: 700;">${ov.takeaway}</div>
+      <div style="font-size: 14px; font-weight: 700;">${esc(ov.takeaway)}</div>
     </div>
   </div>
 
@@ -215,47 +258,32 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 15px;">
       <div style="background: #f4f8f5; border: 1px solid #d1e5d8; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #2d5a3a; text-transform: uppercase; margin-bottom: 6px;">a. Independently Confirmed:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${findings.independently_confirmed}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.independently_confirmed)}</div>
       </div>
       <div style="background: #fffbf0; border: 1px solid #f2e0b6; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #8c6415; text-transform: uppercase; margin-bottom: 6px;">b. Disputed / Context:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${findings.disputed_or_context}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.disputed_or_context)}</div>
       </div>
       <div style="background: #f6f8fb; border: 1px solid #d5e1f2; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #2b5480; text-transform: uppercase; margin-bottom: 6px;">c: Remains Unknown:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${findings.remains_unknown}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.remains_unknown)}</div>
       </div>
     </div>
   </div>
 
-  ${result.is_video && videoAnalysis ? `
+  ${mediaRows.length > 0 ? `
   <div class="section">
-    <div class="section-title">Forensic Media & Deepfake Telemetry</div>
-    <div class="card">
-      <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 10px;">
-        <div><strong>Video Status:</strong> ${videoAnalysis.manipulation_status || "Standard Telemetry"}</div>
-        <div><strong>Synthetic Voice:</strong> ${videoAnalysis.audio_deepfake_analysis?.overall_synthetic_voice_likelihood || "Low"} Likelihood</div>
-      </div>
-      <div><strong>Audio Integrity:</strong> ${videoAnalysis.audio_deepfake_analysis?.audio_integrity_assessment || "No synthetic artifacts detected."}</div>
-    </div>
-  </div>
-
-  <div class="section">
-    <div class="section-title">Verbatim Forensic Transcript (${transcript?.detected_language || "Audio Track"})</div>
-    <div class="transcript-box">${fullTranscript}</div>
-  </div>
-  ` : ""}
-
-  ${!result.is_video && imgMeta ? `
-  <div class="section">
-    <div class="section-title">Image Provenance & Cryptographic Forensics</div>
-    <div class="card">
-      <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 8px;">
-        <div><strong>Manipulation Status:</strong> ${imgMeta.manipulation_status || "Visual Consistency Inspected"}</div>
-        <div><strong>C2PA Credentials:</strong> ${imgMeta.content_credentials_c2pa || "Not Embedded"}</div>
-      </div>
-      <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px;"><strong>SHA-256:</strong> ${imgMeta.sha256 || result.fingerprint}</div>
-    </div>
+    <div class="section-title">Media: File Facts & Sensor Readings</div>
+    <table>
+      <tbody>
+        ${mediaRows.map(r => `
+          <tr>
+            <th style="width: 30%;">${esc(r.label)}</th>
+            <td>${esc(r.value)}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
   </div>
   ` : ""}
 
@@ -267,15 +295,15 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
         <tr>
           <th style="width: 25%;">Specific Proposition</th>
           <th style="width: 15%;">Verdict</th>
-          <th>Evidence & Investigative Findings</th>
+          <th>Model's Reasoning</th>
         </tr>
       </thead>
       <tbody>
         ${atomic.map(a => `
           <tr>
-            <td><strong>${a.claim_text}</strong></td>
-            <td><strong>${a.verdict}</strong></td>
-            <td>${a.reasoning}</td>
+            <td><strong>${esc(a.claim_text)}</strong></td>
+            <td><strong>${esc(a.verdict)}</strong></td>
+            <td>${esc(a.reasoning)}</td>
           </tr>
         `).join("")}
       </tbody>
@@ -285,21 +313,23 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 
   ${sources.length > 0 ? `
   <div class="section">
-    <div class="section-title">Independent Corroboration Sources (${sources.length} Cited)</div>
+    <div class="section-title">Sources (${sources.length})</div>
     <table>
       <thead>
         <tr>
           <th style="width: 20%;">Publisher</th>
-          <th style="width: 20%;">Domain</th>
-          <th>Context Snippet & Verification Role</th>
+          <th style="width: 18%;">Domain</th>
+          <th style="width: 20%;">Origin</th>
+          <th>Snippet</th>
         </tr>
       </thead>
       <tbody>
-        ${sources.slice(0, 10).map(s => `
+        ${sources.map(s => `
           <tr>
-            <td><strong>${s.publisher}</strong></td>
-            <td>${s.domain || ""}</td>
-            <td>${s.snippet}</td>
+            <td><strong>${esc(s.publisher)}</strong></td>
+            <td>${esc(s.domain || "")}</td>
+            <td>${esc(originLabel(s.origin))}</td>
+            <td>${esc(s.snippet || "")}</td>
           </tr>
         `).join("")}
       </tbody>
@@ -308,8 +338,8 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   ` : ""}
 
   <div class="footer">
-    <div>VERITAS DEEP INTELLIGENCE LABS &bull; OFFICIAL INVESTIGATIVE CERTIFICATE</div>
-    <div>CRYPTOGRAPHIC SEAL: SHA256 CORROBORATED</div>
+    <div>Truth Weaver &bull; automated verification report, not a certificate</div>
+    <div>Request ID: ${esc(result.fingerprint)}</div>
   </div>
 
   <script>
@@ -337,7 +367,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Veritas_Dossier_${result.fingerprint.slice(0, 8)}.html`;
+    a.download = `TruthWeaver_Report_${result.fingerprint.slice(0, 8)}.html`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -372,10 +402,10 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-[#2D2A26] dark:text-[#EDE8E1]">
-                Print & Export Forensic Dossier
+                Print &amp; Export Report
               </h3>
               <p className="text-xs text-[#7D756D] font-mono">
-                Case Fingerprint: {result.fingerprint.slice(0, 16)}...
+                Request ID: {result.fingerprint.slice(0, 16)}...
               </p>
             </div>
           </div>
@@ -432,23 +462,23 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-start justify-between pb-5 border-b-2 border-[#2D2A26] dark:border-[#EDE8E1] gap-4">
             <div>
               <div className="flex items-center gap-2 text-xs font-mono font-bold tracking-widest text-[#7D756D] uppercase">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                VERITAS OSINT & FORENSIC DOSSIER
+                <FileText className="w-4 h-4 text-[#7D756D]" />
+                TRUTH WEAVER
               </div>
               <h2 className="text-xl sm:text-2xl font-black tracking-tight mt-1 text-[#2D2A26] dark:text-[#EDE8E1]">
-                OFFICIAL VERIFICATION CERTIFICATE
+                VERIFICATION REPORT
               </h2>
               <div
                 id="dossier-verdict-badge"
                 className="inline-flex items-center gap-2 mt-2 px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider border border-[#E6E1DA] dark:border-[#332F2B] bg-[#FDFBF7] dark:bg-[#1E1B18] text-[#2D2A26] dark:text-[#EDE8E1]"
               >
-                VERDICT: <span className="underline">{ov.verdict_label}</span> ({confidenceScore}% CONFIDENCE)
+                VERDICT: <span className="underline">{verdictText}</span> ({confidenceText})
               </div>
             </div>
 
             <div className="text-left sm:text-right font-mono text-[11px] text-[#7D756D] space-y-1">
-              <div><strong className="text-[#2D2A26] dark:text-[#EDE8E1]">FINGERPRINT:</strong> {result.fingerprint}</div>
-              <div><strong className="text-[#2D2A26] dark:text-[#EDE8E1]">TIMESTAMP:</strong> {new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC</div>
+              <div><strong className="text-[#2D2A26] dark:text-[#EDE8E1]">REQUEST ID:</strong> {result.fingerprint}</div>
+              <div><strong className="text-[#2D2A26] dark:text-[#EDE8E1]">PRINTED:</strong> {new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC</div>
               <div><strong className="text-[#2D2A26] dark:text-[#EDE8E1]">ENGINE:</strong> {result.engine_used}</div>
             </div>
           </div>
@@ -456,10 +486,10 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           {/* Claim & Ingest Scope */}
           <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#1A1816] border border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-              Ingested Claim & Target Media Under Audit
+              Claim Under Review
             </span>
             <PostTextHighlighter
-              postText={social?.original_post_content || ov.scope || "User submitted media and claim."}
+              postText={social?.original_post_content || result.submitted_claim || ov.scope}
               result={result}
               compact
             />
@@ -475,7 +505,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           {/* Executive Verdict Core */}
           <div className="p-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-              Executive Investigation Finding
+              Takeaway
             </h4>
             <p className="text-base font-bold text-[#2D2A26] dark:text-[#EDE8E1]">
               {ov.takeaway}
@@ -498,7 +528,9 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
                 INVESTIGATIVE FINDINGS BREAKDOWN
               </h4>
-              <span className="text-[10px] font-mono text-[#7D756D]">OSINT Multi-Source Triangulation</span>
+              <span className="text-[10px] font-mono text-[#7D756D]">
+                {isFallback ? "No model answered" : "As written by the answering model"}
+              </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3.5 rounded-lg bg-[#F4F8F5] dark:bg-[#142318] border border-[#D1E5D8] dark:border-[#1F4129] space-y-1.5 flex flex-col">
@@ -528,65 +560,19 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
             </div>
           </div>
 
-          {/* Media Forensics & Deepfake Telemetry (ONLY if video) */}
-          {result.is_video && videoAnalysis && (
+          {/* Media: file facts and sensor readings (only when the request involved media) */}
+          {mediaRows.length > 0 && (
             <div className="p-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-                Forensic Media & Synthetic Speech Telemetry
+                Media: File Facts &amp; Sensor Readings
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">Video Status</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{videoAnalysis.manipulation_status || "Corroborated"}</span>
-                </div>
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">Synthetic Speech Likelihood</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{videoAnalysis.audio_deepfake_analysis?.overall_synthetic_voice_likelihood || "Low"}</span>
-                </div>
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">Context Corroboration</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{videoAnalysis.context_status || "Verified"}</span>
-                </div>
-              </div>
-              <div className="text-xs text-[#4A443F] dark:text-[#D6CEC3]">
-                <strong>Acoustic Integrity Assessment:</strong> {videoAnalysis.audio_deepfake_analysis?.audio_integrity_assessment}
-              </div>
-            </div>
-          )}
-
-          {/* Verbatim Transcript (ONLY if video) */}
-          {result.is_video && (
-            <div className="p-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-                  Verbatim Forensic Audio Transcript ({transcript?.detected_language || "Audio Stream"})
-                </h4>
-              </div>
-              <div className="p-4 rounded-lg bg-[#FDFBF7] dark:bg-[#1A1816] border border-[#E6E1DA] dark:border-[#2C2824] text-xs font-mono leading-relaxed whitespace-pre-line text-[#2D2A26] dark:text-[#EDE8E1]">
-                {fullTranscript}
-              </div>
-            </div>
-          )}
-
-          {/* Image Provenance (ONLY if image and not video) */}
-          {!result.is_video && imgMeta && (
-            <div className="p-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-                Image Provenance & Cryptographic Forensics
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">Manipulation Status</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{imgMeta.manipulation_status || "Visual Consistency Inspected"}</span>
-                </div>
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">C2PA Credentials</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1]">{imgMeta.content_credentials_c2pa || "Not Embedded"}</span>
-                </div>
-                <div className="p-3 bg-[#FDFBF7] dark:bg-[#1A1816] rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                  <span className="text-[#7D756D] block">SHA-256</span>
-                  <span className="font-bold text-[#2D2A26] dark:text-[#EDE8E1] truncate block">{imgMeta.sha256 || result.fingerprint}</span>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
+                {mediaRows.map((row) => (
+                  <div key={row.label} className="min-w-0">
+                    <span className="text-[#7D756D] block text-[10px] uppercase font-semibold">{row.label}</span>
+                    <span className="font-mono text-[11px] text-[#2D2A26] dark:text-[#EDE8E1] break-words">{row.value}</span>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -595,7 +581,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           {atomic.length > 0 && (
             <div className="space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-                Atomic Claims & Evaluated Evidence
+                Atomic Claims
               </h4>
               <div className="overflow-x-auto border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl">
                 <table className="w-full text-xs text-left">
@@ -603,7 +589,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                     <tr>
                       <th className="p-3">Claim Proposition</th>
                       <th className="p-3">Verdict</th>
-                      <th className="p-3">Investigative Evidence & Reasoning</th>
+                      <th className="p-3">Model&apos;s Reasoning</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824]">
@@ -632,15 +618,16 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           {sources.length > 0 && (
             <div className="space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
-                Corroborated Citations & Independent Grounding ({sources.length})
+                Sources ({sources.length})
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                {sources.slice(0, 6).map((s, i) => (
+                {sources.map((s, i) => (
                   <div key={i} className="p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#1A1816] space-y-1">
                     <div className="flex items-center justify-between font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
                       <span>{s.publisher}</span>
                       <span className="text-[10px] text-[#7D756D] font-mono">{s.domain}</span>
                     </div>
+                    <span className="text-[10px] font-mono text-[#7D756D] block">{originLabel(s.origin)}</span>
                     <p className="text-[11px] text-[#5C554E] dark:text-[#A8A095] line-clamp-2">
                       {s.snippet}
                     </p>

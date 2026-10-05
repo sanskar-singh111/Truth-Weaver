@@ -1,5 +1,9 @@
 import { VerificationResult } from "../types/verification";
 
+// Saved results live under a versioned key. Results saved by earlier builds (under
+// "truth_weaver_history") contain server-invented defaults and are deliberately not loaded.
+export const HISTORY_STORAGE_KEY = "truth_weaver_history_v2";
+
 export interface VerifyPayload {
   claimText: string;
   targetUrl?: string;
@@ -98,12 +102,22 @@ export interface EngineHealthInfo {
   openrouter_keys_available: number;
   tavily_keys_available: number;
   serpapi_keys_available: number;
+  sightengine_configured?: boolean;
+  resemble_configured?: boolean;
+  ffmpeg_available?: boolean;
+  ffprobe_available?: boolean;
+  // The model lists the server's cascade actually uses, in fallback order
+  models?: {
+    gemini: string[];
+    groq: string[];
+    openrouter: string[];
+  };
   timestamp?: number;
 }
 
 export async function getEngineHealth(): Promise<EngineHealthInfo | null> {
   try {
-    const res = await fetch("/api/health").catch(() => null);
+    const res = await fetch("/api/health", { signal: AbortSignal.timeout(4000) }).catch(() => null);
     if (res && res.ok) {
       return await res.json();
     }

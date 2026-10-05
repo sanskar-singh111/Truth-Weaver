@@ -1,14 +1,21 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { Header } from "./components/Header";
 import { Sidebar, SidebarTab } from "./components/Sidebar";
 import { OmniInputBar } from "./components/OmniInputBar";
 import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
 import { HistoryModal } from "./components/HistoryModal";
-import { TrendAnalysisCenter } from "./components/TrendAnalysisCenter";
 import { VerificationResult } from "./types/verification";
-import { verifyCustomClaim } from "./lib/verifier";
-import { AlertCircle, Terminal, RefreshCw, TrendingUp, ShieldCheck } from "lucide-react";
+import { verifyCustomClaim, getEngineHealth, EngineHealthInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
+import { AlertCircle, Terminal } from "lucide-react";
+
+// Result of the last GET /api/health. "checking" until the first response comes back.
+type ServerStatus =
+  | { state: "checking" }
+  | { state: "unreachable" }
+  | { state: "online"; health: EngineHealthInfo };
+
+const HEALTH_POLL_MS = 30_000;
 
 export default function App() {
   // Functional Theme Switcher with truth_weaver_theme localStorage persistence
@@ -27,7 +34,7 @@ export default function App() {
   const [currentResult, setCurrentResult] = useState<VerificationResult | null>(null);
   const [isInvestigating, setIsInvestigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<"verify" | "trends">("verify");
+  const [serverStatus, setServerStatus] = useState<ServerStatus>({ state: "checking" });
 
   // Sidebar state
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -37,7 +44,7 @@ export default function App() {
   // Local storage history with crash-proof fallback
   const [history, setHistory] = useState<VerificationResult[]>(() => {
     try {
-      const saved = localStorage.getItem("truth_weaver_history");
+      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
@@ -63,11 +70,23 @@ export default function App() {
   // Persist history to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem("truth_weaver_history", JSON.stringify(history));
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
     } catch {
       // ignore storage quota errors
     }
   }, [history]);
+
+  // Ask the server for its real status: on load, on an interval, and after each verification
+  const refreshServerStatus = useCallback(async () => {
+    const health = await getEngineHealth();
+    setServerStatus(health ? { state: "online", health } : { state: "unreachable" });
+  }, []);
+
+  useEffect(() => {
+    refreshServerStatus();
+    const timer = setInterval(refreshServerStatus, HEALTH_POLL_MS);
+    return () => clearInterval(timer);
+  }, [refreshServerStatus]);
 
   // Main verification trigger
   const handleVerify = async ({
@@ -106,19 +125,52 @@ export default function App() {
       const errMsg =
         err instanceof Error
           ? err.message
-          : "Unable to complete verification with FastAPI backend.";
+          : "Unable to complete verification with the server.";
       setError(errMsg);
     }
+    refreshServerStatus();
   };
 
   const handleClearHistory = () => {
     setHistory([]);
     try {
-      localStorage.removeItem("truth_weaver_history");
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
     } catch {
       // ignore
     }
   };
+
+  // Server status pill, driven by the last /api/health response
+  const modelKeys =
+    serverStatus.state === "online"
+      ? serverStatus.health.gemini_keys_available +
+        serverStatus.health.groq_keys_available +
+        serverStatus.health.openrouter_keys_available
+      : 0;
+  const statusPill =
+    serverStatus.state === "checking"
+      ? {
+          label: "Checking server...",
+          pill: "border-[#E6E1DA] dark:border-[#2C2824] bg-[#F4F1EC] dark:bg-[#1E1B18] text-[#7D756D] dark:text-neutral-400",
+          dot: "bg-neutral-400 animate-pulse",
+        }
+      : serverStatus.state === "unreachable"
+      ? {
+          label: "Server unreachable",
+          pill: "border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300",
+          dot: "bg-rose-500",
+        }
+      : modelKeys === 0
+      ? {
+          label: "Server online, no model API keys",
+          pill: "border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300",
+          dot: "bg-amber-500",
+        }
+      : {
+          label: "Server online",
+          pill: "border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/40 text-[#33533E] dark:text-emerald-300",
+          dot: "bg-[#4A7A5B] dark:bg-emerald-400",
+        };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FDFBF7] dark:bg-[#121110] text-[#2D2A26] dark:text-[#EDE8E1] transition-colors font-sans antialiased">
@@ -131,13 +183,10 @@ export default function App() {
           setIsSidebarOpen(true);
           setSidebarTab("archive");
         }}
-        onOpenTrends={() => {
-          setMainView("trends");
-        }}
         historyCount={history.length}
       />
 
-      {/* Collapsible Navigation Sidebar (Batch Verification, Reputation Intelligence, Trends, Archive, Engine) */}
+      {/* Collapsible Navigation Sidebar (Batch Verification, Reference Outlets, Archive, Engine) */}
       <Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
@@ -147,16 +196,10 @@ export default function App() {
         onSelectResult={(item) => {
           setCurrentResult(item);
           setError(null);
-          setMainView("verify");
         }}
         onClearHistory={handleClearHistory}
         onRunBatchItem={async (claimText, targetUrl) => {
-          setMainView("verify");
           await handleVerify({ claimText, targetUrl, file: null, fastMode: false });
-        }}
-        onVerifySampleClaim={async (claimText) => {
-          setMainView("verify");
-          await handleVerify({ claimText, targetUrl: "", file: null, fastMode: false });
         }}
         isProcessingBatch={isInvestigating}
       />
@@ -164,84 +207,30 @@ export default function App() {
       {/* Main Page Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 flex flex-col items-center">
         
-        {/* Hero Title Bar: Left title, Center View Switcher, Right FastAPI Engine status pill */}
+        {/* Hero Title Bar: Left title, Right server status pill (real result of GET /api/health) */}
         <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 sm:pb-8 border-b border-[#E6E1DA] dark:border-[#2C2824] mb-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-medium tracking-tight text-[#2D2A26] dark:text-[#EDE8E1]">
-              Truth Weaver Intelligence Platform
+              Truth Weaver Verification Workbench
             </h2>
             <p className="text-xs text-[#7D756D] dark:text-neutral-400 mt-1">
-              Multi-tier OSINT forensic audit, live neural consensus &amp; disinformation propagation analysis.
+              Checks a claim, link, or uploaded file with a cascade of language models, optional live web search, and optional media sensors.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* View Switcher: Claim Verification vs Disinformation Trend Radar */}
-            <div className="flex items-center p-1 rounded-xl bg-[#F4F1EC] dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] text-xs shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setMainView("verify")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
-                  mainView === "verify"
-                    ? "bg-white dark:bg-[#282420] text-[#2D2A26] dark:text-[#EDE8E1] shadow-xs font-semibold"
-                    : "text-[#7D756D] dark:text-neutral-400 hover:text-[#2D2A26] dark:hover:text-[#EDE8E1]"
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />
-                <span>Verification Workbench</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMainView("trends")}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
-                  mainView === "trends"
-                    ? "bg-white dark:bg-[#282420] text-[#2D2A26] dark:text-[#EDE8E1] shadow-xs font-semibold"
-                    : "text-[#7D756D] dark:text-neutral-400 hover:text-[#2D2A26] dark:hover:text-[#EDE8E1]"
-                }`}
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                <TrendingUp className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />
-                <span>Trend Radar</span>
-              </button>
-            </div>
-
-            {/* Backend Engine Status Pill */}
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/40 text-[11px] sm:text-xs text-[#33533E] dark:text-emerald-300 shadow-xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#4A7A5B] dark:bg-emerald-400 animate-pulse" />
-              <span className="font-medium">FastAPI Engine Online</span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={refreshServerStatus}
+            title="Result of GET /api/health. Click to check again."
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11px] sm:text-xs shadow-xs cursor-pointer self-start sm:self-auto ${statusPill.pill}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${statusPill.dot}`} />
+            <span className="font-medium">{statusPill.label}</span>
+          </button>
         </div>
 
-        {/* VIEW 1: TREND RADAR & DISINFORMATION INTELLIGENCE CENTER */}
-        {mainView === "trends" && (
-          <div className="w-full space-y-6">
-            <div className="flex items-center justify-between pb-2">
-              <button
-                type="button"
-                onClick={() => setMainView("verify")}
-                className="flex items-center gap-1.5 text-xs text-[#3E664C] dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
-              >
-                ← Back to Verification Input
-              </button>
-              <span className="text-[11px] text-[#7D756D] dark:text-neutral-400">
-                Click &ldquo;Instant Verify&rdquo; on any active cluster to run a complete 6-tier audit
-              </span>
-            </div>
-
-            <TrendAnalysisCenter
-              onVerifySampleClaim={async (claimText) => {
-                setMainView("verify");
-                await handleVerify({ claimText, targetUrl: "", file: null, fastMode: false });
-              }}
-            />
-          </div>
-        )}
-
-        {/* VIEW 2: CLAIM VERIFICATION WORKBENCH */}
-        {mainView === "verify" && (
-          <>
+        {/* CLAIM VERIFICATION WORKBENCH */}
+        <>
             {/* Unified Omni-Input Bar */}
             <div className="w-full my-2">
               <OmniInputBar
@@ -270,15 +259,17 @@ export default function App() {
                   <p className="text-[#773125] dark:text-rose-300/90 leading-relaxed font-mono text-[11px]">
                     {error}
                   </p>
-                  <div className="pt-2 text-[11px] text-[#A45041] dark:text-rose-400/90 space-y-1">
-                    <p>
-                      To start your backend, run:
-                    </p>
-                    <div className="flex items-center gap-2 bg-rose-100/70 dark:bg-rose-950/60 p-2 rounded-lg font-mono text-[10px] text-rose-900 dark:text-rose-200">
-                      <Terminal className="w-3 h-3 text-rose-600" />
-                      <span>npm run dev</span>
+                  {serverStatus.state === "unreachable" && (
+                    <div className="pt-2 text-[11px] text-[#A45041] dark:text-rose-400/90 space-y-1">
+                      <p>
+                        The server is not answering. To start it, run:
+                      </p>
+                      <div className="flex items-center gap-2 bg-rose-100/70 dark:bg-rose-950/60 p-2 rounded-lg font-mono text-[10px] text-rose-900 dark:text-rose-200">
+                        <Terminal className="w-3 h-3 text-rose-600" />
+                        <span>npm run dev</span>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               </div>
             )}
@@ -286,20 +277,17 @@ export default function App() {
             {/* Active Progress Indicator while Verification is in flight */}
             {isInvestigating && (
               <div className="w-full max-w-3xl mt-8">
-                <VerificationProgress fastMode={false} />
+                <VerificationProgress />
               </div>
             )}
 
-            {/* Post-Verification State:
-                Verdict Hero Banner, 3-Cluster Node Graph, Metrics Grid,
-                and Conditional Forensic Dossier */}
+            {/* Post-Verification State: the verdict report for the current result */}
             {!isInvestigating && currentResult && (
               <div className="w-full mt-8">
                 <VerdictReport result={currentResult} />
               </div>
             )}
-          </>
-        )}
+        </>
       </main>
 
       {/* History Modal */}
