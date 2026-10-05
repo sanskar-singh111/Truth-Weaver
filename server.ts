@@ -158,7 +158,6 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       mediaUrls: [cleanUrl],
       isVideo: true,
       videoUrl: cleanUrl,
-      videoResolution: "1080p Stream",
       canonicalUrl: cleanUrl,
       extractedSearchQuery: rawFileName.replace(/\.(mp4|webm|mov|m3u8)/, "").replace(/[_\-]+/g, " "),
     };
@@ -209,7 +208,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 rawMediaUrl = v.url;
                 videoUrl = v.url ? `/api/stream-proxy?url=${encodeURIComponent(v.url)}` : undefined;
                 videoThumbnail = v.thumbnail_url;
-                videoDurationSeconds = v.duration ? Math.round(v.duration) : 24;
+                videoDurationSeconds = typeof v.duration === "number" && v.duration > 0 ? Math.round(v.duration) : undefined;
                 if (v.width && v.height) {
                   videoResolution = `${v.width}x${v.height}`;
                 }
@@ -430,8 +429,6 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           isVideo: true,
           videoUrl: embedUrl || cleanUrl,
           videoThumbnail: yData.thumbnail_url || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
-          videoDurationSeconds: 180,
-          videoResolution: "1920x1080 Full HD",
           canonicalUrl: cleanUrl,
           extractedSearchQuery: `${title} ${author} fact check`,
         };
@@ -585,10 +582,10 @@ async function runTavilySearch(query: string, maxResults: number = 5): Promise<a
             domain,
             url: r.url || "",
             snippet: r.content || "",
-            score: r.score || 0.9,
-            relevance: "High",
-            role: "Corroboration",
-            track_record: "Web Retrieval via Tavily",
+            score: typeof r.score === "number" ? r.score : null,
+            date: typeof r.published_date === "string" ? r.published_date : undefined,
+            origin: "retrieved",
+            retrieved_via: "tavily",
           };
         });
       } else if ([401, 403, 429, 500].includes(resp.status)) {
@@ -643,10 +640,10 @@ async function runSerpApiSearch(query: string, maxResults: number = 5): Promise<
             domain,
             url: r.link || "",
             snippet: r.snippet || "",
-            score: 0.94,
-            relevance: "High",
-            role: "Corroboration",
-            track_record: "Live OSINT via SerpAPI Google Search",
+            score: null,
+            date: typeof r.date === "string" ? r.date : undefined,
+            origin: "retrieved",
+            retrieved_via: "serpapi",
           };
         });
       } else if ([401, 403, 429, 500].includes(resp.status)) {
@@ -699,34 +696,141 @@ async function runLiveWebSearch(query: string, maxResults: number = 5): Promise<
 const SIGHTENGINE_API_USER = process.env.SIGHTENGINE_API_USER?.trim() || "";
 const SIGHTENGINE_API_SECRET = process.env.SIGHTENGINE_API_SECRET?.trim() || "";
 const RESEMBLE_API_KEY = process.env.RESEMBLE_API_KEY?.trim() || "";
+
+// Statuses for a sensor that produced no measurement. None of them ever carries a score.
+const SENSOR_NOT_APPLICABLE = "N/A - Text Claim";
+const SENSOR_NO_AUDIO = "N/A - Not a video";
 const SENSOR_NOT_CHECKED = "Not checked (no API key)";
+const SENSOR_ERROR = "Not checked (sensor error)";
+const SENSOR_NO_SCORE = "Not checked (sensor returned no score)";
+const SENSOR_UPLOAD_UNSUPPORTED = "Not checked (uploaded files are not sent to this sensor)";
+
+// Locate a media tool: explicit env override first, then the directories on PATH
+function resolveBinary(name: string, envVar: string): string | null {
+  const override = process.env[envVar]?.trim();
+  const exe = process.platform === "win32" ? `${name}.exe` : name;
+  const candidates = override
+    ? [override]
+    : (process.env.PATH || "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, exe));
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
+    } catch {}
+  }
+  if (override) console.warn(`[Media] ${envVar}="${override}" is not an executable file.`);
+  return null;
+}
+
+const FFMPEG_BIN = resolveBinary("ffmpeg", "FFMPEG_PATH");
+const FFPROBE_BIN = resolveBinary("ffprobe", "FFPROBE_PATH");
+console.log(`[Media] ffmpeg: ${FFMPEG_BIN || "not found"} | ffprobe: ${FFPROBE_BIN || "not found"}`);
 
 export interface TemporalBreakdownItem {
   timestamp: string;
   ai_generated: number;
-  deepfake: number;
-  raw_ai?: number;
-  raw_df?: number;
+  deepfake: number | null;
   frame_url?: string;
 }
 
 export interface VisualForensicsResult {
+  // true only when Sightengine returned at least one score for this media
+  checked: boolean;
   ai_generated_score: number | null;
   deepfake_score: number | null;
   manipulation_status: string;
-  scenes_detected?: number;
-  peak_ai_percent?: number | null;
-  detected_timestamps?: string[];
-  temporal_breakdown?: TemporalBreakdownItem[];
+  detail?: string;
+  frames_analyzed: number | null;
+  peak_ai_percent: number | null;
+  detected_timestamps: string[];
+  temporal_breakdown: TemporalBreakdownItem[];
   peak_frame_buffer?: Buffer;
   raw_response?: any;
 }
 
 export interface AcousticForensicsResult {
+  // true only when Resemble AI returned a score for this media
+  checked: boolean;
   synthetic_probability_percent: number | null;
   voice_clone_likelihood: string;
   details?: string;
   raw_response?: any;
+}
+
+export interface MediaProbe {
+  duration_seconds: number | null;
+  fps: number | null;
+  resolution: string | null;
+  codec: string | null;
+  has_audio: boolean | null;
+}
+
+function visualNotMeasured(status: string, extra: Partial<VisualForensicsResult> = {}): VisualForensicsResult {
+  return {
+    checked: false,
+    ai_generated_score: null,
+    deepfake_score: null,
+    manipulation_status: status,
+    frames_analyzed: null,
+    peak_ai_percent: null,
+    detected_timestamps: [],
+    temporal_breakdown: [],
+    ...extra,
+  };
+}
+
+function acousticNotMeasured(status: string, details?: string): AcousticForensicsResult {
+  return {
+    checked: false,
+    synthetic_probability_percent: null,
+    voice_clone_likelihood: status,
+    details,
+  };
+}
+
+// Sightengine reports each score as a 0..1 float; a missing field means that model returned nothing
+function sightengineScores(item: any): { ai: number | null; deepfake: number | null } {
+  const ai = typeof item?.type?.ai_generated === "number" ? Math.round(item.type.ai_generated * 100) : null;
+  const rawDf =
+    typeof item?.type?.deepfake === "number"
+      ? item.type.deepfake
+      : typeof item?.faces?.[0]?.features?.deepfake === "number"
+      ? item.faces[0].features.deepfake
+      : null;
+  return { ai, deepfake: rawDf === null ? null : Math.round(rawDf * 100) };
+}
+
+// Peak scores and overall status for frames that each carry a real Sightengine GenAI score
+function summarizeFrameScores(frames: TemporalBreakdownItem[]) {
+  let peakAi = 0;
+  let peakDf: number | null = null;
+  const detectedTimestamps: string[] = [];
+
+  for (const f of frames) {
+    if (f.ai_generated > peakAi) peakAi = f.ai_generated;
+    if (f.deepfake !== null && (peakDf === null || f.deepfake > peakDf)) peakDf = f.deepfake;
+    if (f.ai_generated >= 70 || (f.deepfake !== null && f.deepfake >= 70)) {
+      detectedTimestamps.push(f.timestamp);
+    }
+  }
+
+  const syntheticFrames = frames.filter((f) => f.ai_generated >= 70);
+  const authenticFrames = frames.filter((f) => f.ai_generated <= 30);
+
+  let manipulationStatus = "Authentic Visual Stream (No Manipulation Detected)";
+  if (syntheticFrames.length > 0 && authenticFrames.length > 0) {
+    manipulationStatus = `Hybrid Synthetic Media (Spliced AI Footage at ${detectedTimestamps.join(", ")})`;
+  } else if (syntheticFrames.length > 0) {
+    manipulationStatus = `Synthetic / AI-Generated Media Detected (${peakAi}% Confidence)`;
+  } else if (peakDf !== null && peakDf >= 70) {
+    manipulationStatus = `Deepfake Face Manipulation Suspected (${peakDf}% Deepfake Score)`;
+  } else if (peakAi > 40 || (peakDf !== null && peakDf > 40)) {
+    manipulationStatus = "Suspicious Artifacts / Possible Alteration";
+  }
+
+  return { peakAi, peakDf, detectedTimestamps, manipulationStatus };
 }
 
 function isLikelyVideoUrl(url?: string | null): boolean {
@@ -743,9 +847,10 @@ function isLikelyVideoUrl(url?: string | null): boolean {
 }
 
 async function extractFrameWithFfmpeg(videoUrl: string, seconds: number): Promise<Buffer | null> {
+  if (!FFMPEG_BIN) return null;
   const tmpFile = path.join(os.tmpdir(), `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
   try {
-    await execFileAsync("/usr/bin/ffmpeg", [
+    await execFileAsync(FFMPEG_BIN, [
       "-ss", String(seconds),
       "-i", videoUrl,
       "-frames:v", "1",
@@ -768,40 +873,74 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number): Promis
   return null;
 }
 
+function parseFrameRate(rate?: string): number | null {
+  if (!rate) return null;
+  const [num, den] = rate.split("/").map(Number);
+  const fps = den ? num / den : num;
+  return Number.isFinite(fps) && fps > 0 ? Number(fps.toFixed(2)) : null;
+}
+
+/**
+ * Reads the real container/stream metadata of an uploaded video with ffprobe.
+ * Returns null when ffprobe is not installed or cannot read the file.
+ */
+async function probeUploadedVideo(buffer: Buffer): Promise<MediaProbe | null> {
+  if (!FFPROBE_BIN) {
+    console.log("[Media] ffprobe not found; uploaded video metadata left unmeasured.");
+    return null;
+  }
+  const tmpFile = path.join(os.tmpdir(), `truth_probe_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+  try {
+    await fs.promises.writeFile(tmpFile, buffer);
+    const { stdout } = await execFileAsync(
+      FFPROBE_BIN,
+      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", tmpFile],
+      { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    const info = JSON.parse(stdout);
+    const streams: any[] = Array.isArray(info.streams) ? info.streams : [];
+    const video = streams.find((s) => s.codec_type === "video" && s.disposition?.attached_pic !== 1);
+    if (!video) {
+      console.warn("[Media] ffprobe found no video stream in the uploaded file.");
+      return null;
+    }
+    const duration = Number(info.format?.duration ?? video.duration);
+    return {
+      duration_seconds: Number.isFinite(duration) && duration > 0 ? Number(duration.toFixed(2)) : null,
+      fps: parseFrameRate(video.avg_frame_rate) ?? parseFrameRate(video.r_frame_rate),
+      resolution: video.width && video.height ? `${video.width}x${video.height}` : null,
+      codec: typeof video.codec_name === "string" ? video.codec_name : null,
+      has_audio: streams.some((s) => s.codec_type === "audio"),
+    };
+  } catch (e: any) {
+    console.warn(`[Media] ffprobe failed on the uploaded video: ${e.message}`);
+    return null;
+  } finally {
+    try { await fs.promises.unlink(tmpFile); } catch {}
+  }
+}
+
 /**
  * Queries Sightengine to detect GenAI images/frames and deepfake face manipulations.
  * Automatically performs temporal frame sampling across video streams to detect hybrid/spliced AI scenes.
+ * Any failure returns a "Not checked" status with null scores, never a clean result.
  */
 export async function analyze_visual_forensics(
   media_url?: string | null,
   durationSeconds?: number
 ): Promise<VisualForensicsResult> {
   if (!media_url || !/^https?:\/\//i.test(media_url)) {
-    return {
-      ai_generated_score: null,
-      deepfake_score: null,
-      manipulation_status: "N/A - Text Claim",
-      scenes_detected: 0,
-      peak_ai_percent: null,
-      detected_timestamps: [],
-      temporal_breakdown: [],
-    };
+    return visualNotMeasured(SENSOR_NOT_APPLICABLE);
   }
 
   if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
     console.log("[Forensics: Sightengine] Credentials not configured; skipping visual sensor.");
-    return {
-      ai_generated_score: null,
-      deepfake_score: null,
-      manipulation_status: SENSOR_NOT_CHECKED,
-      scenes_detected: 0,
-      peak_ai_percent: null,
-      detected_timestamps: [],
-      temporal_breakdown: [],
-    };
+    return visualNotMeasured(SENSOR_NOT_CHECKED);
   }
 
   const isVideo = isLikelyVideoUrl(media_url);
+  // A real frame pulled from the video, kept for the vision model even if every sensor call fails
+  let sampledFrame: Buffer | undefined = undefined;
 
   if (isVideo) {
     console.log(`[Forensics: Sightengine Video] Initiating temporal forensic inspection for video: ${media_url.slice(0, 80)}...`);
@@ -823,49 +962,29 @@ export async function analyze_visual_forensics(
       if (videoResp.ok) {
         const videoData = await videoResp.json();
         const frames = videoData?.data?.frames || videoData?.frames || [];
-        if (frames.length > 0) {
-          const temporalBreakdown: TemporalBreakdownItem[] = [];
-          const detectedTimestamps: string[] = [];
-          let peakAi = 0;
-          let peakDf = 0;
+        const temporalBreakdown: TemporalBreakdownItem[] = [];
 
-          for (let i = 0; i < frames.length; i++) {
-            const f = frames[i];
-            const timeVal = f.info?.time ?? f.time ?? f.offset ?? i;
-            const tsStr = `${typeof timeVal === "number" ? timeVal.toFixed(1) : timeVal}s`;
-            const aiScore = Math.round((f.type?.ai_generated ?? 0) * 100);
-            const dfScore = Math.round((f.type?.deepfake ?? f.faces?.[0]?.features?.deepfake ?? 0) * 100);
+        for (let i = 0; i < frames.length; i++) {
+          const f = frames[i];
+          const { ai, deepfake } = sightengineScores(f);
+          if (ai === null) continue; // this frame came back without a GenAI score
 
-            temporalBreakdown.push({
-              timestamp: tsStr,
-              ai_generated: aiScore,
-              deepfake: dfScore,
-            });
+          const positionMs = f.info?.position;
+          const timeVal = typeof positionMs === "number" ? positionMs / 1000 : f.info?.time ?? f.time ?? f.offset;
+          const tsStr =
+            typeof timeVal === "number" ? `${timeVal.toFixed(1)}s` : timeVal ? `${timeVal}s` : `frame ${i + 1}`;
 
-            if (aiScore > peakAi) peakAi = aiScore;
-            if (dfScore > peakDf) peakDf = dfScore;
-            if (aiScore >= 70 || dfScore >= 70) {
-              detectedTimestamps.push(tsStr);
-            }
-          }
+          temporalBreakdown.push({ timestamp: tsStr, ai_generated: ai, deepfake });
+        }
 
-          const syntheticFrames = temporalBreakdown.filter(f => f.ai_generated >= 70);
-          const authenticFrames = temporalBreakdown.filter(f => f.ai_generated <= 30);
-
-          let manipulationStatus = "Authentic Visual Stream (No Manipulation Detected)";
-          if (syntheticFrames.length > 0 && authenticFrames.length > 0) {
-            manipulationStatus = `Hybrid Synthetic Media (Spliced AI Footage at ${detectedTimestamps.join(", ")})`;
-          } else if (syntheticFrames.length > 0) {
-            manipulationStatus = `Synthetic / AI-Generated Media Detected (${peakAi}% Confidence)`;
-          } else if (peakAi > 40) {
-            manipulationStatus = "Suspicious Artifacts / Possible Alteration";
-          }
-
+        if (temporalBreakdown.length > 0) {
+          const { peakAi, peakDf, detectedTimestamps, manipulationStatus } = summarizeFrameScores(temporalBreakdown);
           return {
+            checked: true,
             ai_generated_score: peakAi,
             deepfake_score: peakDf,
             manipulation_status: manipulationStatus,
-            scenes_detected: frames.length,
+            frames_analyzed: temporalBreakdown.length,
             peak_ai_percent: peakAi,
             detected_timestamps: detectedTimestamps,
             temporal_breakdown: temporalBreakdown,
@@ -914,7 +1033,9 @@ export async function analyze_visual_forensics(
       }
 
       if (extractedFrames.length > 0) {
-        // Query Sightengine check.json in parallel for each frame
+        sampledFrame = extractedFrames[0].buffer;
+
+        // Query Sightengine check.json in parallel for each frame; a failed check yields null, not a zero score
         const checkPromises = extractedFrames.map(async (frame) => {
           try {
             const form = new FormData();
@@ -930,92 +1051,61 @@ export async function analyze_visual_forensics(
             });
 
             if (resp.ok) {
-              const resJson = await resp.json();
-              const aiVal = typeof resJson?.type?.ai_generated === "number" ? resJson.type.ai_generated : 0;
-              const dfVal = typeof resJson?.type?.deepfake === "number" ? resJson.type.deepfake : (resJson?.faces?.[0]?.features?.deepfake ?? 0);
-              return {
-                timestamp: frame.timestamp,
-                seconds: frame.seconds,
-                ai_generated: Math.round(aiVal * 100),
-                deepfake: Math.round(dfVal * 100),
-                raw_ai: aiVal,
-                raw_df: dfVal,
-                buffer: frame.buffer,
-                frame_url: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
-                success: true,
-              };
+              const { ai, deepfake } = sightengineScores(await resp.json());
+              if (ai !== null) {
+                return {
+                  timestamp: frame.timestamp,
+                  ai_generated: ai,
+                  deepfake,
+                  buffer: frame.buffer,
+                  frame_url: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
+                };
+              }
+              console.warn(`[Forensics: Sightengine Frame Check] No GenAI score returned for ${frame.timestamp}.`);
+            } else {
+              console.warn(`[Forensics: Sightengine Frame Check] HTTP ${resp.status} for ${frame.timestamp}.`);
             }
           } catch (e: any) {
             console.warn(`[Forensics: Sightengine Frame Check] Failed for ${frame.timestamp}: ${e.message}`);
           }
-          return {
-            timestamp: frame.timestamp,
-            seconds: frame.seconds,
-            ai_generated: 0,
-            deepfake: 0,
-            raw_ai: 0,
-            raw_df: 0,
-            buffer: frame.buffer,
-            frame_url: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
-            success: false,
-          };
+          return null;
         });
 
-        const frameResults = await Promise.all(checkPromises);
-        const successfulResults = frameResults.filter(r => r.success);
-        const activeResults = successfulResults.length > 0 ? successfulResults : frameResults;
+        const frameResults = (await Promise.all(checkPromises)).filter(
+          (r): r is NonNullable<typeof r> => r !== null
+        );
 
-        const temporalBreakdown: TemporalBreakdownItem[] = activeResults.map(r => ({
+        if (frameResults.length === 0) {
+          console.warn(`[Forensics: Sightengine Temporal] All ${extractedFrames.length} frame check(s) failed; reporting sensor error.`);
+          return visualNotMeasured(SENSOR_ERROR, {
+            detail: `Sightengine returned no score for any of the ${extractedFrames.length} sampled frame(s).`,
+            peak_frame_buffer: sampledFrame,
+          });
+        }
+
+        const temporalBreakdown: TemporalBreakdownItem[] = frameResults.map(r => ({
           timestamp: r.timestamp,
           ai_generated: r.ai_generated,
           deepfake: r.deepfake,
           frame_url: r.frame_url,
         }));
 
-        let peakAi = 0;
-        let peakDf = 0;
-        let peakFrameBuf: Buffer | undefined = undefined;
-        const detectedTimestamps: string[] = [];
+        const { peakAi, peakDf, detectedTimestamps, manipulationStatus } = summarizeFrameScores(temporalBreakdown);
+        const peakFrameBuf = frameResults.reduce((best, r) => (r.ai_generated > best.ai_generated ? r : best)).buffer;
 
-        for (const r of activeResults) {
-          if (r.ai_generated > peakAi) {
-            peakAi = r.ai_generated;
-            peakFrameBuf = r.buffer;
-          }
-          if (r.deepfake > peakDf) peakDf = r.deepfake;
-          if (r.ai_generated >= 70 || r.deepfake >= 70) {
-            detectedTimestamps.push(r.timestamp);
-          }
-        }
-
-        if (!peakFrameBuf && activeResults[0]?.buffer) {
-          peakFrameBuf = activeResults[0].buffer;
-        }
-
-        const syntheticFrames = activeResults.filter(r => r.ai_generated >= 70);
-        const authenticFrames = activeResults.filter(r => r.ai_generated <= 30);
-
-        let manipulationStatus = "Authentic Visual Stream (No Manipulation Detected)";
-        if (syntheticFrames.length > 0 && authenticFrames.length > 0) {
-          manipulationStatus = `Hybrid Synthetic Media (Spliced AI Footage at ${detectedTimestamps.join(", ")})`;
-        } else if (syntheticFrames.length > 0) {
-          manipulationStatus = `Synthetic / AI-Generated Media Detected (${peakAi}% Confidence)`;
-        } else if (peakAi > 40) {
-          manipulationStatus = "Suspicious Artifacts / Possible Alteration";
-        }
-
-        console.log(`[Forensics: Sightengine Temporal] Completed sampling: PeakAI=${peakAi}%, PeakDF=${peakDf}%, Status="${manipulationStatus}", SplicedTimestamps=${detectedTimestamps.join(", ") || "None"}`);
+        console.log(`[Forensics: Sightengine Temporal] Completed sampling: PeakAI=${peakAi}%, PeakDF=${peakDf === null ? "n/a" : `${peakDf}%`}, Status="${manipulationStatus}", SplicedTimestamps=${detectedTimestamps.join(", ") || "None"}`);
 
         return {
+          checked: true,
           ai_generated_score: peakAi,
           deepfake_score: peakDf,
           manipulation_status: manipulationStatus,
-          scenes_detected: activeResults.length,
+          frames_analyzed: frameResults.length,
           peak_ai_percent: peakAi,
           detected_timestamps: detectedTimestamps,
           temporal_breakdown: temporalBreakdown,
           peak_frame_buffer: peakFrameBuf,
-          raw_response: { frames: activeResults },
+          raw_response: { frames: temporalBreakdown.map(({ frame_url, ...scores }) => scores) },
         };
       }
     } catch (temporalErr: any) {
@@ -1040,29 +1130,18 @@ export async function analyze_visual_forensics(
 
     if (!resp.ok) {
       console.warn(`[Forensics: Sightengine Static] HTTP ${resp.status} received from endpoint.`);
-      return {
-        ai_generated_score: null,
-        deepfake_score: null,
-        manipulation_status: "Authentic Visual Stream (No Manipulation Detected)",
-        scenes_detected: 1,
-        peak_ai_percent: null,
-        detected_timestamps: [],
-        temporal_breakdown: [],
-      };
+      return visualNotMeasured(SENSOR_ERROR, {
+        detail: `Sightengine HTTP ${resp.status}`,
+        peak_frame_buffer: sampledFrame,
+      });
     }
 
     const data = await resp.json();
+    const { ai: ai_generated_score, deepfake: deepfake_score } = sightengineScores(data);
 
-    let ai_generated_score: number | null = null;
-    if (typeof data?.type?.ai_generated === "number") {
-      ai_generated_score = Math.round(data.type.ai_generated * 100);
-    }
-
-    let deepfake_score: number | null = null;
-    if (typeof data?.type?.deepfake === "number") {
-      deepfake_score = Math.round(data.type.deepfake * 100);
-    } else if (Array.isArray(data?.faces) && data.faces.length > 0 && typeof data.faces[0]?.features?.deepfake === "number") {
-      deepfake_score = Math.round(data.faces[0].features.deepfake * 100);
+    if (ai_generated_score === null && deepfake_score === null) {
+      console.warn("[Forensics: Sightengine Static] Response carried no GenAI or deepfake score.");
+      return visualNotMeasured(SENSOR_NO_SCORE, { peak_frame_buffer: sampledFrame });
     }
 
     const maxScore = Math.max(ai_generated_score ?? 0, deepfake_score ?? 0);
@@ -1074,47 +1153,46 @@ export async function analyze_visual_forensics(
     }
 
     return {
+      checked: true,
       ai_generated_score,
       deepfake_score,
       manipulation_status,
-      scenes_detected: 1,
+      frames_analyzed: 1,
       peak_ai_percent: ai_generated_score,
-      detected_timestamps: maxScore > 50 ? ["0.0s"] : [],
-      temporal_breakdown: ai_generated_score !== null ? [{ timestamp: "0.0s", ai_generated: ai_generated_score, deepfake: deepfake_score ?? 0 }] : [],
+      detected_timestamps: [],
+      temporal_breakdown: [],
       raw_response: data,
     };
   } catch (err: any) {
     console.warn(`[Forensics: Sightengine Static] Call failed or timed out: ${err.message}`);
-    return {
-      ai_generated_score: null,
-      deepfake_score: null,
-      manipulation_status: "Authentic Visual Stream (No Manipulation Detected)",
-      scenes_detected: 1,
-      peak_ai_percent: null,
-      detected_timestamps: [],
-      temporal_breakdown: [],
-    };
+    return visualNotMeasured(SENSOR_ERROR, {
+      detail: describeSensorError(err),
+      peak_frame_buffer: sampledFrame,
+    });
   }
+}
+
+function describeSensorError(err: any): string {
+  if (err?.name === "TimeoutError" || err?.name === "AbortError") return "Request timed out";
+  return String(err?.message || err).replace(/\s+/g, " ").slice(0, 120);
 }
 
 /**
  * Queries Resemble AI detect endpoint to measure acoustic voice clone likelihood.
- * Enforces strict 10.0s timeout and graceful neutral fallbacks.
+ * Enforces strict 10.0s timeout. Any failure returns a "Not checked" status with a null score.
  */
 export async function analyze_acoustic_forensics(media_url?: string | null): Promise<AcousticForensicsResult> {
   if (!media_url || !/^https?:\/\//i.test(media_url)) {
-    return {
-      synthetic_probability_percent: null,
-      voice_clone_likelihood: "N/A - Text Claim",
-    };
+    return acousticNotMeasured(SENSOR_NOT_APPLICABLE);
+  }
+
+  if (!isLikelyVideoUrl(media_url)) {
+    return acousticNotMeasured(SENSOR_NO_AUDIO);
   }
 
   if (!RESEMBLE_API_KEY) {
     console.log("[Forensics: Resemble AI] API key not configured; skipping acoustic sensor.");
-    return {
-      synthetic_probability_percent: null,
-      voice_clone_likelihood: SENSOR_NOT_CHECKED,
-    };
+    return acousticNotMeasured(SENSOR_NOT_CHECKED);
   }
 
   try {
@@ -1131,11 +1209,7 @@ export async function analyze_acoustic_forensics(media_url?: string | null): Pro
 
     if (!resp.ok) {
       console.warn(`[Forensics: Resemble AI] HTTP ${resp.status} received from endpoint.`);
-      return {
-        synthetic_probability_percent: null,
-        voice_clone_likelihood: "Sensor Quota Neutral",
-        details: "Resemble AI HTTP " + resp.status + " (Quota or service limit; neutral acoustic assessment)",
-      };
+      return acousticNotMeasured(SENSOR_ERROR, `Resemble AI HTTP ${resp.status}`);
     }
 
     const data = await resp.json();
@@ -1156,36 +1230,34 @@ export async function analyze_acoustic_forensics(media_url?: string | null): Pro
       rawScore = data.metrics.score[0];
     }
 
-    let synthetic_probability_percent: number | null = null;
-    let voice_clone_likelihood = "Low (< 3%)";
+    if (rawScore === null) {
+      console.warn("[Forensics: Resemble AI] Response carried no score; reporting as not checked.");
+      return acousticNotMeasured(SENSOR_NO_SCORE, typeof data?.message === "string" ? data.message : undefined);
+    }
 
-    if (rawScore !== null) {
-      synthetic_probability_percent = rawScore <= 1.0 ? Math.round(rawScore * 100) : Math.round(rawScore);
-      if (synthetic_probability_percent > 75) {
-        voice_clone_likelihood = `High (${synthetic_probability_percent}%)`;
-      } else if (synthetic_probability_percent > 40) {
-        voice_clone_likelihood = `Moderate (${synthetic_probability_percent}%)`;
-      } else if (synthetic_probability_percent < 3) {
-        voice_clone_likelihood = "Low (< 3%)";
-      } else {
-        voice_clone_likelihood = `Low (${synthetic_probability_percent}%)`;
-      }
+    const synthetic_probability_percent = rawScore <= 1.0 ? Math.round(rawScore * 100) : Math.round(rawScore);
+    let voice_clone_likelihood: string;
+    if (synthetic_probability_percent > 75) {
+      voice_clone_likelihood = `High (${synthetic_probability_percent}%)`;
+    } else if (synthetic_probability_percent > 40) {
+      voice_clone_likelihood = `Moderate (${synthetic_probability_percent}%)`;
+    } else if (synthetic_probability_percent < 3) {
+      voice_clone_likelihood = "Low (< 3%)";
+    } else {
+      voice_clone_likelihood = `Low (${synthetic_probability_percent}%)`;
     }
 
     console.log(`[Forensics: Resemble AI] Completed: Score=${synthetic_probability_percent}%, Likelihood="${voice_clone_likelihood}"`);
     return {
+      checked: true,
       synthetic_probability_percent,
       voice_clone_likelihood,
-      details: data?.message || undefined,
+      details: typeof data?.message === "string" ? data.message : undefined,
       raw_response: data,
     };
   } catch (err: any) {
     console.warn(`[Forensics: Resemble AI] Call failed or timed out: ${err.message}`);
-    return {
-      synthetic_probability_percent: null,
-      voice_clone_likelihood: "Sensor Quota Neutral",
-      details: err.message,
-    };
+    return acousticNotMeasured(SENSOR_ERROR, describeSensorError(err));
   }
 }
 
@@ -1238,8 +1310,12 @@ CRITICAL MEDIA FORENSIC RULES:
 - When an uploaded file or post includes a PHOTO / IMAGE: Perform image forensics only (visible OCR, manipulation, source context). You MUST NOT generate video or audio analysis.
 - When NO media is provided (text-only claim or linked article without media): You MUST NOT generate video analysis, audio analysis, or image forensics.
 - Only generate video and audio analysis if the target asset is an actual VIDEO clip.
+- If the user message says the media is NOT attached, you have not seen or heard it. Do not describe, transcribe, or assess its content, and never state or imply that it was inspected.
+- Sensor readings marked "Not measured" or "Not checked" mean no measurement exists. Never describe media as authentic, unmanipulated, or forensically verified on the basis of an unmeasured sensor.
 
 Output strictly valid JSON matching the schema below without Markdown wrappers or text outside the JSON.
+
+Text in angle brackets, like <integer 0-100>, is a placeholder that describes what to write. Replace every placeholder with your own value for this specific claim. Never copy placeholder text into your output.
 
 JSON SCHEMA:
 {
@@ -1257,11 +1333,11 @@ JSON SCHEMA:
     "remains_unknown": "c. Unverified parameters, pending institutional inquiries, or unconfirmed details"
   },
   "scores": {
-    "claim_support_percent": 85,
-    "evidence_quality_percent": 90,
-    "source_independence_percent": 88,
-    "overall_confidence_percent": 87,
-    "confidence_rationale": "High consensus across independent news reporting and official records."
+    "claim_support_percent": <integer 0-100: how strongly the evidence supports this claim>,
+    "evidence_quality_percent": <integer 0-100: quality of the evidence you actually have for this claim>,
+    "source_independence_percent": <integer 0-100: how independent of each other the sources are>,
+    "overall_confidence_percent": <integer 0-100: your confidence in the verdict label>,
+    "confidence_rationale": "<one or two sentences explaining these four scores for this claim>"
   },
   "key_points": [
     "Key finding 1 detailing chronological sequence and verified primary orders",
@@ -1294,45 +1370,147 @@ JSON SCHEMA:
     }
   ],
   "text_audit": {
-    "has_inaccuracies": true,
+    "has_inaccuracies": <true only if you list at least one incorrect segment, otherwise false>,
     "incorrect_segments": [
       {
-        "segment_text": "Exact substring or sentence from the post/claim text that is false or misleading",
-        "issue": "Empirical explanation detailing why this specific statement is wrong",
-        "verdict": "Contradicted"
+        "segment_text": "<exact substring of the post/claim text that is false or misleading>",
+        "issue": "<why this specific statement is wrong>",
+        "verdict": "Contradicted" | "Misleading"
       }
     ]
   },
   "video_forensics": {
-    "voice_clone_likelihood": "Low (< 3%)" | "High (92%)" | "N/A - Text Claim",
-    "manipulation_status": "Authentic Visual Stream (No Manipulation Detected)" | "Synthetic / AI-Generated Media Detected" | "Suspicious Artifacts / Possible Alteration" | "N/A - Text Claim",
+    "voice_clone_likelihood": "<copy 'Measured Voice Clone Likelihood' from HARD SENSOR TELEMETRY exactly>",
+    "manipulation_status": "<copy 'Measured Visual Manipulation Status' from HARD SENSOR TELEMETRY exactly>",
     "acoustic_analysis": {
-      "synthetic_probability_percent": 2,
-      "voice_clone_likelihood": "Low (< 3%)",
-      "spectral_consistency": "Consistent with natural human vocalization",
-      "details": "Acoustic evaluation summary"
+      "synthetic_probability_percent": <the Resemble AI number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
+      "voice_clone_likelihood": "<same value as voice_clone_likelihood above>"
     },
     "visual_analysis": {
-      "ai_generated_score_percent": 0,
-      "deepfake_score_percent": 0,
-      "manipulation_status": "Authentic Visual Stream (No Manipulation Detected)"
+      "ai_generated_score_percent": <the Sightengine AI-generated number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
+      "deepfake_score_percent": <the Sightengine deepfake number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
+      "manipulation_status": "<same value as manipulation_status above>"
     }
   },
   "sources": [
     {
-      "publisher": "Bar and Bench / Reuters / Official Source",
-      "domain": "barandbench.com",
-      "url": "https://...",
-      "snippet": "Direct quote or context from the corroborating reporting.",
-      "relevance": "High",
-      "role": "Corroboration"
+      "publisher": "<name of the publisher>",
+      "domain": "<the publisher's domain>",
+      "url": "<full URL, only if you are confident it exists; otherwise an empty string>",
+      "snippet": "<what this source says that bears on the claim>",
+      "relevance": "High" | "Medium" | "Low",
+      "role": "<how this source relates to the claim, in a few words>",
+      "stance": "supports" | "refutes" | "neutral" | "unclear"
     }
   ]
-}`;
+}
+
+List a source only if you actually know of it or it appears in the LIVE SEARCH RETRIEVAL CONTEXT. Use an empty "sources" array rather than inventing one. Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
 
 // ==============================================================================
-// 5. RESPONSE FORMATTER GUARANTEE
+// 5. RESPONSE FORMATTER
+// Shapes the response for the UI. It fills gaps with null / "Not provided" /
+// "Not checked" only; it never substitutes a value that looks like a result.
 // ==============================================================================
+
+const NOT_PROVIDED = "Not provided by the model.";
+const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed"];
+const SOURCE_STANCES = ["supports", "refutes", "neutral", "unclear"];
+
+type ModelMediaInput = "uploaded_file" | "sampled_frame" | "none";
+
+interface ResponseExtras {
+  // The claim as submitted, used for the scope line when the model gives none
+  claimText?: string;
+  // ffprobe metadata of an uploaded video (null when ffprobe is missing or failed)
+  mediaProbe?: MediaProbe | null;
+  // What media, if any, was attached to the request the answering model received
+  modelMediaInput?: ModelMediaInput;
+  // Display name of the model that produced `data`; omitted when no model answered
+  answeredBy?: string;
+  isFallback?: boolean;
+  fallbackReason?: string;
+}
+
+// A 0-100 score only when one was actually supplied; never a stand-in number
+function percentOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+}
+
+function textOr(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
+// Comparable form of a URL, or "" when the string is not a plausible web address
+function urlKey(rawUrl: unknown): string {
+  if (typeof rawUrl !== "string" || !/^https?:\/\//i.test(rawUrl.trim())) return "";
+  try {
+    const u = new URL(rawUrl.trim());
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(u.hostname)) return "";
+    return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}${u.search}`.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Combines search results with the sources the model wrote. Every entry is tagged with its
+ * origin: "retrieved" (returned by Tavily/SerpAPI in this request) or "model-cited" (written
+ * by the model; the link was not fetched or checked by this server).
+ */
+function mergeSources(retrieved: any[], modelSources: unknown): any[] {
+  const merged = retrieved.map((s) => ({ ...s }));
+  const byUrl = new Map<string, any>();
+  for (const s of merged) {
+    const key = urlKey(s.url);
+    if (key) byUrl.set(key, s);
+  }
+  if (!Array.isArray(modelSources)) return merged;
+
+  for (const raw of modelSources) {
+    if (!raw || typeof raw !== "object") continue;
+    const m = raw as Record<string, unknown>;
+    const stanceText = typeof m.stance === "string" ? m.stance.trim().toLowerCase() : "";
+    const stance = SOURCE_STANCES.includes(stanceText) ? stanceText : undefined;
+
+    // The model citing one of the search results: keep the retrieved entry, attach the model's stance
+    const key = urlKey(m.url);
+    const match = key ? byUrl.get(key) : undefined;
+    if (match) {
+      if (stance) match.stance = stance;
+      continue;
+    }
+
+    const url = key ? String(m.url).trim() : "";
+    let domain = textOr(m.domain, "");
+    if (!domain && url) {
+      try {
+        domain = new URL(url).hostname.replace(/^www\./, "");
+      } catch {}
+    }
+    const publisher = textOr(m.publisher, domain);
+    if (!publisher && !url) continue;
+
+    const entry = {
+      title: textOr(m.title, "") || undefined,
+      publisher,
+      domain: domain || undefined,
+      url,
+      snippet: textOr(m.snippet, "") || undefined,
+      date: textOr(m.date, "") || undefined,
+      relevance: textOr(m.relevance, "") || undefined,
+      role: textOr(m.role, "") || undefined,
+      stance,
+      origin: "model-cited",
+    };
+    merged.push(entry);
+    if (key) byUrl.set(key, entry);
+  }
+
+  return merged;
+}
 
 function formatVerificationResponse(
   fingerprint: string,
@@ -1345,92 +1523,106 @@ function formatVerificationResponse(
   mediaBuffer?: Buffer,
   mediaMime?: string,
   fileName?: string,
-  forensicsTelemetry?: { visual: VisualForensicsResult; acoustic: AcousticForensicsResult }
+  forensicsTelemetry?: { visual: VisualForensicsResult; acoustic: AcousticForensicsResult },
+  extras: ResponseExtras = {}
 ) {
+  // Scores pass through only when supplied; a missing score stays null
   const scores = data.scores || {};
-  const guaranteedScores = {
-    claim_support_percent: Number(scores.claim_support_percent ?? 50),
-    evidence_quality_percent: Number(scores.evidence_quality_percent ?? 50),
-    source_independence_percent: Number(scores.source_independence_percent ?? 50),
-    overall_confidence_percent: Number(scores.overall_confidence_percent ?? 50),
-    confidence_rationale: String(scores.confidence_rationale || "Synthesized across verification sources."),
+  const reportedScores = {
+    claim_support_percent: percentOrNull(scores.claim_support_percent),
+    evidence_quality_percent: percentOrNull(scores.evidence_quality_percent),
+    source_independence_percent: percentOrNull(scores.source_independence_percent),
+    overall_confidence_percent: percentOrNull(scores.overall_confidence_percent),
+    confidence_rationale: textOr(scores.confidence_rationale, ""),
   };
 
   const ov = data.overall_verdict || {};
-  const guaranteedVerdict = {
-    verdict_label: ov.verdict_label || "Unverified",
-    scope: ov.scope || (unfurled?.verbatimContent ? unfurled.verbatimContent.slice(0, 160) : "Assertion Evaluation"),
-    what_is_confirmed: ov.what_is_confirmed || "Key parameters under review.",
-    what_is_disputed_or_needs_context: ov.what_is_disputed_or_needs_context || "Contextual corroboration pending.",
-    what_remains_unknown: ov.what_remains_unknown || "Primary records not accessible in this cycle.",
-    takeaway: ov.takeaway || "Evaluation complete.",
-    confidence_score: Number(ov.confidence_score ?? guaranteedScores.overall_confidence_percent),
+  const submittedClaim = unfurled?.verbatimContent || extras.claimText || "";
+  const reportedVerdict = {
+    verdict_label: VERDICT_LABELS.includes(ov.verdict_label) ? ov.verdict_label : "Unverified",
+    scope: textOr(ov.scope, submittedClaim ? submittedClaim.slice(0, 160) : NOT_PROVIDED),
+    what_is_confirmed: textOr(ov.what_is_confirmed, NOT_PROVIDED),
+    what_is_disputed_or_needs_context: textOr(ov.what_is_disputed_or_needs_context, NOT_PROVIDED),
+    what_remains_unknown: textOr(ov.what_remains_unknown, NOT_PROVIDED),
+    takeaway: textOr(ov.takeaway, NOT_PROVIDED),
+    confidence_score: percentOrNull(ov.confidence_score) ?? reportedScores.overall_confidence_percent,
   };
 
-  // Populate & Guarantee INVESTIGATIVE FINDINGS BREAKDOWN
+  // Investigative findings breakdown, falling back to the model's own verdict fields
   const ifb = data.investigative_findings_breakdown || {};
-  const guaranteedFindings = {
-    independently_confirmed:
-      ifb.independently_confirmed ||
-      guaranteedVerdict.what_is_confirmed ||
-      "Primary official records and verified wire reports corroborate the core factual occurrences.",
-    disputed_or_context:
-      ifb.disputed_or_context ||
-      guaranteedVerdict.what_is_disputed_or_needs_context ||
-      "Contextual qualifiers, procedural timeline progression, or missing nuance identified.",
-    remains_unknown:
-      ifb.remains_unknown ||
-      guaranteedVerdict.what_remains_unknown ||
-      "Specific evidentiary parameters pending subsequent institutional release.",
+  const reportedFindings = {
+    independently_confirmed: textOr(ifb.independently_confirmed, reportedVerdict.what_is_confirmed),
+    disputed_or_context: textOr(ifb.disputed_or_context, reportedVerdict.what_is_disputed_or_needs_context),
+    remains_unknown: textOr(ifb.remains_unknown, reportedVerdict.what_remains_unknown),
   };
-  data.investigative_findings_breakdown = guaranteedFindings;
-  (guaranteedVerdict as any).investigative_findings_breakdown = guaranteedFindings;
+  data.investigative_findings_breakdown = reportedFindings;
+  (reportedVerdict as any).investigative_findings_breakdown = reportedFindings;
 
-  data.scores = guaranteedScores;
-  data.overall_verdict = guaranteedVerdict;
-  if (!data.key_points || !Array.isArray(data.key_points) || data.key_points.length === 0) {
-    data.key_points = [
-      guaranteedVerdict.what_is_confirmed,
-      guaranteedVerdict.what_is_disputed_or_needs_context,
-      guaranteedVerdict.takeaway,
-    ];
-  }
-  if (!data.atomic_claims) {
+  data.scores = reportedScores;
+  data.overall_verdict = reportedVerdict;
+
+  const keyPoints = Array.isArray(data.key_points)
+    ? data.key_points.filter((k: unknown) => typeof k === "string" && k.trim())
+    : [];
+  data.key_points =
+    keyPoints.length > 0
+      ? keyPoints
+      : [
+          reportedVerdict.what_is_confirmed,
+          reportedVerdict.what_is_disputed_or_needs_context,
+          reportedVerdict.takeaway,
+        ].filter((t) => t !== NOT_PROVIDED);
+  if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
 
-  // Populate Text Audit Guarantee for Factual Highlighting
-  const rawPostText = unfurled?.verbatimContent || guaranteedVerdict.scope || "";
-  const isOverallSupported = guaranteedVerdict.verdict_label === "Supported";
-  if (!data.text_audit) {
-    const incorrectSegments: any[] = [];
-    if (!isOverallSupported) {
-      for (const ac of (data.atomic_claims || [])) {
-        if (ac.verdict === "Contradicted" || ac.verdict === "Misleading") {
+  // This server has no semantic memory, narrative clustering, trend tracking, or entity
+  // resolution. Drop such fields if a model volunteers them, so they are never shown as results.
+  delete data.semantic_memory_match;
+  delete data.narrative_cluster;
+  delete data.trend_propagation;
+  delete data.entity_resolution;
+  // The model's source list is returned once, at the top level, with every entry tagged by origin
+  delete data.sources;
+
+  // Text audit for factual highlighting: segments the model flagged, or (when the model sent
+  // no audit) its own Contradicted / Misleading atomic claims. Nothing is flagged by default.
+  const isOverallSupported = reportedVerdict.verdict_label === "Supported";
+  const incorrectSegments: any[] = [];
+  if (!isOverallSupported) {
+    if (data.text_audit && typeof data.text_audit === "object") {
+      const modelSegments = Array.isArray(data.text_audit.incorrect_segments) ? data.text_audit.incorrect_segments : [];
+      for (const seg of modelSegments) {
+        if (seg && typeof seg.segment_text === "string" && seg.segment_text.trim()) {
+          incorrectSegments.push({
+            segment_text: seg.segment_text,
+            issue: textOr(seg.issue, NOT_PROVIDED),
+            verdict: textOr(seg.verdict, reportedVerdict.verdict_label),
+          });
+        }
+      }
+    } else {
+      for (const ac of data.atomic_claims) {
+        if (ac && (ac.verdict === "Contradicted" || ac.verdict === "Misleading") && typeof ac.claim_text === "string") {
           incorrectSegments.push({
             segment_text: ac.claim_text,
-            issue: ac.reasoning || "Empirically contradicted by primary verified records.",
+            issue: textOr(ac.reasoning, NOT_PROVIDED),
             verdict: ac.verdict,
           });
         }
       }
-      if (incorrectSegments.length === 0 && (guaranteedVerdict.verdict_label === "Contradicted" || guaranteedVerdict.verdict_label === "Misleading")) {
-        incorrectSegments.push({
-          segment_text: rawPostText,
-          issue: guaranteedVerdict.what_is_disputed_or_needs_context || guaranteedVerdict.takeaway || "Refuted by corroborating investigative consensus.",
-          verdict: guaranteedVerdict.verdict_label,
-        });
-      }
     }
-    data.text_audit = {
-      has_inaccuracies: incorrectSegments.length > 0 && !isOverallSupported,
-      incorrect_segments: isOverallSupported ? [] : incorrectSegments,
-      audit_summary: isOverallSupported ? "All statements in text verified accurate." : `${incorrectSegments.length} inaccurate assertion(s) identified.`,
-    };
-  } else if (isOverallSupported) {
-    data.text_audit.has_inaccuracies = false;
-    data.text_audit.incorrect_segments = [];
   }
+  data.text_audit = {
+    has_inaccuracies: incorrectSegments.length > 0,
+    incorrect_segments: incorrectSegments,
+    audit_summary:
+      incorrectSegments.length > 0
+        ? `${incorrectSegments.length} statement(s) flagged as inaccurate.`
+        : isOverallSupported
+        ? "No inaccurate statement was flagged."
+        : "No specific false statement was identified.",
+  };
 
   // Strict Media Classification
   const isUploadedVideo = Boolean(
@@ -1460,32 +1652,37 @@ function formatVerificationResponse(
     }
   }
 
-  let mediaPreviewUri: string | undefined = undefined;
-  if (mediaBuffer && mediaMime) {
-    if (mediaBuffer.length <= 15 * 1024 * 1024) {
-      mediaPreviewUri = `data:${mediaMime};base64,${mediaBuffer.toString("base64")}`;
-    }
+  const isUploadedMedia = isUploadedVideo || isUploadedImage;
+  const uploadedBytes = isUploadedMedia && mediaBuffer ? mediaBuffer : null;
+  const uploadedSha256 = uploadedBytes ? crypto.createHash("sha256").update(uploadedBytes).digest("hex") : null;
 
-    if (isImage) {
-      if (!data.image_forensics) {
-        data.image_forensics = {};
-      }
-      data.image_forensics.sha256 = crypto.createHash("sha256").update(mediaBuffer).digest("hex");
-      data.image_forensics.manipulation_status = data.image_forensics.manipulation_status || "Visual Consistency Inspected (No Manipulation Detected)";
-      data.image_forensics.dimensions = "Standard Ingest";
-      data.image_forensics.content_credentials_c2pa = "Not Embedded (Standard Ingest)";
-      data.image_forensics.exif_data = "Original Image Stream / Stripped on Upload";
-      data.image_forensics.perceptual_hash = crypto.createHash("md5").update(mediaBuffer).digest("hex").slice(0, 16);
-    }
-  } else if (isImage && unfurled?.mediaUrls?.[0]) {
-    if (!data.image_forensics) {
-      data.image_forensics = {};
-    }
-    data.image_forensics.sha256 = fingerprint.slice(0, 32);
-    data.image_forensics.manipulation_status = "Visual Consistency Inspected (Source Image)";
-    data.image_forensics.dimensions = "1200x800";
-    data.image_forensics.content_credentials_c2pa = "Not Embedded";
+  let mediaPreviewUri: string | undefined = undefined;
+  if (mediaBuffer && mediaMime && mediaBuffer.length <= 15 * 1024 * 1024) {
+    mediaPreviewUri = `data:${mediaMime};base64,${mediaBuffer.toString("base64")}`;
   }
+
+  // Image facts: only what was computed from the uploaded bytes. This server has no EXIF
+  // reader, C2PA validator, dimension probe, or perceptual hash, so those stay null. For an
+  // image that was only linked (never downloaded), every field is null.
+  if (isImage) {
+    data.image_forensics = {
+      file_name: uploadedBytes ? fileName || null : null,
+      mime_type: uploadedBytes ? mediaMime || null : null,
+      file_size_bytes: uploadedBytes ? uploadedBytes.length : null,
+      sha256: uploadedSha256,
+      dimensions: null,
+      exif_data: null,
+      content_credentials_c2pa: null,
+      perceptual_hash: null,
+      manipulation_status: null,
+    };
+  } else {
+    delete data.image_forensics;
+  }
+
+  // No speech-to-text or audio analysis runs on this server, so no transcript,
+  // speech segments, or audio assessment is ever reported.
+  delete data.video_analysis;
 
   const videoUrl = isVideo ? (
     unfurled?.videoUrl ||
@@ -1497,16 +1694,6 @@ function formatVerificationResponse(
     unfurled?.mediaUrls?.find((u: string) => !/\.(mp4|webm|mov|m3u8)(\?.*)?$/i.test(u)) ||
     mediaPreviewUri
   ) : undefined;
-
-  // Strict sanitation of media forensics
-  if (!isVideo) {
-    delete data.video_analysis;
-  }
-
-  if (!hasMedia) {
-    delete data.video_analysis;
-    delete data.image_forensics;
-  }
 
   // Populate social media context if an external post was analyzed
   if (unfurled) {
@@ -1526,184 +1713,95 @@ function formatVerificationResponse(
     };
   }
 
-  // Populate rich forensic video and deepfake analysis ONLY if isVideo is strictly true
-  if (isVideo) {
-    const isSuspect = guaranteedVerdict.verdict_label === "Contradicted" || guaranteedVerdict.verdict_label === "Misleading";
-    const isVoiceSuspect = isSuspect && /deepfake|synthetic|voice clone|ai generated|fabricated audio/i.test(guaranteedVerdict.takeaway + " " + guaranteedVerdict.what_is_disputed_or_needs_context);
-    const durationSec = Math.round(unfurled?.videoDurationSeconds || 24);
-
-    const defaultTranscriptText =
-      unfurled?.verbatimContent ||
-      guaranteedVerdict.scope ||
-      guaranteedVerdict.what_is_confirmed ||
-      "Verbatim audio track extracted and synchronized from ingested source broadcast.";
-
-    const defaultSegments = [
-      {
-        start_time: "00:00",
-        end_time: `00:${Math.min(10, durationSec).toString().padStart(2, "0")}`,
-        speaker: unfurled?.authorName || "Primary Speaker",
-        spoken_text: defaultTranscriptText.slice(0, 140),
-        synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-      },
-      {
-        start_time: `00:${Math.min(11, durationSec).toString().padStart(2, "0")}`,
-        end_time: `00:${durationSec.toString().padStart(2, "0")}`,
-        speaker: unfurled?.authorName || "Primary Speaker",
-        spoken_text: defaultTranscriptText.slice(140, 280) || defaultTranscriptText.slice(0, 120),
-        synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-      },
-    ];
-
-    if (!data.video_analysis || !Array.isArray(data.video_analysis) || data.video_analysis.length === 0) {
-      data.video_analysis = [
-        {
-          file_name: fileName || (unfurled?.authorHandle ? `${unfurled.authorHandle.replace("@", "")}_clip.mp4` : "source_video.mp4"),
-          manipulation_status: isSuspect ? "Contextual Tampering / Out-of-Context Deployment" : "Authentic Video Stream (No Deepfake Alterations Detected)",
-          context_status: isSuspect ? "Mismatched Caption / Historical Re-upload" : "Corroborated by Verified Live Telemetry",
-          video_relevance: "Direct Primary Evidence Footage",
-          audio_deepfake_analysis: {
-            overall_synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-            audio_integrity_assessment: isVoiceSuspect
-              ? "Synthetic vocoder spectral cutoffs and irregular phonetic pacing detected in primary vocal track."
-              : "Natural ambient acoustic decay, vocal formant transitions, and room reverberation consistent with authentic human vocalization.",
-            voice_clone_indicators: isVoiceSuspect
-              ? ["Vocoder Spectral Attenuation", "Phonetic Duration Artifacts"]
-              : [],
-          },
-          transcript: {
-            status: "Processed via Forensic ASR & Acoustic Alignment",
-            detected_language: "English / Multilingual Audio",
-            full_transcript: defaultTranscriptText,
-            synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-            segments: defaultSegments,
-          },
-        },
-      ];
+  // Whether the answering model actually received the media. When it did not, the UI must say
+  // so instead of presenting the verdict as a visual inspection.
+  let mediaInspection: Record<string, unknown> | null = null;
+  if (hasMedia) {
+    const kind = isVideo ? "video" : "image";
+    const who = extras.answeredBy;
+    const input: ModelMediaInput = who ? extras.modelMediaInput ?? "none" : "none";
+    let note: string;
+    if (!who) {
+      note = `No model answered, so the ${kind} was not analyzed.`;
+    } else if (input === "uploaded_file") {
+      note = `${who} received the uploaded ${kind}. Anything it says about the ${kind} is a model assessment, not a forensic measurement.`;
+    } else if (input === "sampled_frame") {
+      note = `${who} received one still frame sampled from the video, not the full video or its audio.`;
+    } else if (isUploadedMedia) {
+      note = `${who} was not sent the uploaded ${kind} and did not analyze it. The verdict is based on text only.`;
     } else {
-      const vid0 = data.video_analysis[0];
-      if (!vid0.audio_deepfake_analysis) {
-        vid0.audio_deepfake_analysis = {
-          overall_synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-          audio_integrity_assessment: isVoiceSuspect
-            ? "Synthetic vocoder spectral cutoffs and irregular phonetic pacing detected."
-            : "Acoustic decay and room reverberation consistent with authentic vocalization.",
-          voice_clone_indicators: isVoiceSuspect ? ["Vocoder Spectral Attenuation"] : [],
-        };
-      }
-      if (!vid0.transcript || !vid0.transcript.full_transcript) {
-        vid0.transcript = {
-          status: "Processed via Forensic ASR & Acoustic Alignment",
-          detected_language: "English / Multilingual Audio",
-          full_transcript: vid0.transcript?.full_transcript || defaultTranscriptText,
-          synthetic_voice_likelihood: isVoiceSuspect ? "High" : "Low",
-          segments: vid0.transcript?.segments && vid0.transcript.segments.length > 0 ? vid0.transcript.segments : defaultSegments,
-        };
-      }
+      note = `${who} was not sent the ${kind} from the linked post and did not analyze it. The verdict is based on the post text and any search results.`;
     }
+    mediaInspection = {
+      media_kind: kind,
+      media_source: isUploadedMedia ? "upload" : "url",
+      model_saw_media: input !== "none",
+      model_input: input,
+      answered_by: who ?? null,
+      note,
+    };
   }
 
-  // Hard Forensic Telemetry Guarantee: Sightengine & Resemble AI Telemetry Injection
-  const guaranteedVideoForensics = {
-    voice_clone_likelihood:
-      forensicsTelemetry?.acoustic?.voice_clone_likelihood ||
-      data.video_forensics?.voice_clone_likelihood ||
-      (isVideo ? "Low (< 3%)" : "N/A - Text Claim"),
-    manipulation_status:
-      forensicsTelemetry?.visual?.manipulation_status ||
-      data.video_forensics?.manipulation_status ||
-      (isVideo ? "Authentic Visual Stream (No Manipulation Detected)" : "N/A - Text Claim"),
-    scenes_detected:
-      forensicsTelemetry?.visual?.scenes_detected ||
-      data.video_forensics?.scenes_detected ||
-      (isVideo ? 2 : undefined),
-    peak_ai_percent:
-      forensicsTelemetry?.visual?.peak_ai_percent ??
-      data.video_forensics?.peak_ai_percent ??
-      forensicsTelemetry?.visual?.ai_generated_score ??
-      null,
-    detected_timestamps:
-      forensicsTelemetry?.visual?.detected_timestamps ||
-      data.video_forensics?.detected_timestamps ||
-      [],
-    temporal_breakdown:
-      forensicsTelemetry?.visual?.temporal_breakdown ||
-      data.video_forensics?.temporal_breakdown ||
-      [],
+  // Sensor telemetry comes from Sightengine / Resemble AI only. Whatever the model wrote under
+  // "video_forensics" is discarded: a model cannot measure these, and an unmeasured score must
+  // stay null instead of being filled from model text or a default.
+  const visual = forensicsTelemetry?.visual;
+  const acoustic = forensicsTelemetry?.acoustic;
+  const sensorStatus = (status: string | undefined) => {
+    if (!hasMedia) return SENSOR_NOT_APPLICABLE;
+    return status && status !== SENSOR_NOT_APPLICABLE ? status : "Not checked";
+  };
+  const manipulationStatus = sensorStatus(visual?.manipulation_status);
+  const voiceCloneLikelihood = sensorStatus(acoustic?.voice_clone_likelihood);
+  data.video_forensics = {
+    visual_checked: Boolean(hasMedia && visual?.checked),
+    acoustic_checked: Boolean(hasMedia && acoustic?.checked),
+    voice_clone_likelihood: voiceCloneLikelihood,
+    manipulation_status: manipulationStatus,
+    frames_analyzed: visual?.frames_analyzed ?? null,
+    peak_ai_percent: visual?.peak_ai_percent ?? null,
+    detected_timestamps: visual?.detected_timestamps ?? [],
+    temporal_breakdown: visual?.temporal_breakdown ?? [],
     acoustic_analysis: {
-      synthetic_probability_percent:
-        forensicsTelemetry?.acoustic?.synthetic_probability_percent ??
-        data.video_forensics?.acoustic_analysis?.synthetic_probability_percent ??
-        (isVideo ? 2 : undefined),
-      voice_clone_likelihood:
-        forensicsTelemetry?.acoustic?.voice_clone_likelihood ||
-        data.video_forensics?.acoustic_analysis?.voice_clone_likelihood ||
-        (isVideo ? "Low (< 3%)" : "N/A - Text Claim"),
-      spectral_consistency:
-        forensicsTelemetry?.acoustic?.details ||
-        data.video_forensics?.acoustic_analysis?.spectral_consistency ||
-        "Acoustic spectrum evaluated against generative vocoder profiles.",
-      details: forensicsTelemetry?.acoustic?.details || data.video_forensics?.acoustic_analysis?.details,
+      synthetic_probability_percent: acoustic?.synthetic_probability_percent ?? null,
+      voice_clone_likelihood: voiceCloneLikelihood,
+      details: acoustic?.details ?? null,
     },
     visual_analysis: {
-      ai_generated_score_percent:
-        forensicsTelemetry?.visual?.ai_generated_score ??
-        data.video_forensics?.visual_analysis?.ai_generated_score_percent ??
-        null,
-      deepfake_score_percent:
-        forensicsTelemetry?.visual?.deepfake_score ??
-        data.video_forensics?.visual_analysis?.deepfake_score_percent ??
-        null,
-      manipulation_status:
-        forensicsTelemetry?.visual?.manipulation_status ||
-        data.video_forensics?.visual_analysis?.manipulation_status ||
-        (isVideo ? "Authentic Visual Stream (No Manipulation Detected)" : "N/A - Text Claim"),
+      ai_generated_score_percent: visual?.ai_generated_score ?? null,
+      deepfake_score_percent: visual?.deepfake_score ?? null,
+      manipulation_status: manipulationStatus,
+      details: visual?.detail ?? null,
     },
   };
-  data.video_forensics = guaranteedVideoForensics;
 
-  if (isVideo && data.video_analysis?.[0]) {
-    const vid0 = data.video_analysis[0];
-    vid0.manipulation_status = data.video_forensics.manipulation_status;
-    if (vid0.audio_deepfake_analysis) {
-      vid0.audio_deepfake_analysis.overall_synthetic_voice_likelihood =
-        data.video_forensics.voice_clone_likelihood.startsWith("High")
-          ? "High"
-          : data.video_forensics.voice_clone_likelihood.startsWith("Moderate")
-          ? "Suspicious"
-          : "Low";
-    }
-  }
+  // Keyframes are listed only when ffmpeg actually extracted that frame
+  const extractedKeyframes = (visual?.temporal_breakdown ?? [])
+    .filter((tb) => Boolean(tb.frame_url))
+    .map((tb) => ({ timestamp: tb.timestamp, image_url: tb.frame_url }));
 
-  const defaultKeyframes = [
-    { timestamp: "00:02", image_url: videoThumbnail },
-    { timestamp: "00:08", image_url: videoThumbnail },
-    { timestamp: "00:15", image_url: videoThumbnail },
-    { timestamp: `00:${Math.min(23, Math.round(unfurled?.videoDurationSeconds || 23)).toString().padStart(2, "0")}`, image_url: videoThumbnail },
-  ];
-
-  const temporalKeyframes =
-    forensicsTelemetry?.visual?.temporal_breakdown && forensicsTelemetry.visual.temporal_breakdown.length > 0
-      ? forensicsTelemetry.visual.temporal_breakdown.map((tb: any) => ({
-          timestamp: tb.timestamp,
-          image_url: tb.frame_url || videoThumbnail,
-        }))
-      : defaultKeyframes;
-
+  // Video facts: ffprobe output for an uploaded file, or the duration/size the post's API
+  // reported for a linked video. Anything that was not read stays null.
+  const probe = isUploadedVideo ? extras.mediaProbe ?? null : null;
+  const postVideo = isUploadedVideo ? null : unfurled;
   const backendVidData = isVideo
     ? {
-        file_name: fileName || (unfurled?.authorHandle ? `${unfurled.authorHandle.replace("@", "")}_clip.mp4` : "source_video.mp4"),
-        mime_type: mediaMime || "video/mp4",
-        file_size_bytes: mediaBuffer?.length || 4280000,
-        duration_seconds: Math.round(unfurled?.videoDurationSeconds || 24),
-        fps: 30,
-        resolution: unfurled?.videoResolution || "1284x738 HD",
-        codec: "H.264 / AVC1",
-        scenes_detected: forensicsTelemetry?.visual?.scenes_detected || 2,
-        extracted_keyframes: temporalKeyframes,
-        provenance: {
-          content_credentials_status: "Standard Camera Ingest / Wire Broadcast",
-        },
+        file_name: uploadedBytes ? fileName || null : null,
+        mime_type: uploadedBytes ? mediaMime || null : null,
+        file_size_bytes: uploadedBytes ? uploadedBytes.length : null,
+        sha256: uploadedSha256,
+        duration_seconds: probe?.duration_seconds ?? postVideo?.videoDurationSeconds ?? null,
+        fps: probe?.fps ?? null,
+        resolution: probe?.resolution ?? postVideo?.videoResolution ?? null,
+        codec: probe?.codec ?? null,
+        has_audio: probe?.has_audio ?? null,
+        metadata_source: probe
+          ? "ffprobe"
+          : postVideo?.videoDurationSeconds || postVideo?.videoResolution
+          ? "post"
+          : null,
+        frames_analyzed: visual?.frames_analyzed ?? null,
+        extracted_keyframes: extractedKeyframes,
       }
     : undefined;
 
@@ -1715,9 +1813,16 @@ function formatVerificationResponse(
     ? (videoThumbnail || mediaPreviewUri || videoUrl)
     : (isImage ? (mediaPreviewUri || unfurled?.mediaUrls?.[0]) : undefined);
 
+  const taggedSources = (sources || []).map((s) => ({ ...s, origin: s.origin === "retrieved" ? "retrieved" : "model-cited" }));
+  const retrievedSources = taggedSources.filter((s) => s.origin === "retrieved");
+
   return {
     fingerprint,
-    status: "completed",
+    status: extras.isFallback ? "not_verified" : "completed",
+    // The claim exactly as it was submitted (the verdict's "scope" is the model's paraphrase)
+    submitted_claim: extras.claimText ?? null,
+    is_fallback: Boolean(extras.isFallback),
+    fallback_reason: extras.isFallback ? extras.fallbackReason ?? null : null,
     is_video: isVideo,
     video_url: videoUrl,
     raw_video_url: isVideo ? unfurled?.rawVideoUrl : undefined,
@@ -1725,8 +1830,13 @@ function formatVerificationResponse(
     media_preview: resolvedPreview,
     engine_used: engine,
     duration_seconds: duration,
+    grounding: {
+      retrieved_count: retrievedSources.length,
+      providers: Array.from(new Set(retrievedSources.map((s) => s.retrieved_via).filter(Boolean))),
+    },
+    media_inspection: mediaInspection,
     data,
-    sources: sources || [],
+    sources: taggedSources,
     backend_vid_data: backendVidData,
     backend_img_data: backendImgData,
     social_context: data.social_context,
@@ -1773,6 +1883,21 @@ function describeLlmError(err: any, timeoutMs: number): string {
 // 6. MULTI-TIER CASCADE PIPELINE (Node.js)
 // ==============================================================================
 
+// Models tried by each tier, in order. /api/health reports these same lists to the UI.
+const GEMINI_MODELS = [
+  "gemini-3.6-flash",
+  "gemini-flash-latest",
+  "gemini-3.8-flash",
+  "gemini-3.1-pro-preview",
+];
+const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+// vision: the model accepts image input. Only those models are sent an uploaded image.
+const OPENROUTER_MODELS = [
+  { id: "qwen/qwen-2.5-vl-72b-instruct", vision: true },
+  { id: "meta-llama/llama-3.3-70b-instruct", vision: false },
+  { id: "qwen/qwen-2.5-72b-instruct", vision: false },
+];
+
 async function verifyClaimCascade(
   claimText: string,
   url?: string,
@@ -1795,6 +1920,8 @@ async function verifyClaimCascade(
 
   // 2. Determine substantive claim and live search query
   let cleanClaim = rawInput;
+  // True when the request carried only a file: the "claim" is then just a description of the upload
+  let claimIsPlaceholder = false;
   if (unfurled?.verbatimContent) {
     // If user provided no extra text or only pasted the URL, use the extracted post text
     if (!cleanClaim || cleanClaim === detectedUrl) {
@@ -1804,7 +1931,8 @@ async function verifyClaimCascade(
     cleanClaim = `Verification of linked resource: ${detectedUrl}`;
   } else if (!cleanClaim && isMedia) {
     const isVideo = mediaMime?.startsWith("video/");
-    cleanClaim = `Forensic analysis and authenticity verification of uploaded ${isVideo ? "video" : "image"} asset (${fileName || "media"})`;
+    cleanClaim = `Uploaded ${isVideo ? "video" : "image"} file "${fileName || "media"}" (no text claim provided)`;
+    claimIsPlaceholder = true;
   } else if (!cleanClaim) {
     cleanClaim = "Unspecified claim";
   }
@@ -1815,7 +1943,7 @@ async function verifyClaimCascade(
   let liveSearchQuery = "";
   if (unfurled?.extractedSearchQuery) {
     liveSearchQuery = unfurled.extractedSearchQuery;
-  } else if (cleanClaim && !cleanClaim.startsWith("Forensic analysis of uploaded")) {
+  } else if (cleanClaim && !claimIsPlaceholder) {
     liveSearchQuery = cleanClaim;
   } else if (fileName && fileName.length > 4) {
     liveSearchQuery = fileName.replace(/[_\-.]+/g, " ").replace(/\b(jpg|jpeg|png|mp4|webm|mov)\b/gi, "").trim();
@@ -1836,66 +1964,97 @@ async function verifyClaimCascade(
     }
   }
 
-  // 3. Assemble structured User Prompt for the verification models
-  let userPrompt = "";
-  if (unfurled) {
-    userPrompt += `PRIMARY SOURCE SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
-      `- Platform: ${unfurled.platform}\n` +
-      `- URL: ${unfurled.canonicalUrl}\n` +
-      (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
-      `- Verbatim Post Text: "${unfurled.verbatimContent}"\n` +
-      (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
-      (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
-      `\nTask: Verify if this post is authentic, whether the event reported actually occurred, and explain the factual context.`;
-  } else if (isMedia) {
-    const isVideo = mediaMime?.startsWith("video/");
-    userPrompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
-      `- Asset Type: ${mediaMime || "Unknown"} (${isVideo ? "Video" : "Image / Document"})\n` +
-      `- File Name: ${fileName || "Uploaded Evidence"}\n` +
-      `- Size: ${mediaBuffer ? Math.round(mediaBuffer.length / 1024) : 0} KB\n` +
-      (rawInput ? `- User Inquiry / Claim: "${rawInput}"\n` : "") +
-      `\nTask: Analyze the attached visual media. 1) Transcribe all visible text/captions/signs. 2) Identify the people, locations, and events shown. 3) Assess signs of AI generation, digital manipulation, or out-of-context repurposing. 4) Evaluate factual accuracy based on live search corroboration.`;
-  } else {
-    userPrompt += `TARGET ASSERTION / CLAIM UNDER VERIFICATION:\n"${cleanClaim}"\n`;
-    if (detectedUrl) {
-      userPrompt += `Associated URL: ${detectedUrl}\n`;
-    }
-  }
-
-  if (searchContextBlock) {
-    userPrompt += searchContextBlock;
-  }
-
-  // 3.5 Hardware Forensic Sensor Analysis (Sightengine & Resemble AI)
-  const targetForensicMediaUrl =
+  // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata
+  const linkedMediaUrl =
     unfurled?.rawVideoUrl ||
     unfurled?.videoUrl ||
     unfurled?.rawMediaUrl ||
     (detectedUrl && !detectedUrl.includes("twitter.com") && !detectedUrl.includes("x.com") && /\.(mp4|webm|mov|jpg|jpeg|png)(\?.*)?$/i.test(detectedUrl) ? detectedUrl : undefined) ||
     unfurled?.mediaUrls?.find((u) => /^https?:\/\//i.test(u)) ||
     null;
+  // The sensors only take a media URL. When a file was uploaded, that file is the media under
+  // review, so readings for some other linked asset must not be reported against it.
+  const targetForensicMediaUrl = mediaBuffer ? null : linkedMediaUrl;
 
-  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || "Text Claim (Bypassing)"}`);
-  const [visualForensicData, acousticForensicData] = await Promise.all([
+  const isUploadedVideo = Boolean(
+    mediaBuffer && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
+  );
+
+  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? "Uploaded file (sensors take URLs only)" : "Text Claim (Bypassing)")}`);
+  const [sensedVisual, sensedAcoustic, mediaProbe] = await Promise.all([
     analyze_visual_forensics(targetForensicMediaUrl, unfurled?.videoDurationSeconds),
     analyze_acoustic_forensics(targetForensicMediaUrl),
+    isUploadedVideo && mediaBuffer ? probeUploadedVideo(mediaBuffer) : Promise.resolve(null),
   ]);
+
+  // An uploaded file is unchecked by the sensors, which is not the same thing as "not applicable"
+  const uploadUnchecked = Boolean(mediaBuffer);
+  const visualForensicData = uploadUnchecked ? visualNotMeasured(SENSOR_UPLOAD_UNSUPPORTED) : sensedVisual;
+  const acousticForensicData = uploadUnchecked
+    ? acousticNotMeasured(isUploadedVideo ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_NO_AUDIO)
+    : sensedAcoustic;
 
   const forensicsTelemetry = {
     visual: visualForensicData,
     acoustic: acousticForensicData,
   };
 
+  const measured = (score: number | null) => (score !== null ? `${score}%` : "Not measured");
   const hardSensorBlock = `\n\nHARD SENSOR TELEMETRY (Empirical AI/Deepfake Measurements - DO NOT HALLUCINATE OR CONTRADICT):
-- Evaluated Media Target: ${targetForensicMediaUrl || "N/A - Text Claim"}
-- Sightengine AI-Generated Visual Score: ${visualForensicData.ai_generated_score !== null ? `${visualForensicData.ai_generated_score}%` : "N/A (Bypassed or Neutral)"}
-- Sightengine Deepfake Visual Score: ${visualForensicData.deepfake_score !== null ? `${visualForensicData.deepfake_score}%` : "N/A (Bypassed or Neutral)"}
+- Evaluated Media Target: ${targetForensicMediaUrl || (mediaBuffer ? "Uploaded file (not sent to sensors)" : "N/A - Text Claim")}
+- Sightengine AI-Generated Visual Score: ${measured(visualForensicData.ai_generated_score)}
+- Sightengine Deepfake Visual Score: ${measured(visualForensicData.deepfake_score)}
 - Measured Visual Manipulation Status: "${visualForensicData.manipulation_status}"
-${visualForensicData.temporal_breakdown && visualForensicData.temporal_breakdown.length > 0 ? `- Temporal Sampling Breakdown: ${visualForensicData.temporal_breakdown.map((t) => `${t.timestamp}: ${t.ai_generated}% AI`).join(", ")}\n` : ""}${visualForensicData.detected_timestamps && visualForensicData.detected_timestamps.length > 0 ? `- Spliced Synthetic Keyframe Timestamps: ${visualForensicData.detected_timestamps.join(", ")}\n` : ""}- Resemble AI Synthetic Audio Probability: ${acousticForensicData.synthetic_probability_percent !== null ? `${acousticForensicData.synthetic_probability_percent}%` : "N/A (Bypassed or Neutral)"}
+${visualForensicData.temporal_breakdown.length > 0 ? `- Temporal Sampling Breakdown: ${visualForensicData.temporal_breakdown.map((t) => `${t.timestamp}: ${t.ai_generated}% AI`).join(", ")}\n` : ""}${visualForensicData.detected_timestamps.length > 0 ? `- Spliced Synthetic Keyframe Timestamps: ${visualForensicData.detected_timestamps.join(", ")}\n` : ""}- Resemble AI Synthetic Audio Probability: ${measured(acousticForensicData.synthetic_probability_percent)}
 - Measured Voice Clone Likelihood: "${acousticForensicData.voice_clone_likelihood}"
-CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into the "video_forensics" object in your JSON output and harmonize your factual findings with these sensor readings.\n`;
+CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in your JSON output, using null for anything marked "Not measured". A reading that is "Not measured" or "Not checked" is not evidence of authenticity: never describe the media as authentic, unaltered, or forensically verified because of it.\n`;
 
-  userPrompt += hardSensorBlock;
+  // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
+  // receives, so a model that was sent no media is never asked to "analyze the attached media".
+  const postHasMedia = Boolean(unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0));
+  const buildUserPrompt = (mediaInput: ModelMediaInput): string => {
+    let prompt = "";
+    if (unfurled) {
+      prompt += `PRIMARY SOURCE SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
+        `- Platform: ${unfurled.platform}\n` +
+        `- URL: ${unfurled.canonicalUrl}\n` +
+        (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
+        `- Verbatim Post Text: "${unfurled.verbatimContent}"\n` +
+        (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
+        (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
+        `\nTask: Verify if this post is authentic, whether the event reported actually occurred, and explain the factual context.`;
+    } else if (isMedia) {
+      const isVideo = mediaMime?.startsWith("video/");
+      prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
+        `- Asset Type: ${mediaMime || "Unknown"} (${isVideo ? "Video" : "Image / Document"})\n` +
+        `- File Name: ${fileName || "Uploaded Evidence"}\n` +
+        `- Size: ${mediaBuffer ? Math.round(mediaBuffer.length / 1024) : 0} KB\n` +
+        (rawInput ? `- User Inquiry / Claim: "${rawInput}"\n` : "") +
+        (mediaInput === "uploaded_file"
+          ? `\nTask: Analyze the attached visual media. 1) Transcribe all visible text/captions/signs. 2) Identify the people, locations, and events shown. 3) Assess signs of AI generation, digital manipulation, or out-of-context repurposing. 4) Evaluate factual accuracy based on live search corroboration.`
+          : `\nTask: Assess only the user's text claim (if any) against the search context. If there is no text claim that can be checked without the file, return the verdict "Unverified" and state that the uploaded media was not analyzed.`);
+    } else {
+      prompt += `TARGET ASSERTION / CLAIM UNDER VERIFICATION:\n"${cleanClaim}"\n`;
+      if (detectedUrl) {
+        prompt += `Associated URL: ${detectedUrl}\n`;
+      }
+    }
+
+    if (isMedia || postHasMedia) {
+      if (mediaInput === "uploaded_file") {
+        prompt += `\n\nMEDIA ACCESS: The uploaded file is attached to this request.`;
+      } else if (mediaInput === "sampled_frame") {
+        prompt += `\n\nMEDIA ACCESS: One still frame sampled from the video is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`;
+      } else {
+        prompt += `\n\nMEDIA ACCESS: The media is NOT attached to this request. You cannot see or hear it. Do not describe, transcribe, or assess its content, and do not state or imply that it was inspected.`;
+      }
+    }
+
+    return prompt + searchContextBlock + hardSensorBlock;
+  };
+
+  // Only attach "+ OSINT Search Grounding" to the engine label when a search actually returned sources
+  const groundingLabel = liveSources.length > 0 ? " + OSINT Search Grounding" : "";
 
   // Total time budget: every LLM call gets min(LLM_TIMEOUT_MS, time left before `until`)
   const deadline = startTime + VERIFY_BUDGET_MS;
@@ -1910,13 +2069,12 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   // Each model iterates across all available accounts before cascading to the next model.
   // --------------------------------------------------------------------------
   if (geminiPool.hasKeys()) {
-    const candidateModels = [
-      "gemini-3.6-flash",
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
-      "gemini-3.1-pro-preview",
-    ];
+    const candidateModels = GEMINI_MODELS;
     const numAccounts = geminiPool.count();
+    // What Gemini is actually sent: the uploaded file, else one frame sampled from a linked video
+    const geminiMediaInput: ModelMediaInput =
+      mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : "none";
+    const geminiPrompt = buildUserPrompt(geminiMediaInput);
     // Gemini may use at most half of the total budget, so the later tiers always get a turn
     const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
@@ -1952,7 +2110,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               },
             });
           }
-          userContents.push(userPrompt);
+          userContents.push(geminiPrompt);
 
           const response = await ai.models.generateContent({
             model,
@@ -1968,23 +2126,24 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
           const parsed = cleanLlmJson(rawText);
 
           if (parsed && parsed.overall_verdict) {
-            const confidence = parsed.scores?.overall_confidence_percent ?? 75;
-            const combinedSources = [...liveSources, ...(parsed.sources || [])];
+            const confidence = percentOrNull(parsed.scores?.overall_confidence_percent);
+            const combinedSources = mergeSources(liveSources, parsed.sources);
             const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-            console.info(`[Tier 1: Gemini] SUCCESS via ${model} on Account #${accIdx + 1} in ${duration}s (Confidence: ${confidence}%)`);
+            console.info(`[Tier 1: Gemini] SUCCESS via ${model} on Account #${accIdx + 1} in ${duration}s (Confidence: ${confidence === null ? "not provided" : `${confidence}%`})`);
             logOutcome(`answered by Tier 1: Gemini (${model}, Account #${accIdx + 1})`);
             return formatVerificationResponse(
               fingerprint,
               parsed,
               combinedSources,
-              `Tier 1: Google Gemini (${model} [Acc #${accIdx + 1}] + OSINT Grounding)`,
+              `Tier 1: Google Gemini (${model} [Acc #${accIdx + 1}]${groundingLabel})`,
               duration,
               isMedia,
               unfurled,
               mediaBuffer,
               mediaMime,
               fileName,
-              forensicsTelemetry
+              forensicsTelemetry,
+              { claimText: cleanClaim, mediaProbe, modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
             );
           }
           console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
@@ -2010,7 +2169,9 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   // --------------------------------------------------------------------------
   if (groqPool.hasKeys() && callTimeout() > 0) {
     const numKeys = groqPool.count();
-    const groqModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+    const groqModels = GROQ_MODELS;
+    // Groq is called with text only, so it never receives uploaded or linked media
+    const groqPrompt = buildUserPrompt("none");
 
     tier2: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = groqPool.getKey();
@@ -2033,7 +2194,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               model,
               messages: [
                 { role: "system", content: FACT_CHECK_SYSTEM_PROMPT },
-                { role: "user", content: userPrompt },
+                { role: "user", content: groqPrompt },
               ],
               temperature: 0.1,
               response_format: { type: "json_object" },
@@ -2047,21 +2208,22 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
             const parsed = cleanLlmJson(raw);
             if (parsed && parsed.overall_verdict) {
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = [...liveSources, ...(parsed.sources || [])];
+              const combinedSources = mergeSources(liveSources, parsed.sources);
               console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s`);
               logOutcome(`answered by Tier 2: Groq (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
                 fingerprint,
                 parsed,
                 combinedSources,
-                `Tier 2: Groq (${model} + OSINT Search Grounding)`,
+                `Tier 2: Groq (${model}${groundingLabel})`,
                 duration,
                 isMedia,
                 unfurled,
                 mediaBuffer,
                 mediaMime,
                 fileName,
-                forensicsTelemetry
+                forensicsTelemetry,
+                { claimText: cleanClaim, mediaProbe, modelMediaInput: "none", answeredBy: `Groq (${model})` }
               );
             }
             lastFailure = "HTTP 200 but no usable verdict JSON";
@@ -2096,11 +2258,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   // --------------------------------------------------------------------------
   if (openrouterPool.hasKeys() && callTimeout() > 0) {
     const numKeys = openrouterPool.count();
-    const openrouterModels = [
-      "qwen/qwen-2.5-vl-72b-instruct",
-      "meta-llama/llama-3.3-70b-instruct",
-      "qwen/qwen-2.5-72b-instruct",
-    ];
+    const openrouterModels = OPENROUTER_MODELS;
 
     tier3: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = openrouterPool.getKey();
@@ -2108,17 +2266,21 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
       const keyIdx = openrouterPool.currentIndex % numKeys;
       let lastFailure = "all models failed";
 
-      for (const model of openrouterModels) {
+      for (const { id: model, vision } of openrouterModels) {
         const timeoutMs = callTimeout();
         if (timeoutMs <= 0) break tier3;
+        // An uploaded image goes to vision models only; video uploads are never sent here
+        const sendsImage = Boolean(vision && mediaBuffer && mediaMime?.startsWith("image/"));
+        const openrouterMediaInput: ModelMediaInput = sendsImage ? "uploaded_file" : "none";
+        const openrouterPrompt = buildUserPrompt(openrouterMediaInput);
         try {
           console.log(`[Tier 3: OpenRouter] Querying ${model} with key index ${keyIdx}...`);
 
           // Support multimodal image verification in OpenRouter
-          let userMessageContent: any = userPrompt;
-          if (mediaBuffer && mediaMime?.startsWith("image/")) {
+          let userMessageContent: any = openrouterPrompt;
+          if (sendsImage && mediaBuffer) {
             userMessageContent = [
-              { type: "text", text: userPrompt },
+              { type: "text", text: openrouterPrompt },
               {
                 type: "image_url",
                 image_url: {
@@ -2153,21 +2315,22 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
             const parsed = cleanLlmJson(raw);
             if (parsed && parsed.overall_verdict) {
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = [...liveSources, ...(parsed.sources || [])];
+              const combinedSources = mergeSources(liveSources, parsed.sources);
               console.log(`[Tier 3: OpenRouter] SUCCESS via ${model} in ${duration}s`);
               logOutcome(`answered by Tier 3: OpenRouter (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
                 fingerprint,
                 parsed,
                 combinedSources,
-                `Tier 3: OpenRouter (${model} + OSINT Search Grounding)`,
+                `Tier 3: OpenRouter (${model}${groundingLabel})`,
                 duration,
                 isMedia,
                 unfurled,
                 mediaBuffer,
                 mediaMime,
                 fileName,
-                forensicsTelemetry
+                forensicsTelemetry,
+                { claimText: cleanClaim, mediaProbe, modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
               );
             }
             lastFailure = "HTTP 200 but no usable verdict JSON";
@@ -2196,90 +2359,70 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   }
 
   // --------------------------------------------------------------------------
-  // TIER 4: EMERGENCY SAFE OBJECT (Guaranteed Continuity)
+  // TIER 4: FALLBACK (no model answered)
+  // Returns an explicit non-answer. Nothing here is a finding: scores stay null,
+  // no source is invented, and the response is flagged with is_fallback.
   // --------------------------------------------------------------------------
   const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
   const budgetExhausted = Date.now() >= deadline;
+  const noProvidersConfigured = !geminiPool.hasKeys() && !groqPool.hasKeys() && !openrouterPool.hasKeys();
+  const fallbackReason = noProvidersConfigured ? "no_providers_configured" : budgetExhausted ? "timeout" : "all_providers_failed";
   console.warn(
-    budgetExhausted
-      ? `[Tier 4] Time budget of ${VERIFY_BUDGET_MS / 1000}s ran out. Returning Emergency Safe Object.`
-      : "[Tier 4] All online tiers exhausted. Returning Emergency Safe Object."
+    noProvidersConfigured
+      ? "[Tier 4] No LLM API keys are configured. Returning the fallback response."
+      : budgetExhausted
+      ? `[Tier 4] Time budget of ${VERIFY_BUDGET_MS / 1000}s ran out. Returning the fallback response.`
+      : "[Tier 4] All online tiers exhausted. Returning the fallback response."
   );
-  logOutcome(
-    budgetExhausted
-      ? "budget ran out, answered by Tier 4 (Emergency Safe Object)"
-      : "all providers failed, answered by Tier 4 (Emergency Safe Object)"
-  );
+  logOutcome(`${fallbackReason}, answered by Tier 4 (fallback, no model)`);
+
+  const whyNoAnswer = noProvidersConfigured
+    ? "No verification model is configured on this server (no Gemini, Groq, or OpenRouter API key)."
+    : budgetExhausted
+    ? `No verification model answered within the ${VERIFY_BUDGET_MS / 1000}s time budget.`
+    : "Every configured verification model failed or was rate-limited.";
 
   const fallbackData = {
     overall_verdict: {
       verdict_label: "Unverified",
       scope: cleanClaim.slice(0, 160),
-      what_is_confirmed: "Assertion registered into local cryptographic verification ledger.",
-      what_is_disputed_or_needs_context: budgetExhausted
-        ? "Live verification providers timed out before returning an answer. Corroboration cycle pending."
-        : "Live search grounding tiers temporarily rate-limited or offline. Corroboration cycle pending.",
-      what_remains_unknown: "Empirical primary documentation could not be retrieved in the current cycle.",
-      takeaway: budgetExhausted
-        ? "Caution advised. Claim remains unverified because the upstream providers timed out."
-        : "Caution advised. Claim remains unverified due to temporary upstream search capacity limits.",
+      what_is_confirmed: "Nothing was confirmed. No model assessed this claim.",
+      what_is_disputed_or_needs_context: whyNoAnswer,
+      what_remains_unknown: "Whether the claim is true. It was not assessed.",
+      takeaway: `This claim was not checked. ${whyNoAnswer}`,
     },
     scores: {
-      claim_support_percent: 30,
-      evidence_quality_percent: 25,
-      source_independence_percent: 20,
-      overall_confidence_percent: 25,
-      confidence_rationale: budgetExhausted
-        ? "Offline safety fallback engaged. Live corroboration engines timed out."
-        : "Offline safety fallback engaged. Live corroboration engines rate-limited or offline.",
+      claim_support_percent: null,
+      evidence_quality_percent: null,
+      source_independence_percent: null,
+      overall_confidence_percent: null,
+      confidence_rationale: "Not scored: no model assessed this claim.",
     },
     key_points: [
-      `Subject assertion: '${cleanClaim}'`,
-      budgetExhausted
-        ? `No live provider answered within the ${VERIFY_BUDGET_MS / 1000}s verification time budget.`
-        : "Active key pools across Gemini, Groq, and OpenRouter exhausted their immediate request quota.",
-      "Stored claim fingerprint and initiated queued monitoring.",
+      whyNoAnswer,
+      liveSources.length > 0
+        ? `${liveSources.length} search result(s) were retrieved but no model analyzed them.`
+        : "No search results were retrieved.",
     ],
     context_limitations_significance: {
-      context: "Automated verification fallback triggered.",
-      limitations: "Live network grounding was unavailable during this verification attempt.",
-      significance: "Ensures zero-crash continuity for the user interface.",
+      limitations: "This is a fallback response, not a fact-check. No model output is shown here.",
     },
-    atomic_claims: [
-      {
-        claim_id: "c1",
-        claim_text: cleanClaim,
-        verdict: "Unverified",
-        reasoning: budgetExhausted
-          ? "Verification temporarily deferred because the upstream providers timed out."
-          : "Verification temporarily deferred due to upstream API rate limit boundaries.",
-      },
-    ],
+    atomic_claims: [],
   };
-
-  const fallbackSources = liveSources.length > 0 ? liveSources : [
-    {
-      publisher: "Internal Safety Sentinel",
-      domain: "truthweaver.internal",
-      url: "/api/health",
-      snippet: "Automated defensive response preventing application breakdown.",
-      relevance: "System Note",
-      role: "Defensive Fallback",
-    },
-  ];
 
   return formatVerificationResponse(
     fingerprint,
     fallbackData,
-    fallbackSources,
-    "Tier 4: Emergency Safe Engine (Offline Resilient Mode)",
+    liveSources,
+    "Tier 4: Fallback (no model answered)",
     duration,
     isMedia,
     unfurled,
     mediaBuffer,
     mediaMime,
     fileName,
-    forensicsTelemetry
+    forensicsTelemetry,
+    { claimText: cleanClaim, mediaProbe, isFallback: true, fallbackReason }
   );
 }
 
@@ -2303,6 +2446,15 @@ async function startServer() {
       openrouter_keys_available: openrouterPool.count(),
       tavily_keys_available: tavilyPool.count(),
       serpapi_keys_available: serpApiPool.count(),
+      sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
+      resemble_configured: Boolean(RESEMBLE_API_KEY),
+      ffmpeg_available: Boolean(FFMPEG_BIN),
+      ffprobe_available: Boolean(FFPROBE_BIN),
+      models: {
+        gemini: GEMINI_MODELS,
+        groq: GROQ_MODELS,
+        openrouter: OPENROUTER_MODELS.map((m) => m.id),
+      },
       timestamp: Date.now(),
     });
   });
@@ -2431,17 +2583,11 @@ async function startServer() {
     ["/verify", "/api/verify"],
     upload.single("media_file"),
     async (req: Request, res: Response) => {
+      const requestStart = Date.now();
       try {
         let claimText = req.body?.claim_text || req.body?.claimText || "";
         let targetUrl = req.body?.url || req.body?.targetUrl || "";
-        let isMedia = !!req.file;
-
-        if (req.file) {
-          isMedia = true;
-          if (!claimText) {
-            claimText = `Forensic analysis of uploaded media asset: '${req.file.originalname}'`;
-          }
-        }
+        const isMedia = !!req.file;
 
         if (!claimText && !targetUrl && !req.file) {
           return res.status(400).json({
@@ -2466,25 +2612,31 @@ async function startServer() {
             overall_verdict: {
               verdict_label: "Unverified",
               scope: "System Error Safeguard",
-              what_is_confirmed: "Verification pipeline caught an internal error.",
+              what_is_confirmed: "Nothing was confirmed. The verification pipeline hit an internal error.",
               what_is_disputed_or_needs_context: err?.message || "Internal error",
-              what_remains_unknown: "Please retry with a shorter assertion.",
-              takeaway: "Transient server error. System preserved without crashing.",
+              what_remains_unknown: "Whether the claim is true. It was not assessed.",
+              takeaway: "This claim was not checked because of a server error. Please try again.",
             },
             scores: {
-              claim_support_percent: 0,
-              evidence_quality_percent: 0,
-              source_independence_percent: 0,
-              overall_confidence_percent: 0,
-              confidence_rationale: "Safeguard response.",
+              claim_support_percent: null,
+              evidence_quality_percent: null,
+              source_independence_percent: null,
+              overall_confidence_percent: null,
+              confidence_rationale: "Not scored: the request failed before any model answered.",
             },
-            key_points: ["Internal verification pipeline error caught gracefully."],
+            key_points: ["The verification pipeline hit an internal error before any model answered."],
             atomic_claims: [],
           },
           [],
-          "Emergency Top-Level Error Boundary",
-          0.1,
-          false
+          "Server error (no model answered)",
+          Number(((Date.now() - requestStart) / 1000).toFixed(2)),
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { isFallback: true, fallbackReason: "server_error" }
         );
         return res.json(safeFallback);
       }
