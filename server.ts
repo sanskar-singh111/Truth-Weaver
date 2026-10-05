@@ -1733,8 +1733,15 @@ function formatVerificationResponse(
   };
 }
 
+function envMs(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
 // Per-call ceiling for every LLM request (a real Groq answer took ~29s end to end)
-const LLM_TIMEOUT_MS = 60_000;
+const LLM_TIMEOUT_MS = envMs("LLM_TIMEOUT_MS", 60_000);
+// Total time budget for one verification, measured from the start of the cascade
+const VERIFY_BUDGET_MS = envMs("VERIFY_BUDGET_MS", 120_000);
 
 // Short "HTTP <status>: <message>" summary of a failed LLM response, for logs
 async function describeLlmHttpError(resp: globalThis.Response): Promise<string> {
@@ -1753,9 +1760,9 @@ async function describeLlmHttpError(resp: globalThis.Response): Promise<string> 
 }
 
 // Short summary of a thrown LLM call error (timeout, network failure, SDK ApiError)
-function describeLlmError(err: any): string {
+function describeLlmError(err: any, timeoutMs: number): string {
   if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-    return `timed out after ${LLM_TIMEOUT_MS / 1000}s`;
+    return `timed out after ${(timeoutMs / 1000).toFixed(1)}s`;
   }
   const status = err?.status ? `HTTP ${err.status}: ` : "";
   const cause = err?.cause?.code ? ` (${err.cause.code})` : "";
@@ -1890,6 +1897,14 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
 
   userPrompt += hardSensorBlock;
 
+  // Total time budget: every LLM call gets min(LLM_TIMEOUT_MS, time left before `until`)
+  const deadline = startTime + VERIFY_BUDGET_MS;
+  const callTimeout = (until: number = deadline) => Math.min(LLM_TIMEOUT_MS, until - Date.now());
+  const logOutcome = (outcome: string) =>
+    console.info(
+      `[Cascade] Finished in ${((Date.now() - startTime) / 1000).toFixed(2)}s (budget ${VERIFY_BUDGET_MS / 1000}s): ${outcome}`
+    );
+
   // --------------------------------------------------------------------------
   // TIER 1: GOOGLE GEMINI (Model-First Hierarchy: 3.6-flash -> flash-latest -> 3.8-flash -> 3.1-pro)
   // Each model iterates across all available accounts before cascading to the next model.
@@ -1902,16 +1917,23 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
       "gemini-3.1-pro-preview",
     ];
     const numAccounts = geminiPool.count();
+    // Gemini may use at most half of the total budget, so the later tiers always get a turn
+    const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
-    for (const model of candidateModels) {
+    tier1: for (const model of candidateModels) {
       console.info(`[Tier 1: Gemini] Evaluating model '${model}' across ${numAccounts} account(s)...`);
 
       for (let accIdx = 0; accIdx < numAccounts; accIdx++) {
+        const timeoutMs = callTimeout(tier1Deadline);
+        if (timeoutMs <= 0) {
+          console.warn("[Tier 1: Gemini] Time share exhausted. Moving on to the next tier.");
+          break tier1;
+        }
         const key = geminiPool.keys[accIdx];
         console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1} (key: ${key.slice(0, 8)}...)...`);
 
         try {
-          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: LLM_TIMEOUT_MS } });
+          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
 
           // Build contents payload supporting text, web search context, uploaded media, and extracted video frames
           const userContents: any[] = [];
@@ -1950,6 +1972,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
             const combinedSources = [...liveSources, ...(parsed.sources || [])];
             const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
             console.info(`[Tier 1: Gemini] SUCCESS via ${model} on Account #${accIdx + 1} in ${duration}s (Confidence: ${confidence}%)`);
+            logOutcome(`answered by Tier 1: Gemini (${model}, Account #${accIdx + 1})`);
             return formatVerificationResponse(
               fingerprint,
               parsed,
@@ -1967,7 +1990,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
           console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
         } catch (modelErr: any) {
           const msg = modelErr?.message || String(modelErr);
-          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${describeLlmError(modelErr)}`);
+          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${describeLlmError(modelErr, timeoutMs)}`);
           if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
             console.warn(`[Tier 1: Gemini] Model '${model}' is experiencing high demand (503). Skipping to next candidate model.`);
             break;
@@ -1985,17 +2008,19 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   // Each key is tried at most once and each model at most once per key, then
   // the tier falls through to Tier 3.
   // --------------------------------------------------------------------------
-  if (groqPool.hasKeys()) {
+  if (groqPool.hasKeys() && callTimeout() > 0) {
     const numKeys = groqPool.count();
     const groqModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
 
-    for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
+    tier2: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = groqPool.getKey();
       if (!key) break;
       const keyIdx = groqPool.currentIndex % numKeys;
       let lastFailure = "all models failed";
 
       for (const model of groqModels) {
+        const timeoutMs = callTimeout();
+        if (timeoutMs <= 0) break tier2;
         try {
           console.log(`[Tier 2: Groq] Querying ${model} with key index ${keyIdx}...`);
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -2013,7 +2038,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               temperature: 0.1,
               response_format: { type: "json_object" },
             }),
-            signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
+            signal: AbortSignal.timeout(timeoutMs),
           });
 
           if (resp.status === 200) {
@@ -2024,6 +2049,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
               const combinedSources = [...liveSources, ...(parsed.sources || [])];
               console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s`);
+              logOutcome(`answered by Tier 2: Groq (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
                 fingerprint,
                 parsed,
@@ -2048,7 +2074,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
           // Auth / rate-limit failures are key-wide: skip the remaining models on this key
           if ([401, 403, 429].includes(resp.status)) break;
         } catch (ex: any) {
-          lastFailure = describeLlmError(ex);
+          lastFailure = describeLlmError(ex, timeoutMs);
           console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
         }
       }
@@ -2056,7 +2082,11 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
       groqPool.rotateKey(lastFailure);
     }
 
-    console.warn(`[Tier 2: Groq] All ${numKeys} key(s) exhausted. Falling through to Tier 3.`);
+    console.warn(
+      callTimeout() > 0
+        ? `[Tier 2: Groq] All ${numKeys} key(s) exhausted. Falling through to Tier 3.`
+        : "[Tier 2: Groq] Time budget ran out. Skipping the remaining attempts."
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -2064,7 +2094,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
   // Each key is tried at most once and each model at most once per key, then
   // the tier falls through to Tier 4.
   // --------------------------------------------------------------------------
-  if (openrouterPool.hasKeys()) {
+  if (openrouterPool.hasKeys() && callTimeout() > 0) {
     const numKeys = openrouterPool.count();
     const openrouterModels = [
       "qwen/qwen-2.5-vl-72b-instruct",
@@ -2072,13 +2102,15 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
       "qwen/qwen-2.5-72b-instruct",
     ];
 
-    for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
+    tier3: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = openrouterPool.getKey();
       if (!key) break;
       const keyIdx = openrouterPool.currentIndex % numKeys;
       let lastFailure = "all models failed";
 
       for (const model of openrouterModels) {
+        const timeoutMs = callTimeout();
+        if (timeoutMs <= 0) break tier3;
         try {
           console.log(`[Tier 3: OpenRouter] Querying ${model} with key index ${keyIdx}...`);
 
@@ -2112,7 +2144,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               ],
               temperature: 0.1,
             }),
-            signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
+            signal: AbortSignal.timeout(timeoutMs),
           });
 
           if (resp.status === 200) {
@@ -2123,6 +2155,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
               const combinedSources = [...liveSources, ...(parsed.sources || [])];
               console.log(`[Tier 3: OpenRouter] SUCCESS via ${model} in ${duration}s`);
+              logOutcome(`answered by Tier 3: OpenRouter (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
                 fingerprint,
                 parsed,
@@ -2147,7 +2180,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
           // Auth / no-credit / rate-limit failures are key-wide: skip the remaining models on this key
           if ([401, 402, 403, 429, 500].includes(resp.status)) break;
         } catch (ex: any) {
-          lastFailure = describeLlmError(ex);
+          lastFailure = describeLlmError(ex, timeoutMs);
           console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
         }
       }
@@ -2155,34 +2188,56 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
       openrouterPool.rotateKey(lastFailure);
     }
 
-    console.warn(`[Tier 3: OpenRouter] All ${numKeys} key(s) exhausted. Falling through to Tier 4.`);
+    console.warn(
+      callTimeout() > 0
+        ? `[Tier 3: OpenRouter] All ${numKeys} key(s) exhausted. Falling through to Tier 4.`
+        : "[Tier 3: OpenRouter] Time budget ran out. Skipping the remaining attempts."
+    );
   }
 
   // --------------------------------------------------------------------------
   // TIER 4: EMERGENCY SAFE OBJECT (Guaranteed Continuity)
   // --------------------------------------------------------------------------
   const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-  console.warn("[Tier 4] All online tiers exhausted. Returning Emergency Safe Object.");
+  const budgetExhausted = Date.now() >= deadline;
+  console.warn(
+    budgetExhausted
+      ? `[Tier 4] Time budget of ${VERIFY_BUDGET_MS / 1000}s ran out. Returning Emergency Safe Object.`
+      : "[Tier 4] All online tiers exhausted. Returning Emergency Safe Object."
+  );
+  logOutcome(
+    budgetExhausted
+      ? "budget ran out, answered by Tier 4 (Emergency Safe Object)"
+      : "all providers failed, answered by Tier 4 (Emergency Safe Object)"
+  );
 
   const fallbackData = {
     overall_verdict: {
       verdict_label: "Unverified",
       scope: cleanClaim.slice(0, 160),
       what_is_confirmed: "Assertion registered into local cryptographic verification ledger.",
-      what_is_disputed_or_needs_context: "Live search grounding tiers temporarily rate-limited or offline. Corroboration cycle pending.",
+      what_is_disputed_or_needs_context: budgetExhausted
+        ? "Live verification providers timed out before returning an answer. Corroboration cycle pending."
+        : "Live search grounding tiers temporarily rate-limited or offline. Corroboration cycle pending.",
       what_remains_unknown: "Empirical primary documentation could not be retrieved in the current cycle.",
-      takeaway: "Caution advised. Claim remains unverified due to temporary upstream search capacity limits.",
+      takeaway: budgetExhausted
+        ? "Caution advised. Claim remains unverified because the upstream providers timed out."
+        : "Caution advised. Claim remains unverified due to temporary upstream search capacity limits.",
     },
     scores: {
       claim_support_percent: 30,
       evidence_quality_percent: 25,
       source_independence_percent: 20,
       overall_confidence_percent: 25,
-      confidence_rationale: "Offline safety fallback engaged. Live corroboration engines rate-limited or offline.",
+      confidence_rationale: budgetExhausted
+        ? "Offline safety fallback engaged. Live corroboration engines timed out."
+        : "Offline safety fallback engaged. Live corroboration engines rate-limited or offline.",
     },
     key_points: [
       `Subject assertion: '${cleanClaim}'`,
-      "Active key pools across Gemini, Groq, and OpenRouter exhausted their immediate request quota.",
+      budgetExhausted
+        ? `No live provider answered within the ${VERIFY_BUDGET_MS / 1000}s verification time budget.`
+        : "Active key pools across Gemini, Groq, and OpenRouter exhausted their immediate request quota.",
       "Stored claim fingerprint and initiated queued monitoring.",
     ],
     context_limitations_significance: {
@@ -2195,7 +2250,9 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
         claim_id: "c1",
         claim_text: cleanClaim,
         verdict: "Unverified",
-        reasoning: "Verification temporarily deferred due to upstream API rate limit boundaries.",
+        reasoning: budgetExhausted
+          ? "Verification temporarily deferred because the upstream providers timed out."
+          : "Verification temporarily deferred due to upstream API rate limit boundaries.",
       },
     ],
   };

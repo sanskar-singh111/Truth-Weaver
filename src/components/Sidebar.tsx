@@ -816,7 +816,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] font-mono text-[#7D756D] dark:text-neutral-400">
-                    llama-3.1-8b-instant
+                    qwen/qwen3.8-27b
+                    <br />
+                    openai/gpt-oss-20b
                   </p>
                 </div>
 

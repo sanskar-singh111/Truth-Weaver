@@ -1095,7 +1095,7 @@ async def verify_claim_cascade(
                             "temperature": 0.1,
                             "response_format": {"type": "json_object"}
                         },
-                        timeout=15
+                        timeout=60
                     )
 
                     if resp.status_code == 200:
@@ -1156,7 +1156,7 @@ async def verify_claim_cascade(
                         ],
                         "temperature": 0.1
                     },
-                    timeout=20
+                    timeout=60
                 )
 
                 if resp.status_code == 200:
