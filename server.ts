@@ -1733,6 +1733,35 @@ function formatVerificationResponse(
   };
 }
 
+// Per-call ceiling for every LLM request (a real Groq answer took ~29s end to end)
+const LLM_TIMEOUT_MS = 60_000;
+
+// Short "HTTP <status>: <message>" summary of a failed LLM response, for logs
+async function describeLlmHttpError(resp: globalThis.Response): Promise<string> {
+  let detail = "";
+  try {
+    const text = await resp.text();
+    try {
+      const body = JSON.parse(text);
+      detail = body?.error?.message || body?.message || text;
+    } catch {
+      detail = text;
+    }
+  } catch {}
+  detail = String(detail).replace(/\s+/g, " ").trim().slice(0, 120);
+  return `HTTP ${resp.status}${detail ? `: ${detail}` : ""}`;
+}
+
+// Short summary of a thrown LLM call error (timeout, network failure, SDK ApiError)
+function describeLlmError(err: any): string {
+  if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+    return `timed out after ${LLM_TIMEOUT_MS / 1000}s`;
+  }
+  const status = err?.status ? `HTTP ${err.status}: ` : "";
+  const cause = err?.cause?.code ? ` (${err.cause.code})` : "";
+  return `${status}${String(err?.message || err).replace(/\s+/g, " ").slice(0, 120)}${cause}`;
+}
+
 // ==============================================================================
 // 6. MULTI-TIER CASCADE PIPELINE (Node.js)
 // ==============================================================================
@@ -1882,7 +1911,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
         console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1} (key: ${key.slice(0, 8)}...)...`);
 
         try {
-          const ai = new GoogleGenAI({ apiKey: key });
+          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: LLM_TIMEOUT_MS } });
 
           // Build contents payload supporting text, web search context, uploaded media, and extracted video frames
           const userContents: any[] = [];
@@ -1935,9 +1964,10 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               forensicsTelemetry
             );
           }
+          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
         } catch (modelErr: any) {
           const msg = modelErr?.message || String(modelErr);
-          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${msg.slice(0, 100)}`);
+          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${describeLlmError(modelErr)}`);
           if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
             console.warn(`[Tier 1: Gemini] Model '${model}' is experiencing high demand (503). Skipping to next candidate model.`);
             break;
@@ -1952,20 +1982,22 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
 
   // --------------------------------------------------------------------------
   // TIER 2: GROQ (qwen/qwen3.8-27b + Tavily Search Grounding)
+  // Each key is tried at most once and each model at most once per key, then
+  // the tier falls through to Tier 3.
   // --------------------------------------------------------------------------
   if (groqPool.hasKeys()) {
-    let attempts = 0;
-    const maxAttempts = groqPool.count();
-    const groqModels = ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b", "openai/gpt-oss-20b", "groq/compound"];
+    const numKeys = groqPool.count();
+    const groqModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
 
-    while (attempts < maxAttempts) {
+    for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = groqPool.getKey();
       if (!key) break;
+      const keyIdx = groqPool.currentIndex % numKeys;
+      let lastFailure = "all models failed";
 
-      let keySucceeded = false;
       for (const model of groqModels) {
         try {
-          console.log(`[Tier 2: Groq] Querying ${model} with key index ${groqPool.currentIndex}...`);
+          console.log(`[Tier 2: Groq] Querying ${model} with key index ${keyIdx}...`);
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -1981,6 +2013,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               temperature: 0.1,
               response_format: { type: "json_object" },
             }),
+            signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
           });
 
           if (resp.status === 200) {
@@ -2005,44 +2038,49 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
                 forensicsTelemetry
               );
             }
-          } else if ([401, 403, 429].includes(resp.status)) {
-            groqPool.rotateKey(`HTTP ${resp.status}`);
-            attempts++;
-            break;
-          } else {
+            lastFailure = "HTTP 200 but no usable verdict JSON";
+            console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
             continue;
           }
+
+          lastFailure = await describeLlmHttpError(resp);
+          console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
+          // Auth / rate-limit failures are key-wide: skip the remaining models on this key
+          if ([401, 403, 429].includes(resp.status)) break;
         } catch (ex: any) {
-          console.warn(`[Tier 2: Groq] Error on ${model}: ${ex?.message || ex}`);
-          continue;
+          lastFailure = describeLlmError(ex);
+          console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
         }
       }
 
-      if (!keySucceeded && attempts === 0) {
-        attempts++;
-      }
+      groqPool.rotateKey(lastFailure);
     }
+
+    console.warn(`[Tier 2: Groq] All ${numKeys} key(s) exhausted. Falling through to Tier 3.`);
   }
 
   // --------------------------------------------------------------------------
   // TIER 3: OPENROUTER (qwen/qwen-2.5-vl-72b-instruct + Vision / OSINT Search Grounding)
+  // Each key is tried at most once and each model at most once per key, then
+  // the tier falls through to Tier 4.
   // --------------------------------------------------------------------------
   if (openrouterPool.hasKeys()) {
-    let attempts = 0;
-    const maxAttempts = openrouterPool.count();
+    const numKeys = openrouterPool.count();
     const openrouterModels = [
       "qwen/qwen-2.5-vl-72b-instruct",
       "meta-llama/llama-3.3-70b-instruct",
       "qwen/qwen-2.5-72b-instruct",
     ];
 
-    while (attempts < maxAttempts) {
+    for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = openrouterPool.getKey();
       if (!key) break;
+      const keyIdx = openrouterPool.currentIndex % numKeys;
+      let lastFailure = "all models failed";
 
       for (const model of openrouterModels) {
         try {
-          console.log(`[Tier 3: OpenRouter] Querying ${model} with key index ${openrouterPool.currentIndex}...`);
+          console.log(`[Tier 3: OpenRouter] Querying ${model} with key index ${keyIdx}...`);
 
           // Support multimodal image verification in OpenRouter
           let userMessageContent: any = userPrompt;
@@ -2074,6 +2112,7 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
               ],
               temperature: 0.1,
             }),
+            signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
           });
 
           if (resp.status === 200) {
@@ -2098,17 +2137,25 @@ CRITICAL MANDATE: You MUST inject these exact empirical telemetry scores into th
                 forensicsTelemetry
               );
             }
-          } else if ([401, 403, 429, 500].includes(resp.status)) {
-            openrouterPool.rotateKey(`HTTP ${resp.status}`);
-            attempts++;
-            break;
+            lastFailure = "HTTP 200 but no usable verdict JSON";
+            console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
+            continue;
           }
+
+          lastFailure = await describeLlmHttpError(resp);
+          console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
+          // Auth / no-credit / rate-limit failures are key-wide: skip the remaining models on this key
+          if ([401, 402, 403, 429, 500].includes(resp.status)) break;
         } catch (ex: any) {
-          openrouterPool.rotateKey(ex?.message || "error");
-          attempts++;
+          lastFailure = describeLlmError(ex);
+          console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
         }
       }
+
+      openrouterPool.rotateKey(lastFailure);
     }
+
+    console.warn(`[Tier 3: OpenRouter] All ${numKeys} key(s) exhausted. Falling through to Tier 4.`);
   }
 
   // --------------------------------------------------------------------------

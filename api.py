@@ -862,7 +862,7 @@ async def verify_claim_cascade(
     """
     Executes the 4-tier verification cascade:
     Tier 1: Google Gemini (gemini-3.8-flash -> gemini-3.7-flash -> gemini-3.6-flash across all accounts)
-    Tier 2: Groq (Llama 3.1 / Resilient Groq models across all accounts) + Tavily Web Search.
+    Tier 2: Groq (qwen/qwen3.8-27b -> openai/gpt-oss-20b across all accounts) + Tavily Web Search.
     Tier 3: OpenRouter across accounts + Tavily Web Search.
     Tier 4: Structured Emergency Dossier (guaranteed never to crash).
     Incorporates Sightengine temporal video frame sampling & acoustic forensics.
@@ -1064,16 +1064,13 @@ async def verify_claim_cascade(
                 logger.warning(f"[Tier 1: Gemini] Model '{model_name}' exhausted across all {num_accounts} accounts. Cascading down to next candidate model in hierarchy...")
 
     # --------------------------------------------------------------------------
-    # TIER 2: GROQ (Llama 3.1 / Resilient Groq Models -> Try Acc 1 -> Acc 2 -> Acc 3 + Tavily Grounding)
+    # TIER 2: GROQ (qwen/qwen3.8-27b -> openai/gpt-oss-20b -> Try Acc 1 -> Acc 2 -> Acc 3 + Tavily Grounding)
     # --------------------------------------------------------------------------
     if groq_pool.has_keys():
         num_groq_accounts = groq_pool.count()
         groq_candidate_models = [
-            "llama-3.1-8b-instant",
             "qwen/qwen3.8-27b",
-            "qwen/qwen3.6-27b",
-            "openai/gpt-oss-20b",
-            "groq/compound"
+            "openai/gpt-oss-20b"
         ]
 
         logger.info(f"[Tier 2: Groq] Initiating verification across {num_groq_accounts} account(s)...")
@@ -1122,9 +1119,10 @@ async def verify_claim_cascade(
                                 visual_forensics=visual_forensics
                             )
                     elif resp.status_code in [401, 403, 429]:
-                        logger.warning(f"[Tier 2: Groq] Account #{acc_idx + 1} hit HTTP {resp.status_code}. Moving to next account...")
+                        logger.warning(f"[Tier 2: Groq] Account #{acc_idx + 1} hit HTTP {resp.status_code}: {resp.text[:100]}. Moving to next account...")
                         break
                     else:
+                        logger.warning(f"[Tier 2: Groq] Model '{model_name}' on Account #{acc_idx + 1} hit HTTP {resp.status_code}: {resp.text[:100]}")
                         continue
                 except Exception as ex:
                     logger.warning(f"[Tier 2: Groq] Model '{model_name}' on Account #{acc_idx + 1} encountered error: {str(ex)[:90]}")
@@ -1182,7 +1180,7 @@ async def verify_claim_cascade(
                             visual_forensics=visual_forensics
                         )
                 elif resp.status_code in [401, 403, 429]:
-                    logger.warning(f"[Tier 3: OpenRouter] Account #{acc_idx + 1} hit HTTP {resp.status_code}. Moving to next account...")
+                    logger.warning(f"[Tier 3: OpenRouter] Account #{acc_idx + 1} hit HTTP {resp.status_code}: {resp.text[:100]}. Moving to next account...")
                     continue
                 else:
                     logger.warning(f"[Tier 3: OpenRouter] HTTP {resp.status_code}: {resp.text[:100]}")
