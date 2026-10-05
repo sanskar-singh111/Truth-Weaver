@@ -4,11 +4,9 @@
 
 **Multi-Agent Factual Verification Workspace with Hardware-Grade Media Forensics & Triangulated Evidence Networks**
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![React 19](https://img.shields.io/badge/React%2019-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev)
 [![Vite](https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
 [![Google Gemini](https://img.shields.io/badge/Google%20Gemini-8E75B2?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev)
 [![Groq](https://img.shields.io/badge/Groq-F05A22?style=for-the-badge&logo=speedtest&logoColor=white)](https://groq.com)
 [![MIT License](https://img.shields.io/badge/License-MIT-22c55e.svg?style=for-the-badge)](LICENSE)
@@ -197,7 +195,6 @@ flowchart TD
 
 - **Node.js**: `v18.0.0` or higher
 - **FFmpeg**: Required for video keyframe extraction and audio separation (`sudo apt install ffmpeg` or `brew install ffmpeg`)
-- **Python 3.10+** (Optional: for standalone `api.py` FastAPI engine)
 
 ### 1. Clone & Install Dependencies
 

@@ -8,8 +8,7 @@ export interface VerifyPayload {
 }
 
 /**
- * Connects directly to the local FastAPI backend via POST http://localhost:8000/api/verify
- * (with automatic fallback to http://localhost:8000/verify) using FormData
+ * Sends the claim to the app's own server via POST /api/verify using FormData
  * without client-side mock delays or heuristics.
  */
 export async function verifyCustomClaim({
@@ -38,38 +37,15 @@ export async function verifyCustomClaim({
   }
   formData.append("fast_mode", String(fastMode));
 
-  // Try relative /api/verify first (for full-stack container/preview), fallback to localhost:8000 (if running local FastAPI)
   let response: Response | null = null;
 
-  // 1. Try built-in server endpoint (/api/verify)
   try {
     response = await fetch("/api/verify", {
       method: "POST",
       body: formData,
     });
   } catch {
-    // Relative call failed or not in same origin
-  }
-
-  // 2. If relative call failed or 404, fallback to localhost:8000
-  if (!response || response.status === 404 || !response.ok) {
-    try {
-      const localResp = await fetch("http://localhost:8000/api/verify", {
-        method: "POST",
-        body: formData,
-      });
-      if (localResp.ok || localResp.status !== 404) {
-        response = localResp;
-      } else {
-        const rootResp = await fetch("http://localhost:8000/verify", {
-          method: "POST",
-          body: formData,
-        });
-        response = rootResp;
-      }
-    } catch {
-      // If local 8000 also failed, keep the relative response if it existed
-    }
+    // Server unreachable; reported below
   }
 
   if (!response || !response.ok) {
@@ -97,11 +73,10 @@ export async function verifyCustomClaim({
 }
 
 /**
- * Health check ping for verification backend engine (checks built-in /api/health and localhost:8000/health)
+ * Health check ping for verification backend engine (checks built-in /api/health)
  */
 export async function checkFastApiHealth(): Promise<boolean> {
   try {
-    // Try built-in server first
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2000);
     const builtIn = await fetch("/api/health", {
@@ -109,17 +84,7 @@ export async function checkFastApiHealth(): Promise<boolean> {
       signal: controller.signal,
     }).catch(() => null);
     clearTimeout(timer);
-    if (builtIn && builtIn.ok) return true;
-
-    // Fallback to local 8000
-    const localController = new AbortController();
-    const localTimer = setTimeout(() => localController.abort(), 1500);
-    const localRes = await fetch("http://localhost:8000/health", {
-      method: "GET",
-      signal: localController.signal,
-    }).catch(() => null);
-    clearTimeout(localTimer);
-    return !!localRes && localRes.ok;
+    return !!builtIn && builtIn.ok;
   } catch {
     return false;
   }
@@ -141,10 +106,6 @@ export async function getEngineHealth(): Promise<EngineHealthInfo | null> {
     const res = await fetch("/api/health").catch(() => null);
     if (res && res.ok) {
       return await res.json();
-    }
-    const local = await fetch("http://localhost:8000/health").catch(() => null);
-    if (local && local.ok) {
-      return await local.json();
     }
   } catch {}
   return null;

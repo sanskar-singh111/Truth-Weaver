@@ -276,7 +276,7 @@ export default function App() {
                     </p>
                     <div className="flex items-center gap-2 bg-rose-100/70 dark:bg-rose-950/60 p-2 rounded-lg font-mono text-[10px] text-rose-900 dark:text-rose-200">
                       <Terminal className="w-3 h-3 text-rose-600" />
-                      <span>uvicorn api:app --host 0.0.0.0 --port 8000 --reload</span>
+                      <span>npm run dev</span>
                     </div>
                   </div>
                 </div>
