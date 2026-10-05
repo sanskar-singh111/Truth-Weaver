@@ -1,0 +1,47 @@
+<svg width="840" height="420" viewBox="0 0 840 420" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="omniBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f19"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="btnGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="840" height="420" fill="url(#omniBg)"/>
+
+  <!-- Card Frame -->
+  <rect x="30" y="30" width="780" height="360" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Ingestion Modes Pill Switcher -->
+  <rect x="55" y="55" width="410" height="42" rx="10" fill="#1e293b" stroke="#334155"/>
+  <rect x="60" y="60" width="130" height="32" rx="8" fill="#3b82f6"/>
+  <text x="125" y="81" font-family="sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">CLAIM / TEXT</text>
+
+  <text x="255" y="81" font-family="sans-serif" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="middle">SOCIAL LINK / URL</text>
+  <text x="390" y="81" font-family="sans-serif" font-size="12" font-weight="600" fill="#94a3b8" text-anchor="middle">MEDIA BINARY</text>
+
+  <!-- URL / Text Input Area -->
+  <rect x="55" y="115" width="730" height="120" rx="12" fill="#020617" stroke="#475569" stroke-width="1.5"/>
+  <text x="75" y="145" font-family="sans-serif" font-size="13" font-weight="600" fill="#38bdf8">CLAIM STATEMENT OR SOCIAL MEDIA LINK</text>
+  <text x="75" y="175" font-family="monospace" font-size="14" fill="#f8fafc">https://x.com/BreakingNews/status/2096865800829440297</text>
+  <text x="75" y="205" font-family="sans-serif" font-size="12" fill="#64748b">Claim: "Fact check viral video alleging airstrike deployment in contested airspace..."</text>
+
+  <!-- File Upload Drag and Drop Ribbon -->
+  <rect x="55" y="250" width="450" height="70" rx="10" fill="#1e293b" fill-opacity="0.5" stroke="#475569" stroke-dasharray="6,6"/>
+  <text x="135" y="280" font-family="sans-serif" font-size="12" font-weight="600" fill="#e2e8f0">Drop raw video, audio, or image binary</text>
+  <text x="135" y="300" font-family="sans-serif" font-size="11" fill="#94a3b8">Supports MP4, WEBM, MP3, WAV, JPG, PNG up to 25MB</text>
+  <circle cx="95" cy="285" r="16" fill="#334155"/>
+  <path d="M 95 277 L 95 293 M 89 283 L 95 277 L 101 283" stroke="#38bdf8" stroke-width="2" fill="none" stroke-linecap="round"/>
+
+  <!-- Submit and Verify Action Button -->
+  <rect x="520" y="250" width="265" height="70" rx="12" fill="url(#btnGrad)"/>
+  <text x="652" y="285" font-family="sans-serif" font-size="15" font-weight="800" fill="#ffffff" text-anchor="middle">VERIFY INTEL NOW</text>
+  <text x="652" y="304" font-family="sans-serif" font-size="11" font-weight="500" fill="#dbeafe" text-anchor="middle">Multi-Tier Forensic Ingestion Active</text>
+
+  <!-- Hardware Telemetry status indicator at bottom -->
+  <circle cx="70" cy="355" r="5" fill="#10b981"/>
+  <text x="85" y="359" font-family="sans-serif" font-size="11" fill="#94a3b8">Forensic Sensors: <tspan fill="#34d399">Sightengine GenAI</tspan>, <tspan fill="#38bdf8">Resemble Voice</tspan>, <tspan fill="#818cf8">Tavily Live Grounding</tspan></text>
+</svg>

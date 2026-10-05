@@ -1,0 +1,6 @@
+{
+  "name": "Truth Weaver: Digital Verification",
+  "description": "A minimalist, editorial digital verification platform for multimodal OSINT forensic claim verification and deepfake analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

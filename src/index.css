@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* Natural Tones Palette mapping */
+  --color-neutral-50: #FDFBF7;
+  --color-neutral-100: #F4F1EC;
+  --color-neutral-200: #E6E1DA;
+  --color-neutral-300: #D9D2C7;
+  --color-neutral-400: #A8A095;
+  --color-neutral-500: #7D756D;
+  --color-neutral-600: #5C554E;
+  --color-neutral-700: #4A443F;
+  --color-neutral-800: #332F2B;
+  --color-neutral-900: #24211E;
+  --color-neutral-950: #181614;
+
+  /* Natural Tones Earthy Forest Sage */
+  --color-emerald-50: #F1F6F3;
+  --color-emerald-100: #E1ECE4;
+  --color-emerald-200: #C4DACB;
+  --color-emerald-300: #9FBEAA;
+  --color-emerald-400: #6F987D;
+  --color-emerald-500: #4A7A5B;
+  --color-emerald-600: #3E664C;
+  --color-emerald-700: #33533E;
+  --color-emerald-800: #294232;
+  --color-emerald-900: #1F3226;
+  --color-emerald-950: #121F17;
+
+  /* Natural Terracotta / Rust */
+  --color-rose-50: #FAF2F0;
+  --color-rose-100: #F5E3DF;
+  --color-rose-200: #E9C6BE;
+  --color-rose-300: #D89E92;
+  --color-rose-400: #BE6D5D;
+  --color-rose-500: #A45041;
+  --color-rose-600: #8E3E30;
+  --color-rose-700: #773125;
+  --color-rose-800: #62281E;
+  --color-rose-900: #51221A;
+  --color-rose-950: #2C0F0A;
+
+  /* Natural Ochre / Sienna / Clay */
+  --color-amber-50: #FAF5ED;
+  --color-amber-100: #F5EADA;
+  --color-amber-200: #EBD3B3;
+  --color-amber-300: #DCB585;
+  --color-amber-400: #C89552;
+  --color-amber-500: #AC7A36;
+  --color-amber-600: #936228;
+  --color-amber-700: #774C1E;
+  --color-amber-800: #623D1A;
+  --color-amber-900: #513217;
+  --color-amber-950: #2C1808;
+
+  /* Natural Earth Sage Brand Token */
+  --color-sage-50: #F3F6F4;
+  --color-sage-100: #E5ECE6;
+  --color-sage-200: #CBD9CE;
+  --color-sage-500: #5E7A65;
+  --color-sage-600: #4A5D4E;
+  --color-sage-700: #3C4D3F;
+  --color-sage-800: #2F3D32;
+  --color-sage-900: #222C24;
+}
+
+@layer base {
+  :root {
+    --bg-primary: #FDFBF7;
+    --bg-surface: #FFFFFF;
+    --bg-surface-soft: #F4F1EC;
+    --border-subtle: #E6E1DA;
+    --text-primary: #2D2A26;
+    --text-body: #4A443F;
+    --text-muted: #7D756D;
+
+    --verdict-supported: #3E664C;
+    --verdict-contradicted: #8E3E30;
+    --verdict-misleading: #936228;
+    --verdict-mixed: #936228;
+    --verdict-unverified: #5C554E;
+  }
+
+  .dark {
+    --bg-primary: #121110;
+    --bg-surface: #1E1B18;
+    --bg-surface-soft: #282420;
+    --border-subtle: #2C2824;
+    --text-primary: #EDE8E1;
+    --text-body: #D6CEC3;
+    --text-muted: #9E9589;
+
+    --verdict-supported: #6F987D;
+    --verdict-contradicted: #BE6D5D;
+    --verdict-misleading: #C89552;
+    --verdict-mixed: #C89552;
+    --verdict-unverified: #A8A095;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-primary);
+    color: var(--text-body);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  code, pre, kbd, samp {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+@media print {
+  body, html {
+    background-color: #ffffff !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    font-size: 11pt !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Hide UI chrome, navigation, buttons, search input, and interactive controls */
+  header, nav, footer, .no-print, button, input, [role="tablist"], [role="dialog"], #print-dossier-modal-overlay {
+    display: none !important;
+  }
+
+  /* Expand dossier to full printable width */
+  #verdict-dossier, main, .print-container {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 10px !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  .print-break-inside-avoid, [id^="dossier-section-"], .card, table, tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
+

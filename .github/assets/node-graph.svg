@@ -1,0 +1,71 @@
+<svg width="840" height="420" viewBox="0 0 840 420" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="graphBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070a13"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="nodeGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="840" height="420" fill="url(#graphBg)"/>
+  <rect x="25" y="25" width="790" height="370" rx="16" fill="#0b1120" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Title & Legend -->
+  <text x="50" y="60" font-family="sans-serif" font-size="15" font-weight="700" fill="#f8fafc">3-CLUSTER TRIANGULATED EVIDENCE GRAPH</text>
+  <text x="50" y="80" font-family="sans-serif" font-size="11" fill="#94a3b8">Interactive force-directed topology showing claim decomposition &amp; source corroboration</text>
+
+  <!-- Legend Pills -->
+  <g transform="translate(480, 50)">
+    <circle cx="10" cy="10" r="5" fill="#f43f5e"/>
+    <text x="22" y="14" font-family="sans-serif" font-size="11" fill="#fca5a5">Primary Claim</text>
+    <circle cx="120" cy="10" r="5" fill="#f59e0b"/>
+    <text x="132" y="14" font-family="sans-serif" font-size="11" fill="#fde68a">Context Limit</text>
+    <circle cx="230" cy="10" r="5" fill="#10b981"/>
+    <text x="242" y="14" font-family="sans-serif" font-size="11" fill="#a7f3d0">Source Authority</text>
+  </g>
+
+  <!-- Canvas Simulation Graph -->
+  <g transform="translate(100, 110)">
+    <!-- Dynamic Vectors -->
+    <line x1="320" y1="130" x2="160" y2="60" stroke="#f43f5e" stroke-width="3" stroke-opacity="0.8"/>
+    <line x1="320" y1="130" x2="480" y2="60" stroke="#f59e0b" stroke-width="2.5"/>
+    <line x1="320" y1="130" x2="180" y2="200" stroke="#10b981" stroke-width="3"/>
+    <line x1="320" y1="130" x2="460" y2="200" stroke="#10b981" stroke-width="2.5"/>
+    <line x1="160" y1="60" x2="180" y2="200" stroke="#475569" stroke-width="1.5" stroke-dasharray="4,4"/>
+
+    <!-- Central Node -->
+    <circle cx="320" cy="130" r="38" fill="#4c0519" stroke="#f43f5e" stroke-width="3" filter="url(#nodeGlow)"/>
+    <text x="320" y="130" font-family="sans-serif" font-size="11" font-weight="800" fill="#ffffff" text-anchor="middle">PRIMARY CLAIM</text>
+    <text x="320" y="146" font-family="sans-serif" font-size="9" fill="#fca5a5" text-anchor="middle">Conf: 94%</text>
+
+    <!-- Cluster Node 1 -->
+    <circle cx="160" cy="60" r="28" fill="#451a03" stroke="#f59e0b" stroke-width="2"/>
+    <text x="160" y="60" font-family="sans-serif" font-size="9" font-weight="700" fill="#fde68a" text-anchor="middle">CGI SIMULATION</text>
+    <text x="160" y="74" font-family="sans-serif" font-size="8" fill="#fed7aa" text-anchor="middle">DCS Asset Match</text>
+
+    <!-- Cluster Node 2 -->
+    <circle cx="480" cy="60" r="28" fill="#082f49" stroke="#38bdf8" stroke-width="2"/>
+    <text x="480" y="60" font-family="sans-serif" font-size="9" font-weight="700" fill="#bae6fd" text-anchor="middle">TERRAIN GEOLOC</text>
+    <text x="480" y="74" font-family="sans-serif" font-size="8" fill="#7dd3fc" text-anchor="middle">48.23°N Coordinate</text>
+
+    <!-- Cluster Node 3: Reuters -->
+    <circle cx="180" cy="200" r="30" fill="#022c22" stroke="#10b981" stroke-width="2"/>
+    <text x="180" y="200" font-family="sans-serif" font-size="10" font-weight="700" fill="#a7f3d0" text-anchor="middle">REUTERS INTEL</text>
+    <text x="180" y="214" font-family="sans-serif" font-size="8" fill="#6ee7b7" text-anchor="middle">Trust: 96%</text>
+
+    <!-- Cluster Node 4: Bellingcat -->
+    <circle cx="460" cy="200" r="30" fill="#022c22" stroke="#10b981" stroke-width="2"/>
+    <text x="460" y="200" font-family="sans-serif" font-size="10" font-weight="700" fill="#a7f3d0" text-anchor="middle">BELLINGCAT</text>
+    <text x="460" y="214" font-family="sans-serif" font-size="8" fill="#6ee7b7" text-anchor="middle">Trust: 94%</text>
+  </g>
+
+  <!-- Interactive Inspector overlay box -->
+  <rect x="50" y="325" width="740" height="50" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="70" y="355" font-family="sans-serif" font-size="12" fill="#cbd5e1"><tspan font-weight="700" fill="#f8fafc">Triangulation Consensus:</tspan> 3 High-Authority sources refute footage authenticity. Synthetic video keyframes correlate directly with simulated flight dynamics.</text>
+</svg>
