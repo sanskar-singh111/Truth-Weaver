@@ -38,7 +38,21 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   const sensors = data.video_forensics;
   const vidMeta = result.backend_vid_data;
   const imgMeta = result.backend_img_data || data.image_forensics;
-  const originLabel = (origin?: string) => (origin === "retrieved" ? "Retrieved by search" : "Model-cited, link not checked");
+  const originLabel = (origin?: string) => (origin === "retrieved" ? "Retrieved in this request" : "Model-cited, link not checked");
+  const factChecks = result.published_fact_checks || [];
+  const factCheckLookup = result.fact_check_lookup;
+  // What to print when there is no fact-check to list; null when the lookup field is absent
+  const factCheckNote = !factCheckLookup
+    ? null
+    : factCheckLookup.status === "found" || factCheckLookup.status === "none_found"
+    ? "No published fact-check found for this claim"
+    : factCheckLookup.status === "not_configured"
+    ? "Fact Check API not configured"
+    : factCheckLookup.status === "skipped_no_claim_text"
+    ? "Not searched: this request had no claim text or post text to look up."
+    : factCheckLookup.status === "error"
+    ? `The Fact Check API request failed, so it is not known whether a published fact-check exists${factCheckLookup.error ? ` (${factCheckLookup.error})` : ""}.`
+    : "The fact-check lookup did not run for this request.";
 
   const findings = data.investigative_findings_breakdown ||
     ov.investigative_findings_breakdown || {
@@ -308,6 +322,35 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
         `).join("")}
       </tbody>
     </table>
+  </div>
+  ` : ""}
+
+  ${factCheckLookup ? `
+  <div class="section">
+    <div class="section-title">Published fact-checks${factChecks.length > 0 ? ` (${factChecks.length})` : ""}</div>
+    ${factChecks.length > 0 ? `
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 18%;">Publisher</th>
+          <th style="width: 14%;">Rating</th>
+          <th style="width: 30%;">Claim reviewed</th>
+          <th>Article</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${factChecks.map(fc => `
+          <tr>
+            <td><strong>${esc(fc.publisher || fc.publisher_site || "not stated")}</strong>${fc.review_date ? `<br>${esc(fc.review_date.slice(0, 10))}` : ""}</td>
+            <td>${esc(fc.textual_rating || "not stated")}</td>
+            <td>${esc(fc.claim_text || "not stated")}</td>
+            <td>${esc(fc.title || "")}<br><a href="${esc(fc.url)}">${esc(fc.url)}</a></td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+    <div style="font-size: 11px; color: #555; margin-top: 6px;">Returned by Google's Fact Check Tools API by keyword search; each may be about a different claim.</div>
+    ` : `<div class="card">${esc(factCheckNote)}</div>`}
   </div>
   ` : ""}
 
@@ -611,6 +654,35 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {/* Published fact-checks (Google Fact Check Tools API) */}
+          {factCheckLookup && (
+            <div className="space-y-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
+                Published fact-checks{factChecks.length > 0 ? ` (${factChecks.length})` : ""}
+              </h4>
+              {factChecks.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {factChecks.map((fc, i) => (
+                    <div key={i} className="p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#1A1816] space-y-1">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
+                        <span>{fc.publisher || fc.publisher_site || "not stated"}</span>
+                        <span className="text-[10px] font-mono">Rating: {fc.textual_rating || "not stated"}</span>
+                      </div>
+                      {fc.claim_text && (
+                        <p className="text-[11px] text-[#5C554E] dark:text-[#A8A095]">Claim reviewed: {fc.claim_text}</p>
+                      )}
+                      <a href={fc.url} target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-[#3E664C] dark:text-emerald-400 break-all hover:underline">
+                        {fc.url}
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#5C554E] dark:text-[#A8A095]">{factCheckNote}</p>
+              )}
             </div>
           )}
 

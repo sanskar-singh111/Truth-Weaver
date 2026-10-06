@@ -102,6 +102,7 @@ export interface EngineHealthInfo {
   openrouter_keys_available: number;
   tavily_keys_available: number;
   serpapi_keys_available: number;
+  factcheck_configured?: boolean;
   sightengine_configured?: boolean;
   resemble_configured?: boolean;
   ffmpeg_available?: boolean;

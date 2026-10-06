@@ -52,6 +52,23 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
   const modelCitedCount = sources.filter((s) => s.origin === "model-cited").length;
   const providers = result.grounding?.providers || [];
+  // Web search results only; published fact-checks are counted separately
+  const searchResultCount = result.grounding?.retrieved_count ?? 0;
+  const searchStatus = result.grounding?.status;
+  const factCheckStatus = result.fact_check_lookup?.status;
+  const factCheckCount = result.published_fact_checks?.length ?? 0;
+  const factChecksGiven =
+    factCheckStatus === "found"
+      ? String(factCheckCount)
+      : factCheckStatus === "none_found"
+      ? "0 (none found)"
+      : factCheckStatus === "not_configured"
+      ? "None (API not configured)"
+      : factCheckStatus === "skipped_no_claim_text"
+      ? "None (no claim text)"
+      : factCheckStatus === "error"
+      ? "None (lookup failed)"
+      : "None";
 
   const inspection = result.media_inspection;
   const hasMedia = Boolean(inspection);
@@ -122,7 +139,8 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
         : "The model tier that produced this verdict, and what it was given to work with.",
       telemetry: [
         { label: "Engine", value: result.engine_used },
-        { label: "Search results given", value: String(retrievedCount) },
+        { label: "Search results given", value: String(searchResultCount) },
+        { label: "Fact-checks given", value: factChecksGiven },
         { label: "Media given", value: modelMediaInput },
       ],
       footnote: `Total request time: ${result.duration_seconds}s`,
@@ -143,15 +161,29 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
     },
     web_search: {
       title: "Live Web Search",
-      statusBadge: retrievedCount > 0 ? `${retrievedCount} RETRIEVED` : "NOTHING RETRIEVED",
-      statusColor: retrievedCount > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
+      statusBadge:
+        searchResultCount > 0
+          ? `${searchResultCount} RETRIEVED`
+          : searchStatus === "skipped_no_claim_text"
+          ? "NOT SEARCHED"
+          : searchStatus === "not_configured"
+          ? "NOT CONFIGURED"
+          : "NOTHING RETRIEVED",
+      statusColor: searchResultCount > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
-        retrievedCount > 0
+        searchResultCount > 0
           ? "Search results fetched for this request and passed to the model as context."
-          : "No search results were retrieved for this request (no search key configured, or the search returned nothing).",
+          : searchStatus === "skipped_no_claim_text"
+          ? "No web search was run: this request had no claim text or post text to search for."
+          : searchStatus === "not_configured"
+          ? "No web search was run: no Tavily or SerpAPI key is configured."
+          : searchStatus === "no_results"
+          ? "The web search ran but returned nothing (or failed)."
+          : "No search results were retrieved for this request.",
       telemetry: [
-        { label: "Results retrieved", value: String(retrievedCount) },
+        { label: "Results retrieved", value: String(searchResultCount) },
         { label: "Provider", value: providers.length > 0 ? providers.join(", ") : "None" },
+        { label: "Published fact-checks", value: factChecksGiven },
       ],
       targetSectionId: "section-sources",
     },
@@ -160,9 +192,9 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       statusBadge: `${sources.length} LISTED`,
       statusColor: sources.length > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
-        "Retrieved sources came back from the live search. Model-cited sources were written by the model and their links were not checked.",
+        "Retrieved sources came back from a search or fact-check API in this request. Model-cited sources were written by the model and their links were not checked.",
       telemetry: [
-        { label: "Retrieved by search", value: String(retrievedCount) },
+        { label: "Retrieved", value: String(retrievedCount) },
         { label: "Model-cited (unchecked)", value: String(modelCitedCount) },
         { label: "Claim Support (model)", value: percent(scores.claim_support_percent) },
       ],

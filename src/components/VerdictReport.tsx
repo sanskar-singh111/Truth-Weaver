@@ -25,6 +25,7 @@ import {
   RefreshCw,
   EyeOff,
   Link2,
+  BadgeCheck,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
@@ -398,6 +399,13 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const sources = result.sources || [];
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
   const modelCitedCount = sources.length - retrievedCount;
+  const factChecks = result.published_fact_checks || [];
+  const factCheckLookup = result.fact_check_lookup;
+  const retrievedViaLabel: Record<string, string> = {
+    tavily: "Tavily search",
+    serpapi: "SerpAPI search",
+    google_factcheck: "Google Fact Check API",
+  };
 
   const handlePrintDossier = () => {
     try {
@@ -976,12 +984,79 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
-      {/* 10. Sources: each one labelled as retrieved by search or cited by the model */}
+      {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
+          as the API returned them; when there are none, the reason is stated instead. */}
+      {factCheckLookup && (
+        <div id="section-fact-checks">
+          <Section
+            title="Published fact-checks"
+            icon={<BadgeCheck className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
+          >
+            {factCheckLookup.status === "found" && factChecks.length > 0 ? (
+              <>
+                <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                  {factChecks.length} published fact-check{factChecks.length === 1 ? "" : "s"} returned by
+                  Google&apos;s Fact Check Tools API for this request. They were matched by keyword search, so
+                  check that the claim each one reviewed is the claim submitted here.
+                </p>
+                <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
+                  {factChecks.map((fc, i) => (
+                    <div key={i} className="p-4 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={fc.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
+                        >
+                          {fc.title || fc.publisher || fc.url}
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                        <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded border bg-[#F4F1EC] dark:bg-neutral-800 text-[#2D2A26] dark:text-[#EDE8E1] border-[#E6E1DA] dark:border-[#2C2824]">
+                          Rating: {fc.textual_rating || "not stated"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
+                        <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
+                        {fc.review_date && <span>Reviewed: {fc.review_date.slice(0, 10)}</span>}
+                        {fc.claimant && <span>Claimant: {fc.claimant}</span>}
+                        {fc.claim_date && <span>Claim date: {fc.claim_date.slice(0, 10)}</span>}
+                      </div>
+                      {fc.claim_text && (
+                        <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
+                          <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">Claim reviewed:</span>{" "}
+                          &ldquo;{fc.claim_text}&rdquo;
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed">
+                {factCheckLookup.status === "found" || factCheckLookup.status === "none_found"
+                  ? "No published fact-check found for this claim"
+                  : factCheckLookup.status === "not_configured"
+                  ? "Fact Check API not configured"
+                  : factCheckLookup.status === "skipped_no_claim_text"
+                  ? "Not searched: this request had no claim text or post text to look up."
+                  : factCheckLookup.status === "error"
+                  ? `The Fact Check API request failed, so it is not known whether a published fact-check exists${
+                      factCheckLookup.error ? ` (${factCheckLookup.error})` : ""
+                    }.`
+                  : "The fact-check lookup did not run for this request."}
+              </p>
+            )}
+          </Section>
+        </div>
+      )}
+
+      {/* 11. Sources: each one labelled as retrieved in this request or cited by the model */}
       {sources.length > 0 && (
         <div id="section-sources">
           <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
             <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-              {retrievedCount} retrieved by live search in this request, {modelCitedCount} cited by the model.
+              {retrievedCount} retrieved in this request, {modelCitedCount} cited by the model.
               Model-cited sources were written by the model; their links were not opened or checked.
             </p>
             <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
@@ -1012,12 +1087,12 @@ Takeaway: ${ov.takeaway}`;
                         }`}
                         title={
                           isRetrieved
-                            ? "Returned by the live web search for this request"
+                            ? "Returned by a search or fact-check API for this request"
                             : "Written by the model. The link was not opened or checked."
                         }
                       >
                         {isRetrieved
-                          ? `retrieved${src.retrieved_via ? ` via ${src.retrieved_via}` : ""}`
+                          ? `retrieved${src.retrieved_via ? ` via ${retrievedViaLabel[src.retrieved_via] || src.retrieved_via}` : ""}`
                           : "model-cited, link not checked"}
                       </span>
                     </div>
@@ -1044,7 +1119,7 @@ Takeaway: ${ov.takeaway}`;
         </div>
       )}
 
-      {/* 11. Chronological Event Milestones (if the model returned any) */}
+      {/* 12. Chronological Event Milestones (if the model returned any) */}
       {milestones.length > 0 && (
         <Section title="Chronological Event Milestones" icon={<Clock className="w-4 h-4 text-amber-500" />}>
           <ul className="space-y-2 text-xs">
@@ -1060,7 +1135,7 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
-      {/* 12. Takeaway */}
+      {/* 13. Takeaway */}
       <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
         <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="space-y-1.5">
@@ -1073,7 +1148,7 @@ Takeaway: ${ov.takeaway}`;
         </div>
       </div>
 
-      {/* 13. Footer: engine and request ID */}
+      {/* 14. Footer: engine and request ID */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10">
         <span>Engine: {result.engine_used}</span>
         <span className="truncate">Request ID: {result.fingerprint}</span>

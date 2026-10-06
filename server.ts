@@ -136,6 +136,9 @@ export interface UnfurledPost {
   extractedSearchQuery: string;
   tweetId?: string;
   videoEmbedUrl?: string;
+  // true when verbatimContent is a description written here (no text could be read from the
+  // post itself). Such content is not searched for evidence.
+  contentIsPlaceholder?: boolean;
 }
 
 function extractUrlFromString(text: string): string | null {
@@ -154,6 +157,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
     return {
       isSocialOrWeb: true,
       platform: "Direct Video Stream Ingest",
+      contentIsPlaceholder: true,
       verbatimContent: `Direct digital video stream ingest: ${rawFileName}`,
       mediaUrls: [cleanUrl],
       isVideo: true,
@@ -393,6 +397,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       platform: "X (Twitter)",
       authorName: user !== "i" ? user : "X Post",
       authorHandle: user !== "i" ? `@${user}` : undefined,
+      contentIsPlaceholder: true,
       verbatimContent: `Social post on X from @${user}`,
       mediaUrls: [],
       isVideo: false,
@@ -687,6 +692,109 @@ async function runLiveWebSearch(query: string, maxResults: number = 5): Promise<
   }
 
   return sources;
+}
+
+// ==============================================================================
+// 3.2 PUBLISHED FACT-CHECKS (Google Fact Check Tools API)
+// ==============================================================================
+
+const GOOGLE_FACTCHECK_API_KEY = (process.env.GOOGLE_FACTCHECK_API_KEY || "").trim().replace(/^["']|["']$/g, "");
+const FACTCHECK_TIMEOUT_MS = 10_000;
+const FACTCHECK_MAX_RESULTS = 10;
+const FACTCHECK_MAX_QUERY_CHARS = 500;
+
+// One published fact-check article, exactly as the API returned it (missing fields are null)
+export interface PublishedFactCheck {
+  publisher: string | null;
+  publisher_site: string | null;
+  title: string | null;
+  url: string;
+  textual_rating: string | null;
+  review_date: string | null;
+  // The claim the publisher reviewed, which may differ from the claim submitted here
+  claim_text: string | null;
+  claimant: string | null;
+  claim_date: string | null;
+  language: string | null;
+}
+
+export interface FactCheckLookup {
+  // found / none_found: the API answered. Every other status means no answer exists.
+  status: "found" | "none_found" | "not_configured" | "skipped_no_claim_text" | "error" | "not_run";
+  query: string | null;
+  error: string | null;
+  items: PublishedFactCheck[];
+}
+
+/**
+ * Searches Google's Fact Check Tools API for published fact-checks matching the claim text.
+ * Returns only entries the API returned. A failed or skipped lookup is reported as such,
+ * never as "none found".
+ */
+async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): Promise<FactCheckLookup> {
+  if (!GOOGLE_FACTCHECK_API_KEY) {
+    return { status: "not_configured", query: null, error: null, items: [] };
+  }
+  const query = claimText.trim().slice(0, FACTCHECK_MAX_QUERY_CHARS);
+  if (query.length <= 3) {
+    return { status: "skipped_no_claim_text", query: null, error: null, items: [] };
+  }
+  if (timeoutMs <= 0) {
+    return { status: "error", query, error: "The verification time budget ran out before the lookup", items: [] };
+  }
+
+  const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  try {
+    const url = new URL("https://factchecktools.googleapis.com/v1alpha1/claims:search");
+    url.searchParams.set("query", query);
+    url.searchParams.set("pageSize", String(FACTCHECK_MAX_RESULTS));
+
+    // The key travels in a header, so it never appears in a URL that could end up in a log
+    const resp = await fetch(url.toString(), {
+      headers: { "X-Goog-Api-Key": GOOGLE_FACTCHECK_API_KEY, Accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!resp.ok) {
+      const detail = (await describeLlmHttpError(resp)).split(GOOGLE_FACTCHECK_API_KEY).join("[key]");
+      console.warn(`[FactCheck] Lookup failed: ${detail}`);
+      return { status: "error", query, error: detail, items: [] };
+    }
+
+    const data = await resp.json();
+    const claims: any[] = Array.isArray(data?.claims) ? data.claims : [];
+    const items: PublishedFactCheck[] = [];
+    const seenUrls = new Set<string>();
+
+    collect: for (const claim of claims) {
+      const reviews: any[] = Array.isArray(claim?.claimReview) ? claim.claimReview : [];
+      for (const review of reviews) {
+        const reviewUrl = text(review?.url);
+        if (!reviewUrl || !/^https?:\/\//i.test(reviewUrl) || seenUrls.has(reviewUrl)) continue;
+        seenUrls.add(reviewUrl);
+        items.push({
+          publisher: text(review?.publisher?.name) ?? text(review?.publisher?.site),
+          publisher_site: text(review?.publisher?.site),
+          title: text(review?.title),
+          url: reviewUrl,
+          textual_rating: text(review?.textualRating),
+          review_date: text(review?.reviewDate),
+          claim_text: text(claim?.text),
+          claimant: text(claim?.claimant),
+          claim_date: text(claim?.claimDate),
+          language: text(review?.languageCode),
+        });
+        if (items.length >= FACTCHECK_MAX_RESULTS) break collect;
+      }
+    }
+
+    console.log(`[FactCheck] ${items.length} published fact-check(s) returned.`);
+    return { status: items.length > 0 ? "found" : "none_found", query, error: null, items };
+  } catch (err: any) {
+    const detail = describeLlmError(err, timeoutMs);
+    console.warn(`[FactCheck] Lookup failed: ${detail}`);
+    return { status: "error", query, error: detail, items: [] };
+  }
 }
 
 // ==============================================================================
@@ -1405,7 +1513,7 @@ JSON SCHEMA:
   ]
 }
 
-List a source only if you actually know of it or it appears in the LIVE SEARCH RETRIEVAL CONTEXT. Use an empty "sources" array rather than inventing one. Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
+List a source only if you actually know of it or it appears in the LIVE SEARCH RETRIEVAL CONTEXT or the PUBLISHED FACT-CHECKS list. Use an empty "sources" array rather than inventing one. Never mention a published fact-check that is not in the PUBLISHED FACT-CHECKS list. Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
 
 // ==============================================================================
 // 5. RESPONSE FORMATTER
@@ -1430,7 +1538,14 @@ interface ResponseExtras {
   answeredBy?: string;
   isFallback?: boolean;
   fallbackReason?: string;
+  // Outcome of the Fact Check Tools API lookup for this request
+  factCheckLookup?: FactCheckLookup;
+  // Outcome of the live web search for this request
+  searchStatus?: WebSearchStatus;
 }
+
+// ok: results came back. no_results: the search ran and returned nothing (or failed).
+type WebSearchStatus = "ok" | "no_results" | "not_configured" | "skipped_no_claim_text";
 
 // A 0-100 score only when one was actually supplied; never a stand-in number
 function percentOrNull(value: unknown): number | null {
@@ -1460,7 +1575,7 @@ function urlKey(rawUrl: unknown): string {
  * origin: "retrieved" (returned by Tavily/SerpAPI in this request) or "model-cited" (written
  * by the model; the link was not fetched or checked by this server).
  */
-function mergeSources(retrieved: any[], modelSources: unknown): any[] {
+function mergeSources(retrieved: any[], modelSources: unknown, factChecks: PublishedFactCheck[] = []): any[] {
   const merged = retrieved.map((s) => ({ ...s }));
   const byUrl = new Map<string, any>();
   for (const s of merged) {
@@ -1468,6 +1583,12 @@ function mergeSources(retrieved: any[], modelSources: unknown): any[] {
     if (key) byUrl.set(key, s);
   }
   if (!Array.isArray(modelSources)) return merged;
+
+  const factCheckByUrl = new Map<string, PublishedFactCheck>();
+  for (const fc of factChecks) {
+    const key = urlKey(fc.url);
+    if (key) factCheckByUrl.set(key, fc);
+  }
 
   for (const raw of modelSources) {
     if (!raw || typeof raw !== "object") continue;
@@ -1480,6 +1601,34 @@ function mergeSources(retrieved: any[], modelSources: unknown): any[] {
     const match = key ? byUrl.get(key) : undefined;
     if (match) {
       if (stance) match.stance = stance;
+      continue;
+    }
+
+    // The model citing a fact-check the Fact Check API returned: that link was retrieved in this
+    // request, so it is listed with the API's own details rather than as an unchecked citation
+    const factCheck = key ? factCheckByUrl.get(key) : undefined;
+    if (factCheck) {
+      let fcDomain = factCheck.publisher_site || "";
+      if (!fcDomain) {
+        try {
+          fcDomain = new URL(factCheck.url).hostname.replace(/^www\./, "");
+        } catch {}
+      }
+      const entry = {
+        title: factCheck.title || undefined,
+        publisher: factCheck.publisher || fcDomain,
+        domain: fcDomain || undefined,
+        url: factCheck.url,
+        snippet: `Rated "${factCheck.textual_rating ?? "no rating given"}"${factCheck.claim_text ? `. Claim reviewed: ${factCheck.claim_text}` : ""}`,
+        date: factCheck.review_date || undefined,
+        relevance: textOr(m.relevance, "") || undefined,
+        role: textOr(m.role, "") || undefined,
+        stance,
+        origin: "retrieved",
+        retrieved_via: "google_factcheck",
+      };
+      merged.push(entry);
+      byUrl.set(key, entry);
       continue;
     }
 
@@ -1814,7 +1963,10 @@ function formatVerificationResponse(
     : (isImage ? (mediaPreviewUri || unfurled?.mediaUrls?.[0]) : undefined);
 
   const taggedSources = (sources || []).map((s) => ({ ...s, origin: s.origin === "retrieved" ? "retrieved" : "model-cited" }));
-  const retrievedSources = taggedSources.filter((s) => s.origin === "retrieved");
+  // "grounding" describes the live web search only; fact-checks are reported in their own list
+  const searchSources = taggedSources.filter((s) => s.retrieved_via === "tavily" || s.retrieved_via === "serpapi");
+  const factCheckLookup: FactCheckLookup =
+    extras.factCheckLookup ?? { status: "not_run", query: null, error: null, items: [] };
 
   return {
     fingerprint,
@@ -1831,8 +1983,16 @@ function formatVerificationResponse(
     engine_used: engine,
     duration_seconds: duration,
     grounding: {
-      retrieved_count: retrievedSources.length,
-      providers: Array.from(new Set(retrievedSources.map((s) => s.retrieved_via).filter(Boolean))),
+      status: extras.searchStatus ?? null,
+      retrieved_count: searchSources.length,
+      providers: Array.from(new Set(searchSources.map((s) => s.retrieved_via))),
+    },
+    // Published fact-checks returned by the Fact Check Tools API, as their own list
+    published_fact_checks: factCheckLookup.items,
+    fact_check_lookup: {
+      status: factCheckLookup.status,
+      query: factCheckLookup.query,
+      error: factCheckLookup.error,
     },
     media_inspection: mediaInspection,
     data,
@@ -1907,6 +2067,8 @@ async function verifyClaimCascade(
   fileName?: string
 ): Promise<any> {
   const startTime = Date.now();
+  // Total time budget for this verification. The Fact Check lookup and every LLM call draw on it.
+  const deadline = startTime + VERIFY_BUDGET_MS;
   const rawInput = claimText?.trim() || "";
 
   // 1. Detect any URLs in the URL parameter or embedded inside the claim text
@@ -1939,29 +2101,60 @@ async function verifyClaimCascade(
 
   const fingerprint = crypto.createHash("sha256").update(`${cleanClaim}-${Date.now()}`).digest("hex");
 
-  // Determine what query to search on the live web
-  let liveSearchQuery = "";
-  if (unfurled?.extractedSearchQuery) {
-    liveSearchQuery = unfurled.extractedSearchQuery;
-  } else if (cleanClaim && !claimIsPlaceholder) {
-    liveSearchQuery = cleanClaim;
-  } else if (fileName && fileName.length > 4) {
-    liveSearchQuery = fileName.replace(/[_\-.]+/g, " ").replace(/\b(jpg|jpeg|png|mp4|webm|mov)\b/gi, "").trim();
+  // Evidence lookups (live web search, Fact Check API) need real words to search for: the
+  // post's own text, or what the user typed. A file name, a bare URL, or a description
+  // written by this server is not a claim, so with none of those the lookups are skipped.
+  const userText = rawInput.replace(/https?:\/\/[^\s"'<>]+/gi, " ").replace(/\s+/g, " ").trim();
+  const postHasText = Boolean(unfurled && !unfurled.contentIsPlaceholder && unfurled.verbatimContent.trim());
+  const evidenceQuery = ((postHasText && unfurled?.extractedSearchQuery) || userText || "").trim();
+  const hasEvidenceQuery = evidenceQuery.length > 3;
+  const searchConfigured = tavilyPool.hasKeys() || serpApiPool.hasKeys();
+
+  if (hasEvidenceQuery) {
+    console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
+  } else {
+    console.log("[Cascade] No claim text or post text; skipping web search and fact-check lookup.");
   }
 
-  // Pre-fetch live web search corroboration via Tavily & SerpAPI
-  let liveSources: any[] = [];
-  let searchContextBlock = "";
+  // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together
+  const [liveSources, factCheckLookup] = await Promise.all([
+    hasEvidenceQuery ? runLiveWebSearch(evidenceQuery, 5) : Promise.resolve([] as any[]),
+    lookupPublishedFactChecks(
+      hasEvidenceQuery ? evidenceQuery.replace(/\s+fact check$/i, "") : "",
+      Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
+    ),
+  ]);
 
-  if (liveSearchQuery && liveSearchQuery.length > 3) {
-    console.log(`[Cascade] Running live web search for: "${liveSearchQuery}"`);
-    liveSources = await runLiveWebSearch(liveSearchQuery, 5);
-    if (liveSources.length > 0) {
-      searchContextBlock = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
-      for (const s of liveSources) {
-        searchContextBlock += `- [${s.publisher}]: ${s.snippet} (Source: ${s.url})\n`;
-      }
+  const searchStatus: WebSearchStatus = !hasEvidenceQuery
+    ? "skipped_no_claim_text"
+    : !searchConfigured
+    ? "not_configured"
+    : liveSources.length > 0
+    ? "ok"
+    : "no_results";
+
+  let searchContextBlock = "";
+  if (liveSources.length > 0) {
+    searchContextBlock = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
+    for (const s of liveSources) {
+      searchContextBlock += `- [${s.publisher}]: ${s.snippet} (Source: ${s.url})\n`;
     }
+  }
+
+  // Published fact-checks are given to the model as retrieved evidence, with a reminder that
+  // a keyword match is not proof that the article is about this claim
+  let factCheckBlock = "";
+  if (factCheckLookup.items.length > 0) {
+    factCheckBlock = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
+    for (const fc of factCheckLookup.items) {
+      factCheckBlock +=
+        `- Publisher: ${fc.publisher ?? "not stated"} | Rating: "${fc.textual_rating ?? "not stated"}"` +
+        ` | Claim reviewed: "${fc.claim_text ?? "not stated"}"` +
+        (fc.claimant ? ` | Claimant: ${fc.claimant}` : "") +
+        ` | Title: ${fc.title ?? "not stated"} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
+    }
+    factCheckBlock +=
+      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed matches the claim under verification, and name the publisher when you do.\n";
   }
 
   // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata
@@ -2050,14 +2243,16 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
       }
     }
 
-    return prompt + searchContextBlock + hardSensorBlock;
+    return prompt + searchContextBlock + factCheckBlock + hardSensorBlock;
   };
+
+  // What every response for this request reports, whichever tier answers
+  const requestExtras = { claimText: cleanClaim, mediaProbe, factCheckLookup, searchStatus };
 
   // Only attach "+ OSINT Search Grounding" to the engine label when a search actually returned sources
   const groundingLabel = liveSources.length > 0 ? " + OSINT Search Grounding" : "";
 
-  // Total time budget: every LLM call gets min(LLM_TIMEOUT_MS, time left before `until`)
-  const deadline = startTime + VERIFY_BUDGET_MS;
+  // Every LLM call gets min(LLM_TIMEOUT_MS, time left before `until`)
   const callTimeout = (until: number = deadline) => Math.min(LLM_TIMEOUT_MS, until - Date.now());
   const logOutcome = (outcome: string) =>
     console.info(
@@ -2088,7 +2283,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
           break tier1;
         }
         const key = geminiPool.keys[accIdx];
-        console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1} (key: ${key.slice(0, 8)}...)...`);
+        console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1}...`);
 
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
@@ -2127,7 +2322,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
 
           if (parsed && parsed.overall_verdict) {
             const confidence = percentOrNull(parsed.scores?.overall_confidence_percent);
-            const combinedSources = mergeSources(liveSources, parsed.sources);
+            const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
             const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
             console.info(`[Tier 1: Gemini] SUCCESS via ${model} on Account #${accIdx + 1} in ${duration}s (Confidence: ${confidence === null ? "not provided" : `${confidence}%`})`);
             logOutcome(`answered by Tier 1: Gemini (${model}, Account #${accIdx + 1})`);
@@ -2143,7 +2338,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
               mediaMime,
               fileName,
               forensicsTelemetry,
-              { claimText: cleanClaim, mediaProbe, modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
+              { ...requestExtras, modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
             );
           }
           console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
@@ -2208,7 +2403,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
             const parsed = cleanLlmJson(raw);
             if (parsed && parsed.overall_verdict) {
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = mergeSources(liveSources, parsed.sources);
+              const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
               console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s`);
               logOutcome(`answered by Tier 2: Groq (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
@@ -2223,7 +2418,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
                 mediaMime,
                 fileName,
                 forensicsTelemetry,
-                { claimText: cleanClaim, mediaProbe, modelMediaInput: "none", answeredBy: `Groq (${model})` }
+                { ...requestExtras, modelMediaInput: "none", answeredBy: `Groq (${model})` }
               );
             }
             lastFailure = "HTTP 200 but no usable verdict JSON";
@@ -2315,7 +2510,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
             const parsed = cleanLlmJson(raw);
             if (parsed && parsed.overall_verdict) {
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = mergeSources(liveSources, parsed.sources);
+              const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
               console.log(`[Tier 3: OpenRouter] SUCCESS via ${model} in ${duration}s`);
               logOutcome(`answered by Tier 3: OpenRouter (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
@@ -2330,7 +2525,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
                 mediaMime,
                 fileName,
                 forensicsTelemetry,
-                { claimText: cleanClaim, mediaProbe, modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
+                { ...requestExtras, modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
               );
             }
             lastFailure = "HTTP 200 but no usable verdict JSON";
@@ -2403,6 +2598,9 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
       liveSources.length > 0
         ? `${liveSources.length} search result(s) were retrieved but no model analyzed them.`
         : "No search results were retrieved.",
+      ...(factCheckLookup.items.length > 0
+        ? [`${factCheckLookup.items.length} published fact-check(s) were found but no model analyzed them.`]
+        : []),
     ],
     context_limitations_significance: {
       limitations: "This is a fallback response, not a fact-check. No model output is shown here.",
@@ -2422,7 +2620,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
     mediaMime,
     fileName,
     forensicsTelemetry,
-    { claimText: cleanClaim, mediaProbe, isFallback: true, fallbackReason }
+    { ...requestExtras, isFallback: true, fallbackReason }
   );
 }
 
@@ -2446,6 +2644,7 @@ async function startServer() {
       openrouter_keys_available: openrouterPool.count(),
       tavily_keys_available: tavilyPool.count(),
       serpapi_keys_available: serpApiPool.count(),
+      factcheck_configured: Boolean(GOOGLE_FACTCHECK_API_KEY),
       sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),

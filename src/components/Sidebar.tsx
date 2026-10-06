@@ -783,6 +783,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           on: engineHealth.serpapi_keys_available > 0,
                         },
                         {
+                          name: "Google Fact Check Tools API",
+                          note: "Published fact-checks matching the claim",
+                          value: engineHealth.factcheck_configured === undefined ? "Unknown" : engineHealth.factcheck_configured ? "Configured" : "Not configured",
+                          on: Boolean(engineHealth.factcheck_configured),
+                        },
+                        {
                           name: "Sightengine",
                           note: "AI-generated / deepfake scores for media URLs",
                           value: engineHealth.sightengine_configured === undefined ? "Unknown" : engineHealth.sightengine_configured ? "Configured" : "Not configured",

@@ -46,7 +46,8 @@ export interface OverallVerdict {
   takeaway: string;
 }
 
-// "retrieved": returned by Tavily/SerpAPI in this request.
+// "retrieved": returned in this request by Tavily / SerpAPI, or a published fact-check from
+// the Fact Check Tools API that the model then cited.
 // "model-cited": written by the model; the link was not fetched or checked.
 export type SourceOrigin = "retrieved" | "model-cited";
 export type SourceStance = "supports" | "refutes" | "neutral" | "unclear";
@@ -63,7 +64,7 @@ export interface SourceItem {
   relevance?: string | number;
   score?: number | null;
   origin?: SourceOrigin;
-  retrieved_via?: "tavily" | "serpapi";
+  retrieved_via?: "tavily" | "serpapi" | "google_factcheck";
   // Present only when the model assigned a stance to this source
   stance?: SourceStance;
 }
@@ -190,9 +191,34 @@ export interface MediaInspection {
   note: string;
 }
 
+// Live web search (Tavily / SerpAPI) for this request
 export interface SearchGrounding {
+  // ok: results came back. no_results: the search ran and returned nothing (or failed).
+  status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | null;
   retrieved_count: number;
   providers: string[];
+}
+
+// One published fact-check article, as returned by Google's Fact Check Tools API
+export interface PublishedFactCheck {
+  publisher: string | null;
+  publisher_site: string | null;
+  title: string | null;
+  url: string;
+  textual_rating: string | null;
+  review_date: string | null;
+  // The claim the publisher reviewed, which may differ from the claim submitted here
+  claim_text: string | null;
+  claimant: string | null;
+  claim_date: string | null;
+  language: string | null;
+}
+
+// Outcome of the Fact Check Tools API lookup. Only "found" and "none_found" mean the API answered.
+export interface FactCheckLookup {
+  status: "found" | "none_found" | "not_configured" | "skipped_no_claim_text" | "error" | "not_run";
+  query: string | null;
+  error: string | null;
 }
 
 export interface VerificationResult {
@@ -205,6 +231,8 @@ export interface VerificationResult {
   is_fallback?: boolean;
   fallback_reason?: string | null;
   grounding?: SearchGrounding;
+  published_fact_checks?: PublishedFactCheck[];
+  fact_check_lookup?: FactCheckLookup;
   media_inspection?: MediaInspection | null;
   is_video: boolean;
   video_url?: string;
