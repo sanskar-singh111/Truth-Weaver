@@ -233,6 +233,8 @@ export interface VerificationResult {
   grounding?: SearchGrounding;
   published_fact_checks?: PublishedFactCheck[];
   fact_check_lookup?: FactCheckLookup;
+  // How much retrieved evidence was actually put into the answering model's prompt
+  model_evidence?: { search_results: number; fact_checks: number; snippet_chars: number } | null;
   media_inspection?: MediaInspection | null;
   is_video: boolean;
   video_url?: string;

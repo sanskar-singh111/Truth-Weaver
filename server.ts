@@ -1542,6 +1542,9 @@ interface ResponseExtras {
   factCheckLookup?: FactCheckLookup;
   // Outcome of the live web search for this request
   searchStatus?: WebSearchStatus;
+  // How much of the retrieved evidence was actually put into the answering model's prompt
+  // (a tier with a small token limit may be given less than was retrieved)
+  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number };
 }
 
 // ok: results came back. no_results: the search ran and returned nothing (or failed).
@@ -1994,6 +1997,8 @@ function formatVerificationResponse(
       query: factCheckLookup.query,
       error: factCheckLookup.error,
     },
+    // What the answering model was actually shown; null when no model answered
+    model_evidence: extras.answeredBy && extras.evidenceGiven ? extras.evidenceGiven : null,
     media_inspection: mediaInspection,
     data,
     sources: taggedSources,
@@ -2025,7 +2030,7 @@ async function describeLlmHttpError(resp: globalThis.Response): Promise<string> 
       detail = text;
     }
   } catch {}
-  detail = String(detail).replace(/\s+/g, " ").trim().slice(0, 120);
+  detail = String(detail).replace(/\s+/g, " ").replace(/\borg_[a-z0-9]+/gi, "org_[redacted]").trim().slice(0, 260);
   return `HTTP ${resp.status}${detail ? `: ${detail}` : ""}`;
 }
 
@@ -2037,6 +2042,81 @@ function describeLlmError(err: any, timeoutMs: number): string {
   const status = err?.status ? `HTTP ${err.status}: ` : "";
   const cause = err?.cause?.code ? ` (${err.cause.code})` : "";
   return `${status}${String(err?.message || err).replace(/\s+/g, " ").slice(0, 120)}${cause}`;
+}
+
+// ==============================================================================
+// 5.5 PROVIDER COOLDOWNS AND PROMPT SIZING
+// ==============================================================================
+
+// Gemini cooldowns, held in memory per model and key. A model that just answered 429 (quota)
+// or 503 (overloaded) is skipped until the cooldown ends, so a request does not spend time
+// on calls that are known to fail. Restarting the server clears them.
+const GEMINI_QUOTA_COOLDOWN_MS = envMs("GEMINI_QUOTA_COOLDOWN_MS", 60 * 60_000);
+const GEMINI_OVERLOAD_COOLDOWN_MS = envMs("GEMINI_OVERLOAD_COOLDOWN_MS", 2 * 60_000);
+const geminiCooldowns = new Map<string, { until: number; reason: string }>();
+
+function setGeminiCooldown(model: string, accIdx: number, ms: number, reason: string) {
+  geminiCooldowns.set(`${model}|${accIdx}`, { until: Date.now() + ms, reason });
+}
+
+// The active cooldown for this model on this key, or null once it has expired
+function activeGeminiCooldown(model: string, accIdx: number): { secondsLeft: number; reason: string } | null {
+  const id = `${model}|${accIdx}`;
+  const entry = geminiCooldowns.get(id);
+  if (!entry) return null;
+  const left = entry.until - Date.now();
+  if (left <= 0) {
+    geminiCooldowns.delete(id);
+    return null;
+  }
+  return { secondsLeft: Math.ceil(left / 1000), reason: entry.reason };
+}
+
+// How much retrieved evidence goes into a prompt
+interface EvidenceLimits {
+  snippetChars: number;
+  maxSources: number;
+  maxFactChecks: number;
+}
+const SEARCH_SNIPPET_MAX_CHARS = envMs("SEARCH_SNIPPET_MAX_CHARS", 500);
+const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
+  snippetChars: SEARCH_SNIPPET_MAX_CHARS,
+  maxSources: 5,
+  maxFactChecks: FACTCHECK_MAX_RESULTS,
+};
+
+// Groq counts a request against the per-minute token limit (TPM) of the key's plan. The free
+// plan allows 8,000 TPM for both Groq models used here, so prompt + answer must fit in that.
+const GROQ_TPM_LIMIT = envMs("GROQ_TPM_LIMIT", 8000);
+// Room the JSON verdict needs. Below this the answer risks being cut off mid-object.
+const GROQ_MIN_COMPLETION_TOKENS = 1800;
+const GROQ_MAX_COMPLETION_TOKENS = 4096;
+const GROQ_TOKEN_MARGIN = 300;
+// Tried in order until the request fits: full evidence first, then progressively less
+const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
+  DEFAULT_EVIDENCE_LIMITS,
+  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 5, maxFactChecks: 5 },
+  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3 },
+  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2 },
+];
+
+// Rough token count without a tokenizer. 3 characters per token overestimates English prose
+// (about 4) on purpose, because the prompt is heavy with JSON punctuation and URLs.
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 3);
+}
+
+function clipText(text: unknown, maxChars: number): string {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > maxChars ? `${clean.slice(0, maxChars).trimEnd()}...` : clean;
+}
+
+// Reasoning settings per Groq model. Reasoning text is generated output, so it is turned off
+// (or to its lowest setting) to leave the completion budget for the JSON verdict.
+function groqReasoningParams(model: string): Record<string, string> {
+  if (model.startsWith("qwen/")) return { reasoning_effort: "none" };
+  if (model.startsWith("openai/gpt-oss")) return { reasoning_effort: "low" };
+  return {};
 }
 
 // ==============================================================================
@@ -2133,29 +2213,33 @@ async function verifyClaimCascade(
     ? "ok"
     : "no_results";
 
-  let searchContextBlock = "";
-  if (liveSources.length > 0) {
-    searchContextBlock = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
-    for (const s of liveSources) {
-      searchContextBlock += `- [${s.publisher}]: ${s.snippet} (Source: ${s.url})\n`;
+  // Search results as prompt text. Each snippet is capped: a search API can return pages of
+  // text per result, which costs tokens and time without adding much evidence.
+  const buildSearchContextBlock = (limits: EvidenceLimits): string => {
+    if (liveSources.length === 0) return "";
+    let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
+    for (const s of liveSources.slice(0, limits.maxSources)) {
+      block += `- [${s.publisher}]: ${clipText(s.snippet, limits.snippetChars)} (Source: ${s.url})\n`;
     }
-  }
+    return block;
+  };
 
   // Published fact-checks are given to the model as retrieved evidence, with a reminder that
   // a keyword match is not proof that the article is about this claim
-  let factCheckBlock = "";
-  if (factCheckLookup.items.length > 0) {
-    factCheckBlock = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
-    for (const fc of factCheckLookup.items) {
-      factCheckBlock +=
-        `- Publisher: ${fc.publisher ?? "not stated"} | Rating: "${fc.textual_rating ?? "not stated"}"` +
-        ` | Claim reviewed: "${fc.claim_text ?? "not stated"}"` +
-        (fc.claimant ? ` | Claimant: ${fc.claimant}` : "") +
-        ` | Title: ${fc.title ?? "not stated"} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
+  const buildFactCheckBlock = (limits: EvidenceLimits): string => {
+    if (factCheckLookup.items.length === 0) return "";
+    let block = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
+    for (const fc of factCheckLookup.items.slice(0, limits.maxFactChecks)) {
+      block +=
+        `- Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
+        ` | Claim reviewed: "${clipText(fc.claim_text ?? "not stated", 240)}"` +
+        (fc.claimant ? ` | Claimant: ${clipText(fc.claimant, 80)}` : "") +
+        ` | Title: ${clipText(fc.title ?? "not stated", 160)} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
     }
-    factCheckBlock +=
+    block +=
       "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed matches the claim under verification, and name the publisher when you do.\n";
-  }
+    return block;
+  };
 
   // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata
   const linkedMediaUrl =
@@ -2205,7 +2289,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
   // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
   // receives, so a model that was sent no media is never asked to "analyze the attached media".
   const postHasMedia = Boolean(unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0));
-  const buildUserPrompt = (mediaInput: ModelMediaInput): string => {
+  const buildUserPrompt = (mediaInput: ModelMediaInput, limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS): string => {
     let prompt = "";
     if (unfurled) {
       prompt += `PRIMARY SOURCE SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
@@ -2243,11 +2327,16 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
       }
     }
 
-    return prompt + searchContextBlock + factCheckBlock + hardSensorBlock;
+    return prompt + buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + hardSensorBlock;
   };
 
   // What every response for this request reports, whichever tier answers
   const requestExtras = { claimText: cleanClaim, mediaProbe, factCheckLookup, searchStatus };
+  const evidenceGivenWith = (limits: EvidenceLimits) => ({
+    search_results: Math.min(liveSources.length, limits.maxSources),
+    fact_checks: Math.min(factCheckLookup.items.length, limits.maxFactChecks),
+    snippet_chars: limits.snippetChars,
+  });
 
   // Only attach "+ OSINT Search Grounding" to the engine label when a search actually returned sources
   const groundingLabel = liveSources.length > 0 ? " + OSINT Search Grounding" : "";
@@ -2270,20 +2359,31 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
     const geminiMediaInput: ModelMediaInput =
       mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : "none";
     const geminiPrompt = buildUserPrompt(geminiMediaInput);
+    console.info(
+      `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
+    );
     // Gemini may use at most half of the total budget, so the later tiers always get a turn
     const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
     tier1: for (const model of candidateModels) {
-      console.info(`[Tier 1: Gemini] Evaluating model '${model}' across ${numAccounts} account(s)...`);
+      let attempted = 0;
 
       for (let accIdx = 0; accIdx < numAccounts; accIdx++) {
+        const cooldown = activeGeminiCooldown(model, accIdx);
+        if (cooldown) {
+          console.info(
+            `[Tier 1: Gemini] Skipping '${model}' on Account #${accIdx + 1}: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`
+          );
+          continue;
+        }
+        attempted++;
         const timeoutMs = callTimeout(tier1Deadline);
         if (timeoutMs <= 0) {
           console.warn("[Tier 1: Gemini] Time share exhausted. Moving on to the next tier.");
           break tier1;
         }
         const key = geminiPool.keys[accIdx];
-        console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1}...`);
+        console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1} of ${numAccounts}...`);
 
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
@@ -2338,22 +2438,37 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
               mediaMime,
               fileName,
               forensicsTelemetry,
-              { ...requestExtras, modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
+              { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
             );
           }
           console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
         } catch (modelErr: any) {
           const msg = modelErr?.message || String(modelErr);
+          const status = Number(modelErr?.status) || 0;
           console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${describeLlmError(modelErr, timeoutMs)}`);
-          if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
-            console.warn(`[Tier 1: Gemini] Model '${model}' is experiencing high demand (503). Skipping to next candidate model.`);
+          if (status === 503 || msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
+            // Overload is a property of the model, not of one key, so every key cools down
+            for (let i = 0; i < numAccounts; i++) {
+              setGeminiCooldown(model, i, GEMINI_OVERLOAD_COOLDOWN_MS, "HTTP 503 (model overloaded)");
+            }
+            console.warn(
+              `[Tier 1: Gemini] Model '${model}' is experiencing high demand (503). Cooling it down for ${Math.round(GEMINI_OVERLOAD_COOLDOWN_MS / 1000)}s on all ${numAccounts} account(s) and skipping to the next candidate model.`
+            );
             break;
+          }
+          if (status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
+            setGeminiCooldown(model, accIdx, GEMINI_QUOTA_COOLDOWN_MS, "HTTP 429 (quota exceeded)");
+            console.warn(
+              `[Tier 1: Gemini] Cooling down '${model}' on Account #${accIdx + 1} for ${Math.round(GEMINI_QUOTA_COOLDOWN_MS / 1000)}s after a 429.`
+            );
           }
           continue;
         }
       }
 
-      console.warn(`[Tier 1: Gemini] Model '${model}' exhausted across all ${numAccounts} accounts. Cascading down to next candidate model in hierarchy...`);
+      if (attempted > 0) {
+        console.warn(`[Tier 1: Gemini] Model '${model}' did not answer. Cascading down to next candidate model in hierarchy...`);
+      }
     }
   }
 
@@ -2365,8 +2480,30 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
   if (groqPool.hasKeys() && callTimeout() > 0) {
     const numKeys = groqPool.count();
     const groqModels = GROQ_MODELS;
-    // Groq is called with text only, so it never receives uploaded or linked media
-    const groqPrompt = buildUserPrompt("none");
+    // Groq is called with text only, so it never receives uploaded or linked media.
+    // Size the request to the key's per-minute token limit: use as much evidence as leaves
+    // room for the JSON verdict, and reserve the rest (up to a cap) for the answer.
+    let groqPrompt = "";
+    let groqPromptTokens = 0;
+    let groqEvidence = GROQ_EVIDENCE_STEPS[0];
+    for (const step of GROQ_EVIDENCE_STEPS) {
+      groqEvidence = step;
+      groqPrompt = buildUserPrompt("none", step);
+      groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
+      if (groqPromptTokens + GROQ_MIN_COMPLETION_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
+    }
+    const groqMaxCompletionTokens = Math.max(
+      GROQ_MIN_COMPLETION_TOKENS,
+      Math.min(GROQ_MAX_COMPLETION_TOKENS, GROQ_TPM_LIMIT - groqPromptTokens - GROQ_TOKEN_MARGIN)
+    );
+    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_TPM_LIMIT;
+    console.info(
+      `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated), ` +
+        `max_completion_tokens ${groqMaxCompletionTokens}, limit ${GROQ_TPM_LIMIT} tokens/min. ` +
+        `Evidence: ${Math.min(liveSources.length, groqEvidence.maxSources)} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
+        `${Math.min(factCheckLookup.items.length, groqEvidence.maxFactChecks)} fact-check(s).` +
+        (groqFits ? "" : " WARNING: still over the limit after trimming evidence; the request may be rejected.")
+    );
 
     tier2: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
       const key = groqPool.getKey();
@@ -2393,6 +2530,8 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
               ],
               temperature: 0.1,
               response_format: { type: "json_object" },
+              max_completion_tokens: groqMaxCompletionTokens,
+              ...groqReasoningParams(model),
             }),
             signal: AbortSignal.timeout(timeoutMs),
           });
@@ -2401,10 +2540,15 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
             const body = await resp.json();
             const raw = body.choices?.[0]?.message?.content || "";
             const parsed = cleanLlmJson(raw);
+            const usage = body.usage || {};
+            const usageNote =
+              typeof usage.prompt_tokens === "number"
+                ? ` (actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} completion tokens)`
+                : "";
             if (parsed && parsed.overall_verdict) {
               const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
               const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
-              console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s`);
+              console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s${usageNote}`);
               logOutcome(`answered by Tier 2: Groq (${model}, key index ${keyIdx})`);
               return formatVerificationResponse(
                 fingerprint,
@@ -2418,18 +2562,21 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
                 mediaMime,
                 fileName,
                 forensicsTelemetry,
-                { ...requestExtras, modelMediaInput: "none", answeredBy: `Groq (${model})` }
+                { ...requestExtras, evidenceGiven: evidenceGivenWith(groqEvidence), modelMediaInput: "none", answeredBy: `Groq (${model})` }
               );
             }
-            lastFailure = "HTTP 200 but no usable verdict JSON";
+            lastFailure =
+              body.choices?.[0]?.finish_reason === "length"
+                ? `answer cut off at max_completion_tokens ${groqMaxCompletionTokens}${usageNote}`
+                : `HTTP 200 but no usable verdict JSON${usageNote}`;
             console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
             continue;
           }
 
           lastFailure = await describeLlmHttpError(resp);
           console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
-          // Auth / rate-limit failures are key-wide: skip the remaining models on this key
-          if ([401, 403, 429].includes(resp.status)) break;
+          // Auth / rate-limit / too-large failures are key-wide: skip the remaining models on this key
+          if ([401, 403, 413, 429].includes(resp.status)) break;
         } catch (ex: any) {
           lastFailure = describeLlmError(ex, timeoutMs);
           console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
@@ -2525,7 +2672,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
                 mediaMime,
                 fileName,
                 forensicsTelemetry,
-                { ...requestExtras, modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
+                { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
               );
             }
             lastFailure = "HTTP 200 but no usable verdict JSON";

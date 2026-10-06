@@ -57,6 +57,8 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   const searchStatus = result.grounding?.status;
   const factCheckStatus = result.fact_check_lookup?.status;
   const factCheckCount = result.published_fact_checks?.length ?? 0;
+  // What the answering model's prompt actually contained (may be fewer than were retrieved)
+  const given = result.model_evidence;
   const factChecksGiven =
     factCheckStatus === "found"
       ? String(factCheckCount)
@@ -139,8 +141,14 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
         : "The model tier that produced this verdict, and what it was given to work with.",
       telemetry: [
         { label: "Engine", value: result.engine_used },
-        { label: "Search results given", value: String(searchResultCount) },
-        { label: "Fact-checks given", value: factChecksGiven },
+        {
+          label: "Search results given",
+          value: given ? `${given.search_results} of ${searchResultCount}` : isFallback ? "None (no model answered)" : String(searchResultCount),
+        },
+        {
+          label: "Fact-checks given",
+          value: given && factCheckStatus === "found" ? `${given.fact_checks} of ${factCheckCount}` : isFallback ? "None (no model answered)" : factChecksGiven,
+        },
         { label: "Media given", value: modelMediaInput },
       ],
       footnote: `Total request time: ${result.duration_seconds}s`,
