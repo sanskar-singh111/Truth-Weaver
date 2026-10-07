@@ -2041,35 +2041,181 @@ function describeLlmError(err: any, timeoutMs: number): string {
   }
   const status = err?.status ? `HTTP ${err.status}: ` : "";
   const cause = err?.cause?.code ? ` (${err.cause.code})` : "";
-  return `${status}${String(err?.message || err).replace(/\s+/g, " ").slice(0, 120)}${cause}`;
+  return `${status}${String(err?.message || err).replace(/\s+/g, " ").replace(/\borg_[a-z0-9]+/gi, "org_[redacted]").slice(0, 200)}${cause}`;
 }
 
 // ==============================================================================
 // 5.5 PROVIDER COOLDOWNS AND PROMPT SIZING
 // ==============================================================================
 
-// Gemini cooldowns, held in memory per model and key. A model that just answered 429 (quota)
-// or 503 (overloaded) is skipped until the cooldown ends, so a request does not spend time
-// on calls that are known to fail. Restarting the server clears them.
+// Provider cooldowns, held in memory per provider, model and key. A model that just failed
+// in a way that will repeat (rate limit, overload) is skipped until its cooldown ends, so a
+// request does not spend time on calls that are known to fail. Restarting the server clears them.
+// A 429 uses the retry delay the API returns; these are the fallbacks when it returns none.
 const GEMINI_QUOTA_COOLDOWN_MS = envMs("GEMINI_QUOTA_COOLDOWN_MS", 60 * 60_000);
-const GEMINI_OVERLOAD_COOLDOWN_MS = envMs("GEMINI_OVERLOAD_COOLDOWN_MS", 2 * 60_000);
-const geminiCooldowns = new Map<string, { until: number; reason: string }>();
+const RATE_LIMIT_COOLDOWN_MS = envMs("RATE_LIMIT_COOLDOWN_MS", 60_000);
+// After a 5xx or a timeout the model is treated as overloaded on every key
+const MODEL_OVERLOAD_COOLDOWN_MS = envMs("MODEL_OVERLOAD_COOLDOWN_MS", 10 * 60_000);
+const providerCooldowns = new Map<string, { until: number; reason: string }>();
 
-function setGeminiCooldown(model: string, accIdx: number, ms: number, reason: string) {
-  geminiCooldowns.set(`${model}|${accIdx}`, { until: Date.now() + ms, reason });
+function setCooldown(provider: string, model: string, keyIdx: number, ms: number, reason: string) {
+  providerCooldowns.set(`${provider}|${model}|${keyIdx}`, { until: Date.now() + ms, reason });
 }
 
 // The active cooldown for this model on this key, or null once it has expired
-function activeGeminiCooldown(model: string, accIdx: number): { secondsLeft: number; reason: string } | null {
-  const id = `${model}|${accIdx}`;
-  const entry = geminiCooldowns.get(id);
+function activeCooldown(provider: string, model: string, keyIdx: number): { secondsLeft: number; reason: string } | null {
+  const id = `${provider}|${model}|${keyIdx}`;
+  const entry = providerCooldowns.get(id);
   if (!entry) return null;
   const left = entry.until - Date.now();
   if (left <= 0) {
-    geminiCooldowns.delete(id);
+    providerCooldowns.delete(id);
     return null;
   }
   return { secondsLeft: Math.ceil(left / 1000), reason: entry.reason };
+}
+
+// Result of one model call, reduced to what the cascade needs to decide its next step
+type AttemptOutcome =
+  | { kind: "ok"; parsed: any; note?: string; meta?: any }
+  | { kind: "http"; status: number; detail: string; retryAfterMs?: number | null }
+  | { kind: "bad_json"; detail: string }
+  | { kind: "timeout"; detail: string }
+  | { kind: "network"; detail: string };
+
+interface TierSpec<M> {
+  label: string;
+  provider: string;
+  // Tried in this order; each model is tried on every key before the next model
+  models: M[];
+  modelId: (model: M) => string;
+  keys: string[];
+  // Time available for one call; zero or less means the tier is out of time
+  timeLeft: () => number;
+  // Cooldown after a 429 that carries no retry delay
+  rateLimitCooldownMs: number;
+  attempt: (model: M, key: string, timeoutMs: number) => Promise<AttemptOutcome>;
+}
+
+function isTimeoutError(err: any): boolean {
+  return err?.name === "TimeoutError" || err?.name === "AbortError" || /timed? ?out|aborted/i.test(String(err?.message || ""));
+}
+
+// "retry-after" header value (seconds, or an HTTP date) as milliseconds
+function retryAfterHeaderMs(resp: globalThis.Response): number | null {
+  const raw = resp.headers.get("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
+}
+
+// Gemini puts its retry delay in the error body: details[].retryDelay = "34s"
+function geminiRetryDelayMs(err: any): number | null {
+  const text = String(err?.message || "");
+  const match = text.match(/"retryDelay"\s*:\s*"([\d.]+)s"/) || text.match(/retry in ([\d.]+)\s*s/i);
+  if (!match) return null;
+  const seconds = parseFloat(match[1]);
+  return Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;
+}
+
+/**
+ * Runs one provider tier, model first: each model is tried on every key before the next
+ * model. Every failure is routed by what it says about the key or the model:
+ *   429            this key is out of quota for this model: cool that pair down, try the next key
+ *   401 / 402 / 403  the key is bad: skip it for every model in this request
+ *   5xx / timeout  the model is overloaded: cool it down on all keys, go to the next model
+ *   404, or a 400 about the model: the model is unavailable: go to the next model
+ *   200 without usable JSON, or any other rejection of the request: go to the next model
+ * One line is logged per attempt with the status and what happens next.
+ */
+async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number; parsed: any; meta?: any } | null> {
+  const rejectedKeys = new Set<number>();
+  const numKeys = spec.keys.length;
+
+  for (let m = 0; m < spec.models.length; m++) {
+    const model = spec.models[m];
+    const id = spec.modelId(model);
+    const nextModel = m < spec.models.length - 1 ? `next model (${spec.modelId(spec.models[m + 1])})` : "no models left in this tier";
+
+    keys: for (let k = 0; k < numKeys; k++) {
+      const nextKey = k < numKeys - 1 ? `same model on key #${k + 2}` : `no keys left for this model; ${nextModel}`;
+      const log = (status: string, next: string) =>
+        console.info(`[Cascade] ${spec.label} | ${id} | key #${k + 1} | ${status} | ${next}`);
+
+      if (rejectedKeys.has(k)) {
+        log("skipped: key was rejected earlier in this request", nextKey);
+        continue;
+      }
+      const cooldown = activeCooldown(spec.provider, id, k);
+      if (cooldown) {
+        log(`skipped: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`, nextKey);
+        continue;
+      }
+      const timeoutMs = spec.timeLeft();
+      if (timeoutMs <= 0) {
+        log("not tried: out of time", "leaving this tier");
+        return null;
+      }
+
+      const outcome = await spec.attempt(model, spec.keys[k], timeoutMs);
+      const coolAllKeys = (reason: string) => {
+        for (let i = 0; i < numKeys; i++) setCooldown(spec.provider, id, i, MODEL_OVERLOAD_COOLDOWN_MS, reason);
+        return `cooling this model down on all ${numKeys} key(s) for ${Math.round(MODEL_OVERLOAD_COOLDOWN_MS / 1000)}s`;
+      };
+
+      switch (outcome.kind) {
+        case "ok":
+          log(`200 OK${outcome.note ? ` ${outcome.note}` : ""}`, "answered");
+          return { model, keyIdx: k, parsed: outcome.parsed, meta: outcome.meta };
+
+        case "bad_json":
+          log(`200 but ${outcome.detail}`, nextModel);
+          break keys;
+
+        case "timeout": {
+          // A call that only timed out because the request's budget was nearly spent says
+          // nothing about the model, so only a call given a real chance counts as overload
+          const hadRealChance = timeoutMs >= Math.min(LLM_TIMEOUT_MS, 20_000);
+          const action = hadRealChance ? `${coolAllKeys("a timeout")}; ` : "";
+          log(outcome.detail, `${action}${nextModel}`);
+          break keys;
+        }
+
+        case "network":
+          log(`network error: ${outcome.detail}`, nextModel);
+          break keys;
+
+        case "http": {
+          const { status, detail } = outcome;
+          if (status === 429) {
+            const fromApi = typeof outcome.retryAfterMs === "number" && outcome.retryAfterMs > 0;
+            const ms = Math.min(24 * 60 * 60_000, Math.max(1000, fromApi ? outcome.retryAfterMs! : spec.rateLimitCooldownMs));
+            setCooldown(spec.provider, id, k, ms, "HTTP 429");
+            log(detail, `cooling this model on this key for ${Math.round(ms / 1000)}s (${fromApi ? "retry delay from the API" : "default"}); ${nextKey}`);
+            continue;
+          }
+          if (status === 401 || status === 402 || status === 403) {
+            rejectedKeys.add(k);
+            log(detail, `key rejected: skipping key #${k + 1} for every model in this request; ${nextKey}`);
+            continue;
+          }
+          if (status >= 500 || status === 408) {
+            log(detail, `${coolAllKeys(`HTTP ${status}`)}; ${nextModel}`);
+            break keys;
+          }
+          if (status === 404 || (status === 400 && /model/i.test(detail))) {
+            log(detail, `model unavailable: skipping it on all keys; ${nextModel}`);
+            break keys;
+          }
+          log(detail, `request rejected; ${nextModel}`);
+          break keys;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 // How much retrieved evidence goes into a prompt
@@ -2125,12 +2271,12 @@ function groqReasoningParams(model: string): Record<string, string> {
 
 // Models tried by each tier, in order. /api/health reports these same lists to the UI.
 const GEMINI_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-flash-latest",
   "gemini-3.8-flash",
-  "gemini-3.1-pro-preview",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
 ];
-const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 // vision: the model accepts image input. Only those models are sent an uploaded image.
 const OPENROUTER_MODELS = [
   { id: "qwen/qwen-2.5-vl-72b-instruct", vision: true },
@@ -2349,12 +2495,10 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
     );
 
   // --------------------------------------------------------------------------
-  // TIER 1: GOOGLE GEMINI (Model-First Hierarchy: 3.6-flash -> flash-latest -> 3.8-flash -> 3.1-pro)
-  // Each model iterates across all available accounts before cascading to the next model.
+  // TIER 1: GOOGLE GEMINI
+  // Model first: each model is tried on every key before the next model (see runTier).
   // --------------------------------------------------------------------------
   if (geminiPool.hasKeys()) {
-    const candidateModels = GEMINI_MODELS;
-    const numAccounts = geminiPool.count();
     // What Gemini is actually sent: the uploaded file, else one frame sampled from a linked video
     const geminiMediaInput: ModelMediaInput =
       mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : "none";
@@ -2365,48 +2509,28 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
     // Gemini may use at most half of the total budget, so the later tiers always get a turn
     const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
-    tier1: for (const model of candidateModels) {
-      let attempted = 0;
+    // Contents payload: uploaded media or one extracted video frame, then the prompt
+    const userContents: any[] = [];
+    if (mediaBuffer && mediaMime) {
+      userContents.push({ inlineData: { mimeType: mediaMime, data: mediaBuffer.toString("base64") } });
+    } else if (visualForensicData?.peak_frame_buffer) {
+      userContents.push({
+        inlineData: { mimeType: "image/jpeg", data: visualForensicData.peak_frame_buffer.toString("base64") },
+      });
+    }
+    userContents.push(geminiPrompt);
 
-      for (let accIdx = 0; accIdx < numAccounts; accIdx++) {
-        const cooldown = activeGeminiCooldown(model, accIdx);
-        if (cooldown) {
-          console.info(
-            `[Tier 1: Gemini] Skipping '${model}' on Account #${accIdx + 1}: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`
-          );
-          continue;
-        }
-        attempted++;
-        const timeoutMs = callTimeout(tier1Deadline);
-        if (timeoutMs <= 0) {
-          console.warn("[Tier 1: Gemini] Time share exhausted. Moving on to the next tier.");
-          break tier1;
-        }
-        const key = geminiPool.keys[accIdx];
-        console.info(`[Tier 1: Gemini] Trying model '${model}' on Account #${accIdx + 1} of ${numAccounts}...`);
-
+    const answer = await runTier<string>({
+      label: "Tier 1 Gemini",
+      provider: "gemini",
+      models: GEMINI_MODELS,
+      modelId: (model) => model,
+      keys: geminiPool.keys,
+      timeLeft: () => callTimeout(tier1Deadline),
+      rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
+      attempt: async (model, key, timeoutMs) => {
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
-
-          // Build contents payload supporting text, web search context, uploaded media, and extracted video frames
-          const userContents: any[] = [];
-          if (mediaBuffer && mediaMime) {
-            userContents.push({
-              inlineData: {
-                mimeType: mediaMime,
-                data: mediaBuffer.toString("base64"),
-              },
-            });
-          } else if (visualForensicData?.peak_frame_buffer) {
-            userContents.push({
-              inlineData: {
-                mimeType: "image/jpeg",
-                data: visualForensicData.peak_frame_buffer.toString("base64"),
-              },
-            });
-          }
-          userContents.push(geminiPrompt);
-
           const response = await ai.models.generateContent({
             model,
             contents: userContents,
@@ -2416,70 +2540,49 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
               responseMimeType: "application/json",
             },
           });
-
-          const rawText = response.text || "";
-          const parsed = cleanLlmJson(rawText);
-
-          if (parsed && parsed.overall_verdict) {
-            const confidence = percentOrNull(parsed.scores?.overall_confidence_percent);
-            const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
-            const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-            console.info(`[Tier 1: Gemini] SUCCESS via ${model} on Account #${accIdx + 1} in ${duration}s (Confidence: ${confidence === null ? "not provided" : `${confidence}%`})`);
-            logOutcome(`answered by Tier 1: Gemini (${model}, Account #${accIdx + 1})`);
-            return formatVerificationResponse(
-              fingerprint,
-              parsed,
-              combinedSources,
-              `Tier 1: Google Gemini (${model} [Acc #${accIdx + 1}]${groundingLabel})`,
-              duration,
-              isMedia,
-              unfurled,
-              mediaBuffer,
-              mediaMime,
-              fileName,
-              forensicsTelemetry,
-              { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${model})` }
-            );
+          const parsed = cleanLlmJson(response.text || "");
+          return parsed && parsed.overall_verdict
+            ? { kind: "ok", parsed }
+            : { kind: "bad_json", detail: "no usable verdict JSON" };
+        } catch (err: any) {
+          const text = String(err?.message || err);
+          const status = Number(err?.status) || Number(text.match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
+          if (status >= 400) {
+            return { kind: "http", status, detail: describeLlmError(err, timeoutMs), retryAfterMs: geminiRetryDelayMs(err) };
           }
-          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: HTTP 200 but no usable verdict JSON`);
-        } catch (modelErr: any) {
-          const msg = modelErr?.message || String(modelErr);
-          const status = Number(modelErr?.status) || 0;
-          console.warn(`[Tier 1: Gemini] Model '${model}' failed on Account #${accIdx + 1}: ${describeLlmError(modelErr, timeoutMs)}`);
-          if (status === 503 || msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
-            // Overload is a property of the model, not of one key, so every key cools down
-            for (let i = 0; i < numAccounts; i++) {
-              setGeminiCooldown(model, i, GEMINI_OVERLOAD_COOLDOWN_MS, "HTTP 503 (model overloaded)");
-            }
-            console.warn(
-              `[Tier 1: Gemini] Model '${model}' is experiencing high demand (503). Cooling it down for ${Math.round(GEMINI_OVERLOAD_COOLDOWN_MS / 1000)}s on all ${numAccounts} account(s) and skipping to the next candidate model.`
-            );
-            break;
-          }
-          if (status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
-            setGeminiCooldown(model, accIdx, GEMINI_QUOTA_COOLDOWN_MS, "HTTP 429 (quota exceeded)");
-            console.warn(
-              `[Tier 1: Gemini] Cooling down '${model}' on Account #${accIdx + 1} for ${Math.round(GEMINI_QUOTA_COOLDOWN_MS / 1000)}s after a 429.`
-            );
-          }
-          continue;
+          return isTimeoutError(err)
+            ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
+            : { kind: "network", detail: describeLlmError(err, timeoutMs) };
         }
-      }
+      },
+    });
 
-      if (attempted > 0) {
-        console.warn(`[Tier 1: Gemini] Model '${model}' did not answer. Cascading down to next candidate model in hierarchy...`);
-      }
+    if (answer) {
+      const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
+      logOutcome(`answered by Tier 1: Gemini (${answer.model}, key #${answer.keyIdx + 1})`);
+      return formatVerificationResponse(
+        fingerprint,
+        answer.parsed,
+        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        `Tier 1: Google Gemini (${answer.model} [Acc #${answer.keyIdx + 1}]${groundingLabel})`,
+        duration,
+        isMedia,
+        unfurled,
+        mediaBuffer,
+        mediaMime,
+        fileName,
+        forensicsTelemetry,
+        { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${answer.model})` }
+      );
     }
+    console.warn("[Tier 1: Gemini] No model answered. Falling through to Tier 2.");
   }
 
   // --------------------------------------------------------------------------
-  // TIER 2: GROQ (qwen/qwen3.8-27b + Tavily Search Grounding)
-  // Each key is tried at most once and each model at most once per key, then
-  // the tier falls through to Tier 3.
+  // TIER 2: GROQ
+  // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
   if (groqPool.hasKeys() && callTimeout() > 0) {
-    const numKeys = groqPool.count();
-    const groqModels = GROQ_MODELS;
     // Groq is called with text only, so it never receives uploaded or linked media.
     // Size the request to the key's per-minute token limit: use as much evidence as leaves
     // room for the JSON verdict, and reserve the rest (up to a cap) for the answer.
@@ -2505,17 +2608,16 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
         (groqFits ? "" : " WARNING: still over the limit after trimming evidence; the request may be rejected.")
     );
 
-    tier2: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
-      const key = groqPool.getKey();
-      if (!key) break;
-      const keyIdx = groqPool.currentIndex % numKeys;
-      let lastFailure = "all models failed";
-
-      for (const model of groqModels) {
-        const timeoutMs = callTimeout();
-        if (timeoutMs <= 0) break tier2;
+    const answer = await runTier<string>({
+      label: "Tier 2 Groq",
+      provider: "groq",
+      models: GROQ_MODELS,
+      modelId: (model) => model,
+      keys: groqPool.keys,
+      timeLeft: () => callTimeout(),
+      rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
+      attempt: async (model, key, timeoutMs) => {
         try {
-          console.log(`[Tier 2: Groq] Querying ${model} with key index ${keyIdx}...`);
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -2536,102 +2638,86 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
             signal: AbortSignal.timeout(timeoutMs),
           });
 
-          if (resp.status === 200) {
-            const body = await resp.json();
-            const raw = body.choices?.[0]?.message?.content || "";
-            const parsed = cleanLlmJson(raw);
-            const usage = body.usage || {};
-            const usageNote =
-              typeof usage.prompt_tokens === "number"
-                ? ` (actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} completion tokens)`
-                : "";
-            if (parsed && parsed.overall_verdict) {
-              const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
-              console.log(`[Tier 2: Groq] SUCCESS via ${model} in ${duration}s${usageNote}`);
-              logOutcome(`answered by Tier 2: Groq (${model}, key index ${keyIdx})`);
-              return formatVerificationResponse(
-                fingerprint,
-                parsed,
-                combinedSources,
-                `Tier 2: Groq (${model}${groundingLabel})`,
-                duration,
-                isMedia,
-                unfurled,
-                mediaBuffer,
-                mediaMime,
-                fileName,
-                forensicsTelemetry,
-                { ...requestExtras, evidenceGiven: evidenceGivenWith(groqEvidence), modelMediaInput: "none", answeredBy: `Groq (${model})` }
-              );
-            }
-            lastFailure =
-              body.choices?.[0]?.finish_reason === "length"
-                ? `answer cut off at max_completion_tokens ${groqMaxCompletionTokens}${usageNote}`
-                : `HTTP 200 but no usable verdict JSON${usageNote}`;
-            console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
-            continue;
+          if (resp.status !== 200) {
+            return { kind: "http", status: resp.status, detail: await describeLlmHttpError(resp), retryAfterMs: retryAfterHeaderMs(resp) };
           }
-
-          lastFailure = await describeLlmHttpError(resp);
-          console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
-          // Auth / rate-limit / too-large failures are key-wide: skip the remaining models on this key
-          if ([401, 403, 413, 429].includes(resp.status)) break;
-        } catch (ex: any) {
-          lastFailure = describeLlmError(ex, timeoutMs);
-          console.warn(`[Tier 2: Groq] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
+          const body = await resp.json();
+          const usage = body.usage || {};
+          const usageNote =
+            typeof usage.prompt_tokens === "number"
+              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens)`
+              : "";
+          const parsed = cleanLlmJson(body.choices?.[0]?.message?.content || "");
+          if (parsed && parsed.overall_verdict) return { kind: "ok", parsed, note: usageNote };
+          return {
+            kind: "bad_json",
+            detail:
+              body.choices?.[0]?.finish_reason === "length"
+                ? `the answer was cut off at max_completion_tokens ${groqMaxCompletionTokens} ${usageNote}`
+                : `no usable verdict JSON ${usageNote}`,
+          };
+        } catch (err: any) {
+          return isTimeoutError(err)
+            ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
+            : { kind: "network", detail: describeLlmError(err, timeoutMs) };
         }
-      }
+      },
+    });
 
-      groqPool.rotateKey(lastFailure);
+    if (answer) {
+      const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
+      logOutcome(`answered by Tier 2: Groq (${answer.model}, key #${answer.keyIdx + 1})`);
+      return formatVerificationResponse(
+        fingerprint,
+        answer.parsed,
+        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        `Tier 2: Groq (${answer.model}${groundingLabel})`,
+        duration,
+        isMedia,
+        unfurled,
+        mediaBuffer,
+        mediaMime,
+        fileName,
+        forensicsTelemetry,
+        { ...requestExtras, evidenceGiven: evidenceGivenWith(groqEvidence), modelMediaInput: "none", answeredBy: `Groq (${answer.model})` }
+      );
     }
-
     console.warn(
       callTimeout() > 0
-        ? `[Tier 2: Groq] All ${numKeys} key(s) exhausted. Falling through to Tier 3.`
-        : "[Tier 2: Groq] Time budget ran out. Skipping the remaining attempts."
+        ? "[Tier 2: Groq] No model answered. Falling through to Tier 3."
+        : "[Tier 2: Groq] Time budget ran out."
     );
   }
 
   // --------------------------------------------------------------------------
-  // TIER 3: OPENROUTER (qwen/qwen-2.5-vl-72b-instruct + Vision / OSINT Search Grounding)
-  // Each key is tried at most once and each model at most once per key, then
-  // the tier falls through to Tier 4.
+  // TIER 3: OPENROUTER
+  // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
   if (openrouterPool.hasKeys() && callTimeout() > 0) {
-    const numKeys = openrouterPool.count();
-    const openrouterModels = OPENROUTER_MODELS;
+    // An uploaded image goes to vision models only; video uploads are never sent here
+    const openrouterInput = (vision: boolean): ModelMediaInput =>
+      vision && mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : "none";
 
-    tier3: for (let keyAttempt = 0; keyAttempt < numKeys; keyAttempt++) {
-      const key = openrouterPool.getKey();
-      if (!key) break;
-      const keyIdx = openrouterPool.currentIndex % numKeys;
-      let lastFailure = "all models failed";
-
-      for (const { id: model, vision } of openrouterModels) {
-        const timeoutMs = callTimeout();
-        if (timeoutMs <= 0) break tier3;
-        // An uploaded image goes to vision models only; video uploads are never sent here
-        const sendsImage = Boolean(vision && mediaBuffer && mediaMime?.startsWith("image/"));
-        const openrouterMediaInput: ModelMediaInput = sendsImage ? "uploaded_file" : "none";
-        const openrouterPrompt = buildUserPrompt(openrouterMediaInput);
+    const answer = await runTier<{ id: string; vision: boolean }>({
+      label: "Tier 3 OpenRouter",
+      provider: "openrouter",
+      models: OPENROUTER_MODELS,
+      modelId: (model) => model.id,
+      keys: openrouterPool.keys,
+      timeLeft: () => callTimeout(),
+      rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
+      attempt: async (model, key, timeoutMs) => {
+        const mediaInput = openrouterInput(model.vision);
+        const prompt = buildUserPrompt(mediaInput);
+        // Support multimodal image verification in OpenRouter
+        const userMessageContent: any =
+          mediaInput === "uploaded_file" && mediaBuffer
+            ? [
+                { type: "text", text: prompt },
+                { type: "image_url", image_url: { url: `data:${mediaMime};base64,${mediaBuffer.toString("base64")}` } },
+              ]
+            : prompt;
         try {
-          console.log(`[Tier 3: OpenRouter] Querying ${model} with key index ${keyIdx}...`);
-
-          // Support multimodal image verification in OpenRouter
-          let userMessageContent: any = openrouterPrompt;
-          if (sendsImage && mediaBuffer) {
-            userMessageContent = [
-              { type: "text", text: openrouterPrompt },
-              {
-                type: "image_url",
-                image_url: {
-                  url: `data:${mediaMime};base64,${mediaBuffer.toString("base64")}`,
-                },
-              },
-            ];
-          }
-
           const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -2641,7 +2727,7 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
               "X-Title": "Truth Weaver OSINT",
             },
             body: JSON.stringify({
-              model,
+              model: model.id,
               messages: [
                 { role: "system", content: FACT_CHECK_SYSTEM_PROMPT },
                 { role: "user", content: userMessageContent },
@@ -2651,52 +2737,49 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
             signal: AbortSignal.timeout(timeoutMs),
           });
 
-          if (resp.status === 200) {
-            const body = await resp.json();
-            const raw = body.choices?.[0]?.message?.content || "";
-            const parsed = cleanLlmJson(raw);
-            if (parsed && parsed.overall_verdict) {
-              const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
-              const combinedSources = mergeSources(liveSources, parsed.sources, factCheckLookup.items);
-              console.log(`[Tier 3: OpenRouter] SUCCESS via ${model} in ${duration}s`);
-              logOutcome(`answered by Tier 3: OpenRouter (${model}, key index ${keyIdx})`);
-              return formatVerificationResponse(
-                fingerprint,
-                parsed,
-                combinedSources,
-                `Tier 3: OpenRouter (${model}${groundingLabel})`,
-                duration,
-                isMedia,
-                unfurled,
-                mediaBuffer,
-                mediaMime,
-                fileName,
-                forensicsTelemetry,
-                { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: openrouterMediaInput, answeredBy: `OpenRouter (${model})` }
-              );
-            }
-            lastFailure = "HTTP 200 but no usable verdict JSON";
-            console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
-            continue;
+          if (resp.status !== 200) {
+            return { kind: "http", status: resp.status, detail: await describeLlmHttpError(resp), retryAfterMs: retryAfterHeaderMs(resp) };
           }
-
-          lastFailure = await describeLlmHttpError(resp);
-          console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
-          // Auth / no-credit / rate-limit failures are key-wide: skip the remaining models on this key
-          if ([401, 402, 403, 429, 500].includes(resp.status)) break;
-        } catch (ex: any) {
-          lastFailure = describeLlmError(ex, timeoutMs);
-          console.warn(`[Tier 3: OpenRouter] ${model} failed on key index ${keyIdx}: ${lastFailure}`);
+          const body = await resp.json();
+          // OpenRouter can report an upstream provider failure inside a 200 response
+          if (body?.error) {
+            const upstream = Number(body.error.code) || 502;
+            return { kind: "http", status: upstream, detail: `HTTP ${upstream}: ${clipText(body.error.message ?? "upstream error", 200)}` };
+          }
+          const parsed = cleanLlmJson(body.choices?.[0]?.message?.content || "");
+          return parsed && parsed.overall_verdict
+            ? { kind: "ok", parsed, meta: mediaInput }
+            : { kind: "bad_json", detail: "no usable verdict JSON" };
+        } catch (err: any) {
+          return isTimeoutError(err)
+            ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
+            : { kind: "network", detail: describeLlmError(err, timeoutMs) };
         }
-      }
+      },
+    });
 
-      openrouterPool.rotateKey(lastFailure);
+    if (answer) {
+      const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
+      logOutcome(`answered by Tier 3: OpenRouter (${answer.model.id}, key #${answer.keyIdx + 1})`);
+      return formatVerificationResponse(
+        fingerprint,
+        answer.parsed,
+        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        `Tier 3: OpenRouter (${answer.model.id}${groundingLabel})`,
+        duration,
+        isMedia,
+        unfurled,
+        mediaBuffer,
+        mediaMime,
+        fileName,
+        forensicsTelemetry,
+        { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: answer.meta as ModelMediaInput, answeredBy: `OpenRouter (${answer.model.id})` }
+      );
     }
-
     console.warn(
       callTimeout() > 0
-        ? `[Tier 3: OpenRouter] All ${numKeys} key(s) exhausted. Falling through to Tier 4.`
-        : "[Tier 3: OpenRouter] Time budget ran out. Skipping the remaining attempts."
+        ? "[Tier 3: OpenRouter] No model answered. Falling through to Tier 4."
+        : "[Tier 3: OpenRouter] Time budget ran out."
     );
   }
 
