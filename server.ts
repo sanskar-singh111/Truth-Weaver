@@ -546,11 +546,23 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 // 3. TAVILY LIVE SEARCH RUNNER
 // ==============================================================================
 
-async function runTavilySearch(query: string, maxResults: number, deadlineAt: number): Promise<any[]> {
+interface SearchOutcome {
+  results: any[];
+  // Why there are no results, when a call failed; null when the provider answered
+  error: string | null;
+}
+
+async function runTavilySearch(
+  query: string,
+  maxResults: number,
+  deadlineAt: number,
+  cancel: AbortSignal
+): Promise<SearchOutcome> {
   if (!tavilyPool.hasKeys()) {
-    return [];
+    return { results: [], error: "no key configured" };
   }
 
+  let lastError = "no attempt was made";
   const maxAttempts = tavilyPool.count();
   let attempts = 0;
 
@@ -558,7 +570,10 @@ async function runTavilySearch(query: string, maxResults: number, deadlineAt: nu
     const key = tavilyPool.getKey();
     if (!key) break;
     const timeoutMs = Math.min(SEARCH_TIMEOUT_MS, deadlineAt - Date.now());
-    if (timeoutMs <= 0) break;
+    if (timeoutMs <= 0) {
+      lastError = "ran out of time";
+      break;
+    }
 
     try {
       const resp = await fetch("https://api.tavily.com/search", {
@@ -574,13 +589,13 @@ async function runTavilySearch(query: string, maxResults: number, deadlineAt: nu
           include_answer: false,
           max_results: maxResults,
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
 
       if (resp.status === 200) {
         const data = await resp.json();
         const results = data.results || [];
-        return results.map((r: any, idx: number) => {
+        const mapped = results.map((r: any, idx: number) => {
           let domain = "web-source";
           try {
             domain = new URL(r.url).hostname.replace("www.", "");
@@ -598,26 +613,38 @@ async function runTavilySearch(query: string, maxResults: number, deadlineAt: nu
             retrieved_via: "tavily",
           };
         });
+        return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
-        tavilyPool.rotateKey(`HTTP ${resp.status}`);
+        lastError = `HTTP ${resp.status}`;
+        tavilyPool.rotateKey(lastError);
         attempts++;
       } else {
+        lastError = `HTTP ${resp.status}`;
         break;
       }
     } catch (ex: any) {
-      tavilyPool.rotateKey(ex?.message || "fetch error");
+      // Dropped by the caller because the other provider answered first: not a fault of this key
+      if (cancel.aborted) return { results: [], error: "cancelled" };
+      lastError = ex?.name === "TimeoutError" ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s` : ex?.message || "fetch error";
+      tavilyPool.rotateKey(lastError);
       attempts++;
     }
   }
 
-  return [];
+  return { results: [], error: lastError };
 }
 
-async function runSerpApiSearch(query: string, maxResults: number, deadlineAt: number): Promise<any[]> {
+async function runSerpApiSearch(
+  query: string,
+  maxResults: number,
+  deadlineAt: number,
+  cancel: AbortSignal
+): Promise<SearchOutcome> {
   if (!serpApiPool.hasKeys()) {
-    return [];
+    return { results: [], error: "no key configured" };
   }
 
+  let lastError = "no attempt was made";
   const maxAttempts = serpApiPool.count();
   let attempts = 0;
 
@@ -625,7 +652,10 @@ async function runSerpApiSearch(query: string, maxResults: number, deadlineAt: n
     const key = serpApiPool.getKey();
     if (!key) break;
     const timeoutMs = Math.min(SEARCH_TIMEOUT_MS, deadlineAt - Date.now());
-    if (timeoutMs <= 0) break;
+    if (timeoutMs <= 0) {
+      lastError = "ran out of time";
+      break;
+    }
 
     try {
       const url = new URL("https://serpapi.com/search.json");
@@ -635,12 +665,12 @@ async function runSerpApiSearch(query: string, maxResults: number, deadlineAt: n
       url.searchParams.set("num", String(maxResults));
 
       const resp = await fetch(url.toString(), {
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
       if (resp.status === 200) {
         const data = await resp.json();
         const organic = data.organic_results || [];
-        return organic.slice(0, maxResults).map((r: any, idx: number) => {
+        const mapped = organic.slice(0, maxResults).map((r: any, idx: number) => {
           let domain = "google-search";
           try {
             if (r.link) domain = new URL(r.link).hostname.replace("www.", "");
@@ -658,53 +688,44 @@ async function runSerpApiSearch(query: string, maxResults: number, deadlineAt: n
             retrieved_via: "serpapi",
           };
         });
+        return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
-        serpApiPool.rotateKey(`HTTP ${resp.status}`);
+        lastError = `HTTP ${resp.status}`;
+        serpApiPool.rotateKey(lastError);
         attempts++;
       } else {
+        lastError = `HTTP ${resp.status}`;
         break;
       }
     } catch (ex: any) {
-      serpApiPool.rotateKey(ex?.message || "fetch error");
+      // Dropped by the caller because the other provider answered first: not a fault of this key
+      if (cancel.aborted) return { results: [], error: "cancelled" };
+      lastError = ex?.name === "TimeoutError" ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s` : ex?.message || "fetch error";
+      serpApiPool.rotateKey(lastError);
       attempts++;
     }
   }
 
-  return [];
+  return { results: [], error: lastError };
 }
 
 // Longest the whole web-search step may take. Each provider gets this once, shared across
 // its keys, so a slow key cannot stack timeouts.
 const SEARCH_TIMEOUT_MS = 12_000;
 const SEARCH_RESULTS_PER_PROVIDER = 5;
+// SerpAPI is the backup: it is only called when Tavily fails, returns fewer than this many
+// results, or has not answered after the hedge delay. Its free quota is small.
+const SEARCH_MIN_RESULTS = 3;
+const SEARCH_HEDGE_DELAY_MS = 3_000;
+// Once one provider has results, how long to wait for the other if it is already running
+const SEARCH_GRACE_MS = 1_000;
 
-/**
- * Live web search: Tavily and SerpAPI are queried at the same time, and their results are
- * merged alternately (so both are represented) with duplicate URLs removed.
- * `timeoutMs` is the time this step may use; the caller derives it from the request budget.
- */
-async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: number): Promise<any[]> {
-  const startedAt = Date.now();
-  const deadlineAt = startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs);
-  const timed = async (name: string, run: () => Promise<any[]>): Promise<any[]> => {
-    const results = await run();
-    console.log(`[Search] ${name}: ${results.length} result(s) in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-    return results;
-  };
-
-  const [tavilyResults, serpResults] = await Promise.all([
-    tavilyPool.hasKeys()
-      ? timed("Tavily", () => runTavilySearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt))
-      : Promise.resolve([] as any[]),
-    serpApiPool.hasKeys()
-      ? timed("SerpAPI", () => runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt))
-      : Promise.resolve([] as any[]),
-  ]);
-
+// Alternates the two lists (first list leading) and drops duplicate URLs
+function mergeSearchResults(first: any[], second: any[], maxResults: number): any[] {
   const merged: any[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < Math.max(tavilyResults.length, serpResults.length) && merged.length < maxResults; i++) {
-    for (const item of [tavilyResults[i], serpResults[i]]) {
+  for (let i = 0; i < Math.max(first.length, second.length) && merged.length < maxResults; i++) {
+    for (const item of [first[i], second[i]]) {
       if (!item || merged.length >= maxResults) continue;
       const key = urlKey(item.url) || item.url;
       if (!key || seen.has(key)) continue;
@@ -713,6 +734,84 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     }
   }
   return merged;
+}
+
+/**
+ * Live web search, Tavily first with SerpAPI as a hedge. SerpAPI is started only if Tavily
+ * fails, returns too few results, or is still silent after SEARCH_HEDGE_DELAY_MS. Whichever
+ * provider returns results first is used; the other is merged in only if it finishes within
+ * SEARCH_GRACE_MS. `timeoutMs` is the time this step may use, derived from the request budget.
+ */
+async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: number): Promise<any[]> {
+  const hasTavily = tavilyPool.hasKeys();
+  const hasSerp = serpApiPool.hasKeys();
+  if (!hasTavily && !hasSerp) return [];
+
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs);
+  const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+  const sleep = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
+
+  type Settled = SearchOutcome & { provider: "Tavily" | "SerpAPI"; took: string };
+  const cancelTavily = new AbortController();
+  const cancelSerp = new AbortController();
+  const startTavily = (): Promise<Settled> =>
+    runTavilySearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancelTavily.signal).then((o) => ({ ...o, provider: "Tavily", took: elapsed() }));
+  const startSerp = (): Promise<Settled> =>
+    runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancelSerp.signal).then((o) => ({ ...o, provider: "SerpAPI", took: elapsed() }));
+  const describe = (r: Settled) =>
+    r.error && r.results.length === 0 ? `${r.provider} failed (${r.error}) at ${r.took}` : `${r.provider} returned ${r.results.length} result(s) in ${r.took}`;
+
+  if (!hasTavily) {
+    const serp = await startSerp();
+    console.log(`[Search] Used SerpAPI because no Tavily key is configured. ${describe(serp)}.`);
+    return serp.results.slice(0, maxResults);
+  }
+
+  const tavilyCall = startTavily();
+  const early = await Promise.race([tavilyCall, sleep(SEARCH_HEDGE_DELAY_MS)]);
+
+  if (early) {
+    // Tavily settled within the hedge delay
+    if (early.results.length >= SEARCH_MIN_RESULTS || !hasSerp) {
+      console.log(`[Search] Used Tavily only. ${describe(early)}; SerpAPI ${hasSerp ? "was not called" : "has no key"}.`);
+      return early.results.slice(0, maxResults);
+    }
+    const why = early.error && early.results.length === 0 ? `Tavily failed (${early.error})` : `Tavily returned only ${early.results.length} result(s)`;
+    console.log(`[Search] Starting SerpAPI at ${elapsed()} because ${why}.`);
+    const serp = await startSerp();
+    console.log(`[Search] Used ${early.results.length > 0 ? "Tavily + SerpAPI" : "SerpAPI"}. ${describe(serp)}.`);
+    return mergeSearchResults(early.results, serp.results, maxResults);
+  }
+
+  // Tavily is still silent after the hedge delay
+  if (!hasSerp) {
+    const tavily = await tavilyCall;
+    console.log(`[Search] Used Tavily only (no SerpAPI key to hedge with). ${describe(tavily)}.`);
+    return tavily.results.slice(0, maxResults);
+  }
+  console.log(`[Search] Starting SerpAPI at ${elapsed()} because Tavily has not answered yet.`);
+  const serpCall = startSerp();
+  const first = await Promise.race([tavilyCall, serpCall]);
+  const otherCall = first.provider === "Tavily" ? serpCall : tavilyCall;
+  const otherName = first.provider === "Tavily" ? "SerpAPI" : "Tavily";
+  const cancelOther = first.provider === "Tavily" ? cancelSerp : cancelTavily;
+
+  if (first.results.length === 0) {
+    // The first to settle had nothing, so the other one is the only hope
+    const second = await otherCall;
+    console.log(`[Search] ${describe(first)}. Used ${second.provider}. ${describe(second)}.`);
+    return second.results.slice(0, maxResults);
+  }
+
+  const second = await Promise.race([otherCall, sleep(SEARCH_GRACE_MS)]);
+  if (!second) {
+    cancelOther.abort();
+    console.log(`[Search] Used ${first.provider} only. ${describe(first)}; ${otherName} did not finish within the ${SEARCH_GRACE_MS / 1000}s grace period and was dropped.`);
+    return first.results.slice(0, maxResults);
+  }
+  console.log(`[Search] Used ${first.provider}${second.results.length > 0 ? ` + ${second.provider}` : " only"}. ${describe(first)}; ${describe(second)} (within the grace period).`);
+  return mergeSearchResults(first.results, second.results, maxResults);
 }
 
 // ==============================================================================
@@ -2022,8 +2121,12 @@ function envMs(name: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
-// Per-call ceiling for every LLM request (a real Groq answer took ~29s end to end)
-const LLM_TIMEOUT_MS = envMs("LLM_TIMEOUT_MS", 60_000);
+// Per-call ceilings, by tier. Answers are about 650 tokens, so a healthy model finishes well
+// inside these; a call that takes longer is treated as a timeout and the next model is tried.
+// Every call is also capped by the time left in the request budget.
+const GEMINI_CALL_TIMEOUT_MS = envMs("GEMINI_CALL_TIMEOUT_MS", 20_000);
+const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
+const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 30_000);
 // Total time budget for one verification, measured from the start of the cascade
 const VERIFY_BUDGET_MS = envMs("VERIFY_BUDGET_MS", 120_000);
 
@@ -2099,6 +2202,8 @@ interface TierSpec<M> {
   models: M[];
   modelId: (model: M) => string;
   keys: string[];
+  // The tier's per-call timeout, before the request budget caps it
+  callTimeoutMs: number;
   // Time available for one call; zero or less means the tier is out of time
   timeLeft: () => number;
   // Cooldown after a 429 that carries no retry delay
@@ -2186,9 +2291,17 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
         case "timeout": {
           // A call that only timed out because the request's budget was nearly spent says
           // nothing about the model, so only a call given a real chance counts as overload
-          const hadRealChance = timeoutMs >= Math.min(LLM_TIMEOUT_MS, 20_000);
+          const hitTierLimit = timeoutMs >= spec.callTimeoutMs;
+          const hadRealChance = timeoutMs >= Math.min(spec.callTimeoutMs, 15_000);
           const action = hadRealChance ? `${coolAllKeys("a timeout")}; ` : "";
-          log(outcome.detail, `${action}${nextModel}`);
+          log(
+            `TIMEOUT: ${outcome.detail} (${
+              hitTierLimit
+                ? `the ${spec.callTimeoutMs / 1000}s per-call limit for this tier`
+                : `cut short: only ${(timeoutMs / 1000).toFixed(1)}s of the request budget was left`
+            })`,
+            `${action}${nextModel}`
+          );
           break keys;
         }
 
@@ -2497,8 +2610,9 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
   // Only attach "+ OSINT Search Grounding" to the engine label when a search actually returned sources
   const groundingLabel = liveSources.length > 0 ? " + OSINT Search Grounding" : "";
 
-  // Every LLM call gets min(LLM_TIMEOUT_MS, time left before `until`)
-  const callTimeout = (until: number = deadline) => Math.min(LLM_TIMEOUT_MS, until - Date.now());
+  // Every LLM call gets min(its tier's per-call timeout, time left before `until`)
+  const callTimeout = (perCallMs: number, until: number = deadline) => Math.min(perCallMs, until - Date.now());
+  const budgetLeft = () => deadline - Date.now();
   const logOutcome = (outcome: string) =>
     console.info(
       `[Cascade] Finished in ${((Date.now() - startTime) / 1000).toFixed(2)}s (budget ${VERIFY_BUDGET_MS / 1000}s): ${outcome}`
@@ -2536,7 +2650,8 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       models: GEMINI_MODELS,
       modelId: (model) => model,
       keys: geminiPool.keys,
-      timeLeft: () => callTimeout(tier1Deadline),
+      callTimeoutMs: GEMINI_CALL_TIMEOUT_MS,
+      timeLeft: () => callTimeout(GEMINI_CALL_TIMEOUT_MS, tier1Deadline),
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         try {
@@ -2557,6 +2672,9 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
         } catch (err: any) {
           const text = String(err?.message || err);
           const status = Number(err?.status) || Number(text.match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
+          if (status === 504 && /DEADLINE_EXCEEDED|Deadline expired/i.test(text)) {
+            return { kind: "timeout", detail: `timed out after ${(timeoutMs / 1000).toFixed(1)}s (Gemini returned 504 DEADLINE_EXCEEDED)` };
+          }
           if (status >= 400) {
             return { kind: "http", status, detail: describeLlmError(err, timeoutMs), retryAfterMs: geminiRetryDelayMs(err) };
           }
@@ -2592,7 +2710,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
   // TIER 2: GROQ
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (groqPool.hasKeys() && callTimeout() > 0) {
+  if (groqPool.hasKeys() && budgetLeft() > 0) {
     // Groq is called with text only, so it never receives uploaded or linked media.
     // Size the prompt to the key's per-minute token limit: use as much evidence as still
     // leaves room for the capped JSON answer.
@@ -2622,7 +2740,8 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       models: GROQ_MODELS,
       modelId: (model) => model,
       keys: groqPool.keys,
-      timeLeft: () => callTimeout(),
+      callTimeoutMs: GROQ_CALL_TIMEOUT_MS,
+      timeLeft: () => callTimeout(GROQ_CALL_TIMEOUT_MS),
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         try {
@@ -2691,7 +2810,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       );
     }
     console.warn(
-      callTimeout() > 0
+      budgetLeft() > 0
         ? "[Tier 2: Groq] No model answered. Falling through to Tier 3."
         : "[Tier 2: Groq] Time budget ran out."
     );
@@ -2701,7 +2820,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
   // TIER 3: OPENROUTER
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (openrouterPool.hasKeys() && callTimeout() > 0) {
+  if (openrouterPool.hasKeys() && budgetLeft() > 0) {
     // An uploaded image goes to vision models only; video uploads are never sent here
     const openrouterInput = (vision: boolean): ModelMediaInput =>
       vision && mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : "none";
@@ -2712,7 +2831,8 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       models: OPENROUTER_MODELS,
       modelId: (model) => model.id,
       keys: openrouterPool.keys,
-      timeLeft: () => callTimeout(),
+      callTimeoutMs: OPENROUTER_CALL_TIMEOUT_MS,
+      timeLeft: () => callTimeout(OPENROUTER_CALL_TIMEOUT_MS),
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         const mediaInput = openrouterInput(model.vision);
@@ -2785,7 +2905,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       );
     }
     console.warn(
-      callTimeout() > 0
+      budgetLeft() > 0
         ? "[Tier 3: OpenRouter] No model answered. Falling through to Tier 4."
         : "[Tier 3: OpenRouter] Time budget ran out."
     );
