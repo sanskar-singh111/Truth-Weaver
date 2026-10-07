@@ -546,7 +546,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 // 3. TAVILY LIVE SEARCH RUNNER
 // ==============================================================================
 
-async function runTavilySearch(query: string, maxResults: number = 5): Promise<any[]> {
+async function runTavilySearch(query: string, maxResults: number, deadlineAt: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) {
     return [];
   }
@@ -557,6 +557,8 @@ async function runTavilySearch(query: string, maxResults: number = 5): Promise<a
   while (attempts < maxAttempts) {
     const key = tavilyPool.getKey();
     if (!key) break;
+    const timeoutMs = Math.min(SEARCH_TIMEOUT_MS, deadlineAt - Date.now());
+    if (timeoutMs <= 0) break;
 
     try {
       const resp = await fetch("https://api.tavily.com/search", {
@@ -565,11 +567,14 @@ async function runTavilySearch(query: string, maxResults: number = 5): Promise<a
         body: JSON.stringify({
           api_key: key,
           query,
-          search_depth: "advanced",
-          include_answer: true,
+          // "basic" is Tavily's balanced depth: half the credits of "advanced", lower latency,
+          // and still several relevant snippets per URL, which is all the prompt uses.
+          // The LLM-written answer is not requested because nothing here reads it.
+          search_depth: "basic",
+          include_answer: false,
           max_results: maxResults,
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (resp.status === 200) {
@@ -608,7 +613,7 @@ async function runTavilySearch(query: string, maxResults: number = 5): Promise<a
   return [];
 }
 
-async function runSerpApiSearch(query: string, maxResults: number = 5): Promise<any[]> {
+async function runSerpApiSearch(query: string, maxResults: number, deadlineAt: number): Promise<any[]> {
   if (!serpApiPool.hasKeys()) {
     return [];
   }
@@ -619,6 +624,8 @@ async function runSerpApiSearch(query: string, maxResults: number = 5): Promise<
   while (attempts < maxAttempts) {
     const key = serpApiPool.getKey();
     if (!key) break;
+    const timeoutMs = Math.min(SEARCH_TIMEOUT_MS, deadlineAt - Date.now());
+    if (timeoutMs <= 0) break;
 
     try {
       const url = new URL("https://serpapi.com/search.json");
@@ -628,7 +635,7 @@ async function runSerpApiSearch(query: string, maxResults: number = 5): Promise<
       url.searchParams.set("num", String(maxResults));
 
       const resp = await fetch(url.toString(), {
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (resp.status === 200) {
         const data = await resp.json();
@@ -666,32 +673,46 @@ async function runSerpApiSearch(query: string, maxResults: number = 5): Promise<
   return [];
 }
 
+// Longest the whole web-search step may take. Each provider gets this once, shared across
+// its keys, so a slow key cannot stack timeouts.
+const SEARCH_TIMEOUT_MS = 12_000;
+const SEARCH_RESULTS_PER_PROVIDER = 5;
+
 /**
- * Unified live web corroboration engine combining Tavily & SerpAPI with automatic failover
+ * Live web search: Tavily and SerpAPI are queried at the same time, and their results are
+ * merged alternately (so both are represented) with duplicate URLs removed.
+ * `timeoutMs` is the time this step may use; the caller derives it from the request budget.
  */
-async function runLiveWebSearch(query: string, maxResults: number = 5): Promise<any[]> {
-  let sources: any[] = [];
+async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: number): Promise<any[]> {
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs);
+  const timed = async (name: string, run: () => Promise<any[]>): Promise<any[]> => {
+    const results = await run();
+    console.log(`[Search] ${name}: ${results.length} result(s) in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+    return results;
+  };
 
-  // Try Tavily search first if configured
-  if (tavilyPool.hasKeys()) {
-    sources = await runTavilySearch(query, maxResults);
-  }
+  const [tavilyResults, serpResults] = await Promise.all([
+    tavilyPool.hasKeys()
+      ? timed("Tavily", () => runTavilySearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt))
+      : Promise.resolve([] as any[]),
+    serpApiPool.hasKeys()
+      ? timed("SerpAPI", () => runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt))
+      : Promise.resolve([] as any[]),
+  ]);
 
-  // If Tavily yielded no sources or isn't configured, attempt SerpAPI
-  if (sources.length === 0 && serpApiPool.hasKeys()) {
-    sources = await runSerpApiSearch(query, maxResults);
-  } else if (serpApiPool.hasKeys() && sources.length < 3) {
-    // Augment with SerpAPI if Tavily returned few results
-    const serpSources = await runSerpApiSearch(query, 3);
-    const existingUrls = new Set(sources.map((s) => s.url));
-    for (const item of serpSources) {
-      if (!existingUrls.has(item.url)) {
-        sources.push(item);
-      }
+  const merged: any[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < Math.max(tavilyResults.length, serpResults.length) && merged.length < maxResults; i++) {
+    for (const item of [tavilyResults[i], serpResults[i]]) {
+      if (!item || merged.length >= maxResults) continue;
+      const key = urlKey(item.url) || item.url;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
     }
   }
-
-  return sources;
+  return merged;
 }
 
 // ==============================================================================
@@ -2215,7 +2236,7 @@ interface EvidenceLimits {
 const SEARCH_SNIPPET_MAX_CHARS = envMs("SEARCH_SNIPPET_MAX_CHARS", 500);
 const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
   snippetChars: SEARCH_SNIPPET_MAX_CHARS,
-  maxSources: 5,
+  maxSources: 6,
   maxFactChecks: FACTCHECK_MAX_RESULTS,
 };
 
@@ -2331,7 +2352,9 @@ async function verifyClaimCascade(
 
   // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together
   const [liveSources, factCheckLookup] = await Promise.all([
-    hasEvidenceQuery ? runLiveWebSearch(evidenceQuery, 5) : Promise.resolve([] as any[]),
+    hasEvidenceQuery
+      ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
+      : Promise.resolve([] as any[]),
     lookupPublishedFactChecks(
       hasEvidenceQuery ? evidenceQuery.replace(/\s+fact check$/i, "") : "",
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
