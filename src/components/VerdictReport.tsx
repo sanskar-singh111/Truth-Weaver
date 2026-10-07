@@ -401,6 +401,45 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const modelCitedCount = sources.length - retrievedCount;
   const factChecks = result.published_fact_checks || [];
   const factCheckLookup = result.fact_check_lookup;
+  // The answering model sorts the API's keyword matches into those that review this claim
+  // and those that do not. Anything it did not judge stays in the second group.
+  const matchingFactChecks = factChecks.filter((fc) => fc.addresses_claim === true);
+  const otherFactChecks = factChecks.filter((fc) => fc.addresses_claim !== true);
+  const factChecksWereJudged = factChecks.some((fc) => typeof fc.addresses_claim === "boolean");
+  const renderFactCheckList = (items: typeof factChecks) => (
+    <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
+      {items.map((fc, i) => (
+        <div key={i} className="p-4 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={fc.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
+            >
+              {fc.title || fc.publisher || fc.url}
+              <ExternalLink className="w-3 h-3 shrink-0" />
+            </a>
+            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded border bg-[#F4F1EC] dark:bg-neutral-800 text-[#2D2A26] dark:text-[#EDE8E1] border-[#E6E1DA] dark:border-[#2C2824]">
+              Rating: {fc.textual_rating || "not stated"}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
+            <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
+            {fc.review_date && <span>Reviewed: {fc.review_date.slice(0, 10)}</span>}
+            {fc.claimant && <span>Claimant: {fc.claimant}</span>}
+            {fc.claim_date && <span>Claim date: {fc.claim_date.slice(0, 10)}</span>}
+          </div>
+          {fc.claim_text && (
+            <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
+              <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">Claim reviewed:</span>{" "}
+              &ldquo;{fc.claim_text}&rdquo;
+            </p>
+          )}
+        </div>
+      ))}
+    </div>
+  );
   const retrievedViaLabel: Record<string, string> = {
     tavily: "Tavily search",
     serpapi: "SerpAPI search",
@@ -985,52 +1024,22 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
-          as the API returned them; when there are none, the reason is stated instead. */}
+          as the API returned them. Those the answering model judged to review this claim come
+          first; keyword matches about other claims are listed separately. */}
       {factCheckLookup && (
-        <div id="section-fact-checks">
+        <div id="section-fact-checks" className="space-y-6">
           <Section
             title="Published fact-checks"
             icon={<BadgeCheck className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
           >
-            {factCheckLookup.status === "found" && factChecks.length > 0 ? (
+            {matchingFactChecks.length > 0 ? (
               <>
                 <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-                  {factChecks.length} published fact-check{factChecks.length === 1 ? "" : "s"} returned by
-                  Google&apos;s Fact Check Tools API for this request. They were matched by keyword search, so
-                  check that the claim each one reviewed is the claim submitted here.
+                  {matchingFactChecks.length} published fact-check{matchingFactChecks.length === 1 ? "" : "s"} returned
+                  by Google&apos;s Fact Check Tools API for this request that the answering model judged to review
+                  this claim.
                 </p>
-                <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
-                  {factChecks.map((fc, i) => (
-                    <div key={i} className="p-4 space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={fc.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
-                        >
-                          {fc.title || fc.publisher || fc.url}
-                          <ExternalLink className="w-3 h-3 shrink-0" />
-                        </a>
-                        <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded border bg-[#F4F1EC] dark:bg-neutral-800 text-[#2D2A26] dark:text-[#EDE8E1] border-[#E6E1DA] dark:border-[#2C2824]">
-                          Rating: {fc.textual_rating || "not stated"}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
-                        <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
-                        {fc.review_date && <span>Reviewed: {fc.review_date.slice(0, 10)}</span>}
-                        {fc.claimant && <span>Claimant: {fc.claimant}</span>}
-                        {fc.claim_date && <span>Claim date: {fc.claim_date.slice(0, 10)}</span>}
-                      </div>
-                      {fc.claim_text && (
-                        <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                          <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">Claim reviewed:</span>{" "}
-                          &ldquo;{fc.claim_text}&rdquo;
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                {renderFactCheckList(matchingFactChecks)}
               </>
             ) : (
               <p className="text-xs text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed">
@@ -1048,6 +1057,22 @@ Takeaway: ${ov.takeaway}`;
               </p>
             )}
           </Section>
+
+          {otherFactChecks.length > 0 && (
+            <Section
+              title="Other fact-checks found (may be about a different claim)"
+              icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
+            >
+              <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                {factChecksWereJudged
+                  ? `${otherFactChecks.length} more returned by the same keyword search. The answering model did not judge ${
+                      otherFactChecks.length === 1 ? "it" : "them"
+                    } to review this claim.`
+                  : `${otherFactChecks.length} returned by keyword search. No model checked which of them review this claim.`}
+              </p>
+              {renderFactCheckList(otherFactChecks)}
+            </Section>
+          )}
         </div>
       )}
 

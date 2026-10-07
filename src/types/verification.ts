@@ -212,6 +212,9 @@ export interface PublishedFactCheck {
   claimant: string | null;
   claim_date: string | null;
   language: string | null;
+  // Whether the answering model judged this article to review the submitted claim.
+  // null or missing: no model judged it.
+  addresses_claim?: boolean | null;
 }
 
 // Outcome of the Fact Check Tools API lookup. Only "found" and "none_found" mean the API answered.

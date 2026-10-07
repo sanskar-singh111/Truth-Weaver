@@ -39,8 +39,17 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   const vidMeta = result.backend_vid_data;
   const imgMeta = result.backend_img_data || data.image_forensics;
   const originLabel = (origin?: string) => (origin === "retrieved" ? "Retrieved in this request" : "Model-cited, link not checked");
-  const factChecks = result.published_fact_checks || [];
+  // Fact-checks the model judged to review this claim first, then the other keyword matches
+  const factChecks = [...(result.published_fact_checks || [])].sort(
+    (a, b) => Number(b.addresses_claim === true) - Number(a.addresses_claim === true)
+  );
   const factCheckLookup = result.fact_check_lookup;
+  const matchLabel = (fc: (typeof factChecks)[number]) =>
+    fc.addresses_claim === true
+      ? "Reviews this claim (model's judgement)"
+      : fc.addresses_claim === false
+      ? "May be about a different claim"
+      : "Not matched against this claim";
   // What to print when there is no fact-check to list; null when the lookup field is absent
   const factCheckNote = !factCheckLookup
     ? null
@@ -343,7 +352,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           <tr>
             <td><strong>${esc(fc.publisher || fc.publisher_site || "not stated")}</strong>${fc.review_date ? `<br>${esc(fc.review_date.slice(0, 10))}` : ""}</td>
             <td>${esc(fc.textual_rating || "not stated")}</td>
-            <td>${esc(fc.claim_text || "not stated")}</td>
+            <td>${esc(fc.claim_text || "not stated")}<br><em>${esc(matchLabel(fc))}</em></td>
             <td>${esc(fc.title || "")}<br><a href="${esc(fc.url)}">${esc(fc.url)}</a></td>
           </tr>
         `).join("")}
@@ -674,6 +683,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                       {fc.claim_text && (
                         <p className="text-[11px] text-[#5C554E] dark:text-[#A8A095]">Claim reviewed: {fc.claim_text}</p>
                       )}
+                      <p className="text-[10px] font-mono text-[#7D756D]">{matchLabel(fc)}</p>
                       <a href={fc.url} target="_blank" rel="noopener noreferrer" className="text-[10px] font-mono text-[#3E664C] dark:text-emerald-400 break-all hover:underline">
                         {fc.url}
                       </a>

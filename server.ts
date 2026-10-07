@@ -1408,11 +1408,11 @@ Assign EXACTLY one verdict label:
 
 ---
 
-### PHASE 4: INVESTIGATIVE FINDINGS BREAKDOWN (MANDATORY)
-Synthesize the investigation into three rigorous, distinct categories:
-a. Independently Confirmed: Concrete verified facts supported by empirical evidence, latest primary orders, and verified wire services.
-b. Disputed / Context: Disputed aspects, selective omissions, timeline deceptions, or preliminary vs final order confusions.
-c. Remains Unknown: Unverified parameters, pending forensic reports, or unconfirmed details.
+### PHASE 4: FINDINGS (MANDATORY)
+State the findings in three distinct fields of "overall_verdict":
+a. what_is_confirmed: Concrete verified facts supported by empirical evidence, latest primary orders, and verified wire services.
+b. what_is_disputed_or_needs_context: Disputed aspects, selective omissions, timeline deceptions, or preliminary vs final order confusions.
+c. what_remains_unknown: Unverified parameters, pending forensic reports, or unconfirmed details.
 
 CRITICAL MEDIA FORENSIC RULES:
 - When an uploaded file or post includes a PHOTO / IMAGE: Perform image forensics only (visible OCR, manipulation, source context). You MUST NOT generate video or audio analysis.
@@ -1425,56 +1425,37 @@ Output strictly valid JSON matching the schema below without Markdown wrappers o
 
 Text in angle brackets, like <integer 0-100>, is a placeholder that describes what to write. Replace every placeholder with your own value for this specific claim. Never copy placeholder text into your output.
 
+OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
+
 JSON SCHEMA:
 {
   "overall_verdict": {
     "verdict_label": "Supported" | "Contradicted" | "Misleading" | "Unverified" | "Mixed",
-    "scope": "Concise summary of the specific claim, post, or media asset being verified",
-    "what_is_confirmed": "Concrete verified facts supported by empirical evidence and primary reporting",
-    "what_is_disputed_or_needs_context": "Disputed aspects, omissions, missing context, or nuances",
-    "what_remains_unknown": "Unverified parameters, pending government inquiries, or unconfirmed details",
-    "takeaway": "One-sentence definitive journalistic conclusion"
-  },
-  "investigative_findings_breakdown": {
-    "independently_confirmed": "a. Concrete verified facts supported by empirical evidence and latest primary reporting",
-    "disputed_or_context": "b. Disputed aspects, selective omissions, timeline deceptions, or qualifiers",
-    "remains_unknown": "c. Unverified parameters, pending institutional inquiries, or unconfirmed details"
+    "scope": "<the specific claim, post, or media asset being verified, in one sentence>",
+    "what_is_confirmed": "<1-2 sentences: verified facts and what supports them>",
+    "what_is_disputed_or_needs_context": "<1-2 sentences: what is wrong, disputed, or missing context>",
+    "what_remains_unknown": "<1 sentence: what could not be verified>",
+    "takeaway": "<1 sentence: the conclusion>"
   },
   "scores": {
     "claim_support_percent": <integer 0-100: how strongly the evidence supports this claim>,
     "evidence_quality_percent": <integer 0-100: quality of the evidence you actually have for this claim>,
     "source_independence_percent": <integer 0-100: how independent of each other the sources are>,
     "overall_confidence_percent": <integer 0-100: your confidence in the verdict label>,
-    "confidence_rationale": "<one or two sentences explaining these four scores for this claim>"
+    "confidence_rationale": "<1 sentence explaining these four scores for this claim>"
   },
-  "key_points": [
-    "Key finding 1 detailing chronological sequence and verified primary orders",
-    "Key finding 2 summarizing official statements, commission responses, or law enforcement context",
-    "Key finding 3 evaluating media provenance and viral spread"
-  ],
+  "key_points": ["<up to 3 key findings, 1 sentence each>"],
   "context_limitations_significance": {
-    "context": "Broader historical, political, or legal landscape surrounding this topic",
-    "limitations": "Inherent limitations of open-source intelligence gathering",
-    "significance": "Public interest, democratic accountability, or safety impact"
+    "context": "<1 sentence of background>",
+    "limitations": "<1 sentence on what limits this assessment>",
+    "significance": "<1 sentence on why it matters>"
   },
   "atomic_claims": [
     {
       "claim_id": "c1",
-      "claim_text": "Primary Event (Did the core action happen?)",
+      "claim_text": "<one sub-claim the input actually makes, in a few words>",
       "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
-      "reasoning": "Empirical evidence corroborating or refuting this specific sub-claim."
-    },
-    {
-      "claim_id": "c2",
-      "claim_text": "Attributes & Metrics (Numbers, dates, locations, names)",
-      "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
-      "reasoning": "Corroboration against latest timestamped records."
-    },
-    {
-      "claim_id": "c3",
-      "claim_text": "Actor Attribution (Specific court, agency, individual)",
-      "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
-      "reasoning": "Corroboration of attribution against primary records."
+      "reasoning": "<1 sentence>"
     }
   ],
   "text_audit": {
@@ -1482,38 +1463,29 @@ JSON SCHEMA:
     "incorrect_segments": [
       {
         "segment_text": "<exact substring of the post/claim text that is false or misleading>",
-        "issue": "<why this specific statement is wrong>",
+        "issue": "<1 sentence: why this specific statement is wrong>",
         "verdict": "Contradicted" | "Misleading"
       }
     ]
   },
-  "video_forensics": {
-    "voice_clone_likelihood": "<copy 'Measured Voice Clone Likelihood' from HARD SENSOR TELEMETRY exactly>",
-    "manipulation_status": "<copy 'Measured Visual Manipulation Status' from HARD SENSOR TELEMETRY exactly>",
-    "acoustic_analysis": {
-      "synthetic_probability_percent": <the Resemble AI number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
-      "voice_clone_likelihood": "<same value as voice_clone_likelihood above>"
-    },
-    "visual_analysis": {
-      "ai_generated_score_percent": <the Sightengine AI-generated number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
-      "deepfake_score_percent": <the Sightengine deepfake number from HARD SENSOR TELEMETRY, or null if it says Not measured>,
-      "manipulation_status": "<same value as manipulation_status above>"
-    }
-  },
+  "relevant_fact_checks": [<the numbers of the PUBLISHED FACT-CHECKS entries (FC1 is 1, FC2 is 2, ...) whose reviewed claim is this same claim; an empty array if none of them is, or if no list was given>],
   "sources": [
     {
-      "publisher": "<name of the publisher>",
-      "domain": "<the publisher's domain>",
-      "url": "<full URL, only if you are confident it exists; otherwise an empty string>",
-      "snippet": "<what this source says that bears on the claim>",
-      "relevance": "High" | "Medium" | "Low",
-      "role": "<how this source relates to the claim, in a few words>",
-      "stance": "supports" | "refutes" | "neutral" | "unclear"
+      "url": "<full URL>",
+      "stance": "supports" | "refutes" | "neutral" | "unclear",
+      "publisher": "<only for a source that is NOT in the search context or fact-check list: its publisher>",
+      "snippet": "<only for such a source: 1 sentence on what it says>"
     }
   ]
 }
 
-List a source only if you actually know of it or it appears in the LIVE SEARCH RETRIEVAL CONTEXT or the PUBLISHED FACT-CHECKS list. Use an empty "sources" array rather than inventing one. Never mention a published fact-check that is not in the PUBLISHED FACT-CHECKS list. Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
+"atomic_claims": 1 to 3 entries. Include only sub-claims the input actually contains; do not add entries for categories that do not apply.
+
+"sources": at most 4 entries. For a source from the LIVE SEARCH RETRIEVAL CONTEXT or the PUBLISHED FACT-CHECKS list give only "url" and "stance"; the server already holds its details. Add a source of your own only if you are confident it exists, with "publisher" and "snippet". Use an empty array rather than inventing one. Never mention a published fact-check that is not in the PUBLISHED FACT-CHECKS list.
+
+"relevant_fact_checks": a fact-check found by keyword can be about a different claim on the same topic. List a number only if that entry's "Claim reviewed" is the same assertion as the claim under verification.
+
+Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
 
 // ==============================================================================
 // 5. RESPONSE FORMATTER
@@ -1971,6 +1943,22 @@ function formatVerificationResponse(
   const factCheckLookup: FactCheckLookup =
     extras.factCheckLookup ?? { status: "not_run", query: null, error: null, items: [] };
 
+  // Which of the returned fact-checks the answering model judged to review this same claim.
+  // true / false is the model's judgement; null means no model judged that entry (no model
+  // answered, the model left the list out, or the entry was trimmed from its prompt).
+  const modelJudgedFactChecks = Boolean(extras.answeredBy) && Array.isArray(data.relevant_fact_checks);
+  const relevantNumbers = new Set<number>(
+    (modelJudgedFactChecks ? data.relevant_fact_checks : [])
+      .map((n: unknown) => Number(String(n).replace(/^fc/i, "")))
+      .filter((n: number) => Number.isInteger(n) && n >= 1)
+  );
+  const factChecksShownToModel = extras.evidenceGiven?.fact_checks ?? 0;
+  const publishedFactChecks = factCheckLookup.items.map((fc, i) => ({
+    ...fc,
+    addresses_claim: modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(i + 1) : null,
+  }));
+  delete data.relevant_fact_checks;
+
   return {
     fingerprint,
     status: extras.isFallback ? "not_verified" : "completed",
@@ -1991,7 +1979,7 @@ function formatVerificationResponse(
       providers: Array.from(new Set(searchSources.map((s) => s.retrieved_via))),
     },
     // Published fact-checks returned by the Fact Check Tools API, as their own list
-    published_fact_checks: factCheckLookup.items,
+    published_fact_checks: publishedFactChecks,
     fact_check_lookup: {
       status: factCheckLookup.status,
       query: factCheckLookup.query,
@@ -2231,12 +2219,11 @@ const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
   maxFactChecks: FACTCHECK_MAX_RESULTS,
 };
 
-// Groq counts a request against the per-minute token limit (TPM) of the key's plan. The free
-// plan allows 8,000 TPM for both Groq models used here, so prompt + answer must fit in that.
+// Groq enforces two per-minute limits on the free plan: 8,000 tokens in total (TPM) and 1,000
+// output tokens (OTPM). The prompt is sized to the first; the answer is capped under the
+// second, which is why the JSON schema above is kept short. Reasoning tokens count as output.
 const GROQ_TPM_LIMIT = envMs("GROQ_TPM_LIMIT", 8000);
-// Room the JSON verdict needs. Below this the answer risks being cut off mid-object.
-const GROQ_MIN_COMPLETION_TOKENS = 1800;
-const GROQ_MAX_COMPLETION_TOKENS = 4096;
+const GROQ_MAX_OUTPUT_TOKENS = envMs("GROQ_MAX_OUTPUT_TOKENS", 900);
 const GROQ_TOKEN_MARGIN = 300;
 // Tried in order until the request fits: full evidence first, then progressively less
 const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
@@ -2246,10 +2233,10 @@ const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
   { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2 },
 ];
 
-// Rough token count without a tokenizer. 3 characters per token overestimates English prose
-// (about 4) on purpose, because the prompt is heavy with JSON punctuation and URLs.
+// Rough token count without a tokenizer. Real prompts measured 3.9 to 4.1 characters per
+// token on Groq; 3.6 keeps a margin on the high side.
 function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 3);
+  return Math.ceil(text.length / 3.6);
 }
 
 function clipText(text: unknown, maxChars: number): string {
@@ -2375,15 +2362,15 @@ async function verifyClaimCascade(
   const buildFactCheckBlock = (limits: EvidenceLimits): string => {
     if (factCheckLookup.items.length === 0) return "";
     let block = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
-    for (const fc of factCheckLookup.items.slice(0, limits.maxFactChecks)) {
+    factCheckLookup.items.slice(0, limits.maxFactChecks).forEach((fc, i) => {
       block +=
-        `- Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
+        `- FC${i + 1} | Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
         ` | Claim reviewed: "${clipText(fc.claim_text ?? "not stated", 240)}"` +
         (fc.claimant ? ` | Claimant: ${clipText(fc.claimant, 80)}` : "") +
         ` | Title: ${clipText(fc.title ?? "not stated", 160)} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
-    }
+    });
     block +=
-      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed matches the claim under verification, and name the publisher when you do.\n";
+      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed matches the claim under verification, name the publisher when you do, and list the numbers of the matching entries in \"relevant_fact_checks\".\n";
     return block;
   };
 
@@ -2430,7 +2417,7 @@ async function verifyClaimCascade(
 - Measured Visual Manipulation Status: "${visualForensicData.manipulation_status}"
 ${visualForensicData.temporal_breakdown.length > 0 ? `- Temporal Sampling Breakdown: ${visualForensicData.temporal_breakdown.map((t) => `${t.timestamp}: ${t.ai_generated}% AI`).join(", ")}\n` : ""}${visualForensicData.detected_timestamps.length > 0 ? `- Spliced Synthetic Keyframe Timestamps: ${visualForensicData.detected_timestamps.join(", ")}\n` : ""}- Resemble AI Synthetic Audio Probability: ${measured(acousticForensicData.synthetic_probability_percent)}
 - Measured Voice Clone Likelihood: "${acousticForensicData.voice_clone_likelihood}"
-CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in your JSON output, using null for anything marked "Not measured". A reading that is "Not measured" or "Not checked" is not evidence of authenticity: never describe the media as authentic, unaltered, or forensically verified because of it.\n`;
+CRITICAL MANDATE: Keep your findings consistent with these readings, and do not repeat them in your JSON answer (the server attaches them itself). A reading that is "Not measured" or "Not checked" is not evidence of authenticity: never describe the media as authentic, unaltered, or forensically verified because of it.\n`;
 
   // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
   // receives, so a model that was sent no media is never asked to "analyze the attached media".
@@ -2584,8 +2571,8 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
   // --------------------------------------------------------------------------
   if (groqPool.hasKeys() && callTimeout() > 0) {
     // Groq is called with text only, so it never receives uploaded or linked media.
-    // Size the request to the key's per-minute token limit: use as much evidence as leaves
-    // room for the JSON verdict, and reserve the rest (up to a cap) for the answer.
+    // Size the prompt to the key's per-minute token limit: use as much evidence as still
+    // leaves room for the capped JSON answer.
     let groqPrompt = "";
     let groqPromptTokens = 0;
     let groqEvidence = GROQ_EVIDENCE_STEPS[0];
@@ -2593,12 +2580,10 @@ CRITICAL MANDATE: Copy these exact values into the "video_forensics" object in y
       groqEvidence = step;
       groqPrompt = buildUserPrompt("none", step);
       groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
-      if (groqPromptTokens + GROQ_MIN_COMPLETION_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
+      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
     }
-    const groqMaxCompletionTokens = Math.max(
-      GROQ_MIN_COMPLETION_TOKENS,
-      Math.min(GROQ_MAX_COMPLETION_TOKENS, GROQ_TPM_LIMIT - groqPromptTokens - GROQ_TOKEN_MARGIN)
-    );
+    // Same cap for every Groq model, including gpt-oss, whose reasoning tokens count as output
+    const groqMaxCompletionTokens = GROQ_MAX_OUTPUT_TOKENS;
     const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_TPM_LIMIT;
     console.info(
       `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated), ` +
