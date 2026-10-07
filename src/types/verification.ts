@@ -217,6 +217,16 @@ export interface PublishedFactCheck {
   addresses_claim?: boolean | null;
 }
 
+// One numbered source as it was shown to the answering model. The model's text cites these
+// numbers, like [2].
+export interface SourceCitation {
+  number: number;
+  kind: "search" | "fact_check" | string;
+  url: string;
+  publisher: string | null;
+  title: string | null;
+}
+
 // Outcome of the Fact Check Tools API lookup. Only "found" and "none_found" mean the API answered.
 export interface FactCheckLookup {
   status: "found" | "none_found" | "not_configured" | "skipped_no_claim_text" | "error" | "not_run";
@@ -238,6 +248,8 @@ export interface VerificationResult {
   fact_check_lookup?: FactCheckLookup;
   // How much retrieved evidence was actually put into the answering model's prompt
   model_evidence?: { search_results: number; fact_checks: number; snippet_chars: number } | null;
+  // What each [n] in the model's text refers to; empty when no model answered
+  citations?: SourceCitation[];
   media_inspection?: MediaInspection | null;
   is_video: boolean;
   video_url?: string;

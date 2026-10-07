@@ -1545,6 +1545,14 @@ Output strictly valid JSON matching the schema below without Markdown wrappers o
 
 Text in angle brackets, like <integer 0-100>, is a placeholder that describes what to write. Replace every placeholder with your own value for this specific claim. Never copy placeholder text into your output.
 
+SOURCES AND CITATIONS (MANDATORY):
+- The numbered entries in LIVE SEARCH RETRIEVAL CONTEXT and PUBLISHED FACT-CHECKS, like [1] and [2], are your only sources. Your own memory is not a source.
+- End every sentence that states a fact with the number of the source that supports it, like [2], or several, like [1][4]. This applies to every text field except "scope".
+- Do not state any fact that none of the numbered sources supports. Names, dates, numbers, places and events must come from a source: if you remember a detail but no source gives it, leave it out. Do not describe what a source says in stronger or more specific terms than the source uses.
+- If the sources do not settle the claim, say so and use "Unverified" or "Mixed".
+- If the user message says no sources were retrieved, and no media is attached, do not assess the claim from memory: set "verdict_label" to "Unverified", say in "takeaway" that no sources were retrieved so the claim could not be checked, and leave "atomic_claims", "incorrect_segments", "relevant_fact_checks" and "sources" empty.
+- A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
+
 OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
 
 JSON SCHEMA:
@@ -1552,10 +1560,10 @@ JSON SCHEMA:
   "overall_verdict": {
     "verdict_label": "Supported" | "Contradicted" | "Misleading" | "Unverified" | "Mixed",
     "scope": "<the specific claim, post, or media asset being verified, in one sentence>",
-    "what_is_confirmed": "<1-2 sentences: verified facts and what supports them>",
-    "what_is_disputed_or_needs_context": "<1-2 sentences: what is wrong, disputed, or missing context>",
-    "what_remains_unknown": "<1 sentence: what could not be verified>",
-    "takeaway": "<1 sentence: the conclusion>"
+    "what_is_confirmed": "<1-2 sentences: facts the sources establish, each ending with its source number like [2]>",
+    "what_is_disputed_or_needs_context": "<1-2 sentences: what is wrong, disputed, or missing context, each with its source number>",
+    "what_remains_unknown": "<1 sentence: what the sources do not establish>",
+    "takeaway": "<1 sentence: the conclusion, with its source number>"
   },
   "scores": {
     "claim_support_percent": <integer 0-100: how strongly the evidence supports this claim>,
@@ -1564,7 +1572,7 @@ JSON SCHEMA:
     "overall_confidence_percent": <integer 0-100: your confidence in the verdict label>,
     "confidence_rationale": "<1 sentence explaining these four scores for this claim>"
   },
-  "key_points": ["<up to 3 key findings, 1 sentence each>"],
+  "key_points": ["<up to 3 key findings, 1 sentence each, each with its source number>"],
   "context_limitations_significance": {
     "context": "<1 sentence of background>",
     "limitations": "<1 sentence on what limits this assessment>",
@@ -1575,7 +1583,7 @@ JSON SCHEMA:
       "claim_id": "c1",
       "claim_text": "<one sub-claim the input actually makes, in a few words>",
       "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
-      "reasoning": "<1 sentence>"
+      "reasoning": "<1 sentence with its source number>"
     }
   ],
   "text_audit": {
@@ -1588,22 +1596,17 @@ JSON SCHEMA:
       }
     ]
   },
-  "relevant_fact_checks": [<the numbers of the PUBLISHED FACT-CHECKS entries (FC1 is 1, FC2 is 2, ...) whose reviewed claim is this same claim; an empty array if none of them is, or if no list was given>],
+  "relevant_fact_checks": [<the source numbers of the PUBLISHED FACT-CHECKS entries whose reviewed claim is this same claim; an empty array if none of them is, or if no list was given>],
   "sources": [
-    {
-      "url": "<full URL>",
-      "stance": "supports" | "refutes" | "neutral" | "unclear",
-      "publisher": "<only for a source that is NOT in the search context or fact-check list: its publisher>",
-      "snippet": "<only for such a source: 1 sentence on what it says>"
-    }
+    { "n": <source number>, "stance": "supports" | "refutes" | "neutral" | "unclear" }
   ]
 }
 
 "atomic_claims": 1 to 3 entries. Include only sub-claims the input actually contains; do not add entries for categories that do not apply.
 
-"sources": at most 4 entries. For a source from the LIVE SEARCH RETRIEVAL CONTEXT or the PUBLISHED FACT-CHECKS list give only "url" and "stance"; the server already holds its details. Add a source of your own only if you are confident it exists, with "publisher" and "snippet". Use an empty array rather than inventing one. Never mention a published fact-check that is not in the PUBLISHED FACT-CHECKS list.
+"sources": one entry for each numbered source you relied on, at most 6, giving its number and whether it supports or refutes the claim. Do not add sources that are not in the numbered lists.
 
-"relevant_fact_checks": a fact-check found by keyword can be about a different claim on the same topic. List a number only if that entry's "Claim reviewed" is the same assertion as the claim under verification.
+"relevant_fact_checks": a fact-check found by keyword can be about a different claim on the same topic. List an entry's number only if its "Claim reviewed" makes the same assertion as the claim under verification. A fact-check of the same claim written in another language, or worded differently, counts: judge by what is asserted, not by the language or the wording. Never mention a published fact-check that is not in the list.
 
 Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
 
@@ -1636,7 +1639,29 @@ interface ResponseExtras {
   searchStatus?: WebSearchStatus;
   // How much of the retrieved evidence was actually put into the answering model's prompt
   // (a tier with a small token limit may be given less than was retrieved)
-  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number };
+  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[] };
+}
+
+// One numbered source as the answering model saw it
+interface Citation {
+  number: number;
+  kind: string;
+  url: string;
+  publisher: string | null;
+  title: string | null;
+}
+
+// The model returns the sources it relied on as { n, stance }. Replace each number with the
+// URL it stands for, so the usual merge can match it to the retrieved entry.
+function sourcesByNumber(modelSources: unknown, citations: Citation[]): unknown {
+  if (!Array.isArray(modelSources)) return modelSources;
+  const byNumber = new Map(citations.map((c) => [c.number, c]));
+  return modelSources.map((raw) => {
+    if (!raw || typeof raw !== "object") return raw;
+    const entry = raw as Record<string, unknown>;
+    const cited = byNumber.get(Number(String(entry.n ?? entry.number ?? "").replace(/[^\d]/g, "")));
+    return cited && !entry.url ? { ...entry, url: cited.url } : entry;
+  });
 }
 
 // ok: results came back. no_results: the search ran and returned nothing (or failed).
@@ -2069,13 +2094,16 @@ function formatVerificationResponse(
   const modelJudgedFactChecks = Boolean(extras.answeredBy) && Array.isArray(data.relevant_fact_checks);
   const relevantNumbers = new Set<number>(
     (modelJudgedFactChecks ? data.relevant_fact_checks : [])
-      .map((n: unknown) => Number(String(n).replace(/^fc/i, "")))
+      .map((n: unknown) => Number(String(n).replace(/[^\d]/g, "")))
       .filter((n: number) => Number.isInteger(n) && n >= 1)
   );
+  // Fact-checks are numbered after the search results in the model's prompt
   const factChecksShownToModel = extras.evidenceGiven?.fact_checks ?? 0;
+  const firstFactCheckNumber = (extras.evidenceGiven?.search_results ?? 0) + 1;
   const publishedFactChecks = factCheckLookup.items.map((fc, i) => ({
     ...fc,
-    addresses_claim: modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(i + 1) : null,
+    addresses_claim:
+      modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(firstFactCheckNumber + i) : null,
   }));
   delete data.relevant_fact_checks;
 
@@ -2106,7 +2134,16 @@ function formatVerificationResponse(
       error: factCheckLookup.error,
     },
     // What the answering model was actually shown; null when no model answered
-    model_evidence: extras.answeredBy && extras.evidenceGiven ? extras.evidenceGiven : null,
+    model_evidence:
+      extras.answeredBy && extras.evidenceGiven
+        ? {
+            search_results: extras.evidenceGiven.search_results,
+            fact_checks: extras.evidenceGiven.fact_checks,
+            snippet_chars: extras.evidenceGiven.snippet_chars,
+          }
+        : null,
+    // What each [n] in the model's text refers to; empty when no model answered
+    citations: extras.answeredBy && extras.evidenceGiven ? extras.evidenceGiven.citations : [],
     media_inspection: mediaInspection,
     data,
     sources: taggedSources,
@@ -2484,29 +2521,42 @@ async function verifyClaimCascade(
 
   // Search results as prompt text. Each snippet is capped: a search API can return pages of
   // text per result, which costs tokens and time without adding much evidence.
+  // Every piece of evidence a model is shown carries one number: search results first, then
+  // published fact-checks. The model cites those numbers, and the response returns the same
+  // list so the report can link each [n] to its source.
+  const numberedEvidence = (limits: EvidenceLimits) => {
+    const search = liveSources.slice(0, limits.maxSources);
+    const factChecks = factCheckLookup.items.slice(0, limits.maxFactChecks);
+    return { search, factChecks, firstFactCheckNumber: search.length + 1 };
+  };
+
+  // Search results as prompt text. Each snippet is capped: a search API can return pages of
+  // text per result, which costs tokens and time without adding much evidence.
   const buildSearchContextBlock = (limits: EvidenceLimits): string => {
-    if (liveSources.length === 0) return "";
+    const { search } = numberedEvidence(limits);
+    if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
-    for (const s of liveSources.slice(0, limits.maxSources)) {
-      block += `- [${s.publisher}]: ${clipText(s.snippet, limits.snippetChars)} (Source: ${s.url})\n`;
-    }
+    search.forEach((s, i) => {
+      block += `- [${i + 1}] ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
+    });
     return block;
   };
 
   // Published fact-checks are given to the model as retrieved evidence, with a reminder that
   // a keyword match is not proof that the article is about this claim
   const buildFactCheckBlock = (limits: EvidenceLimits): string => {
-    if (factCheckLookup.items.length === 0) return "";
+    const { factChecks, firstFactCheckNumber } = numberedEvidence(limits);
+    if (factChecks.length === 0) return "";
     let block = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
-    factCheckLookup.items.slice(0, limits.maxFactChecks).forEach((fc, i) => {
+    factChecks.forEach((fc, i) => {
       block +=
-        `- FC${i + 1} | Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
+        `- [${firstFactCheckNumber + i}] Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
         ` | Claim reviewed: "${clipText(fc.claim_text ?? "not stated", 240)}"` +
         (fc.claimant ? ` | Claimant: ${clipText(fc.claimant, 80)}` : "") +
         ` | Title: ${clipText(fc.title ?? "not stated", 160)} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
     });
     block +=
-      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed matches the claim under verification, name the publisher when you do, and list the numbers of the matching entries in \"relevant_fact_checks\".\n";
+      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed makes the same assertion as the claim under verification (in any language), and list the numbers of the matching entries in \"relevant_fact_checks\".\n";
     return block;
   };
 
@@ -2596,16 +2646,27 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       }
     }
 
-    return prompt + buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + hardSensorBlock;
+    const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits);
+    // Said outright, so a model with nothing to cite does not fall back on its memory
+    const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
+    return prompt + evidence + noSources + hardSensorBlock;
   };
 
   // What every response for this request reports, whichever tier answers
   const requestExtras = { claimText: cleanClaim, mediaProbe, factCheckLookup, searchStatus };
-  const evidenceGivenWith = (limits: EvidenceLimits) => ({
-    search_results: Math.min(liveSources.length, limits.maxSources),
-    fact_checks: Math.min(factCheckLookup.items.length, limits.maxFactChecks),
-    snippet_chars: limits.snippetChars,
-  });
+  const evidenceGivenWith = (limits: EvidenceLimits) => {
+    const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
+    return {
+      search_results: search.length,
+      fact_checks: factChecks.length,
+      snippet_chars: limits.snippetChars,
+      // What each [n] in the model's answer refers to
+      citations: [
+        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null })),
+        ...factChecks.map((fc, i) => ({ number: firstFactCheckNumber + i, kind: "fact_check", url: fc.url, publisher: fc.publisher, title: fc.title })),
+      ],
+    };
+  };
 
   // Only attach "+ OSINT Search Grounding" to the engine label when a search actually returned sources
   const groundingLabel = liveSources.length > 0 ? " + OSINT Search Grounding" : "";
@@ -2691,7 +2752,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), factCheckLookup.items),
         `Tier 1: Google Gemini (${answer.model} [Acc #${answer.keyIdx + 1}]${groundingLabel})`,
         duration,
         isMedia,
@@ -2797,7 +2858,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(groqEvidence).citations), factCheckLookup.items),
         `Tier 2: Groq (${answer.model}${groundingLabel})`,
         duration,
         isMedia,
@@ -2892,7 +2953,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, answer.parsed.sources, factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), factCheckLookup.items),
         `Tier 3: OpenRouter (${answer.model.id}${groundingLabel})`,
         duration,
         isMedia,

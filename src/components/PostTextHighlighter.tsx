@@ -10,6 +10,7 @@ import {
   Check,
 } from "lucide-react";
 import { VerificationResult, IncorrectTextSegment } from "../types/verification";
+import { CitedText } from "./CitedText";
 
 interface PostTextHighlighterProps {
   postText?: string;
@@ -418,7 +419,8 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
             "{activeHighlight.segment_text}"
           </p>
           <p className="text-rose-800 dark:text-rose-300 text-xs leading-relaxed font-sans">
-            <strong>Model&apos;s explanation:</strong> {activeHighlight.issue}
+            <strong>Model&apos;s explanation:</strong>{" "}
+            <CitedText text={activeHighlight.issue} citations={result.citations} />
           </p>
         </div>
       )}

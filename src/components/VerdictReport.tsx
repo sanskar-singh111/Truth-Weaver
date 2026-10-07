@@ -34,6 +34,7 @@ import { SourceStanceMatrix } from "./SourceStanceMatrix";
 import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
+import { CitedText } from "./CitedText";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -401,6 +402,19 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const modelCitedCount = sources.length - retrievedCount;
   const factChecks = result.published_fact_checks || [];
   const factCheckLookup = result.fact_check_lookup;
+  // The numbered sources the model was shown. Its text cites them as [n]; the same number
+  // is shown beside each source so the two can be matched.
+  const citations = result.citations || [];
+  const citationNumberByUrl = new Map<string, number>();
+  for (const c of citations) citationNumberByUrl.set(c.url, c.number);
+  const citationBadge = (url?: string) => {
+    const n = url ? citationNumberByUrl.get(url) : undefined;
+    return n === undefined ? null : (
+      <span className="font-mono text-[10px] font-semibold text-[#7D756D] dark:text-neutral-400" title={`Cited in the text as [${n}]`}>
+        [{n}]
+      </span>
+    );
+  };
   // The answering model sorts the API's keyword matches into those that review this claim
   // and those that do not. Anything it did not judge stays in the second group.
   const matchingFactChecks = factChecks.filter((fc) => fc.addresses_claim === true);
@@ -411,6 +425,7 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
       {items.map((fc, i) => (
         <div key={i} className="p-4 space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
+            {citationBadge(fc.url)}
             <a
               href={fc.url}
               target="_blank"
@@ -629,7 +644,7 @@ Takeaway: ${ov.takeaway}`;
             <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
               Confidence Rationale:
             </strong>{" "}
-            {scores.confidence_rationale}
+            <CitedText text={scores.confidence_rationale} citations={citations} />
           </p>
         )}
 
@@ -692,7 +707,7 @@ Takeaway: ${ov.takeaway}`;
                   )}
                 </div>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.independently_confirmed}
+                  <CitedText text={findings.independently_confirmed} citations={citations} />
                 </p>
               </div>
 
@@ -708,7 +723,7 @@ Takeaway: ${ov.takeaway}`;
                   </span>
                 </div>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.disputed_or_context}
+                  <CitedText text={findings.disputed_or_context} citations={citations} />
                 </p>
               </div>
 
@@ -724,7 +739,7 @@ Takeaway: ${ov.takeaway}`;
                   </span>
                 </div>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.remains_unknown}
+                  <CitedText text={findings.remains_unknown} citations={citations} />
                 </p>
               </div>
             </div>
@@ -912,7 +927,7 @@ Takeaway: ${ov.takeaway}`;
               <li key={idx} className="flex items-start gap-2.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#2D2A26] dark:bg-[#EDE8E1] mt-1.5 shrink-0" />
                 <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] font-medium">
-                  {pt}
+                  <CitedText text={pt} citations={citations} />
                 </span>
               </li>
             ))}
@@ -945,10 +960,10 @@ Takeaway: ${ov.takeaway}`;
             <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
               {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
             </strong>{" "}
-            {ov.takeaway}
+            <CitedText text={ov.takeaway} citations={citations} />
           </Matrix>
           <Matrix title="What Is Confirmed">
-            {ov.what_is_confirmed || NOT_PROVIDED}
+            <CitedText text={ov.what_is_confirmed || NOT_PROVIDED} citations={citations} />
           </Matrix>
         </div>
       </Section>
@@ -958,13 +973,13 @@ Takeaway: ${ov.takeaway}`;
         <Section title="Context, Limitations &amp; Significance" icon={<span className="text-amber-500">📌</span>}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             {cls.context && (
-              <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={cls.context} />
+              <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={<CitedText text={cls.context} citations={citations} />} />
             )}
             {cls.limitations && (
-              <InfoBox label="Limitations" color="text-amber-600 dark:text-amber-400" value={cls.limitations} />
+              <InfoBox label="Limitations" color="text-amber-600 dark:text-amber-400" value={<CitedText text={cls.limitations} citations={citations} />} />
             )}
             {cls.significance && (
-              <InfoBox label="Significance" color="text-emerald-600 dark:text-emerald-400" value={cls.significance} />
+              <InfoBox label="Significance" color="text-emerald-600 dark:text-emerald-400" value={<CitedText text={cls.significance} citations={citations} />} />
             )}
           </div>
         </Section>
@@ -1014,7 +1029,7 @@ Takeaway: ${ov.takeaway}`;
                     </div>
                   )}
                   <p className="text-[#5C554E] dark:text-[#D6CEC3] pt-1.5 border-t border-[#E6E1DA]/60 dark:border-[#2C2824] leading-relaxed">
-                    {claim.reasoning}
+                    <CitedText text={claim.reasoning} citations={citations} />
                   </p>
                 </div>
               );
@@ -1091,6 +1106,7 @@ Takeaway: ${ov.takeaway}`;
                 return (
                   <div key={i} className="p-4 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
+                      {citationBadge(src.url)}
                       {src.url ? (
                         <a
                           href={src.url}
@@ -1168,7 +1184,7 @@ Takeaway: ${ov.takeaway}`;
             {isFallback ? "WHY THERE IS NO RESULT" : "TAKEAWAY"}
           </span>
           <p className="text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed font-normal">
-            {ov.takeaway}
+            <CitedText text={ov.takeaway} citations={citations} />
           </p>
         </div>
       </div>
@@ -1236,7 +1252,7 @@ function Matrix({ title, children }: { title: string; children: React.ReactNode 
   );
 }
 
-function InfoBox({ label, color, value }: { label: string; color: string; value: string }) {
+function InfoBox({ label, color, value }: { label: string; color: string; value: React.ReactNode }) {
   return (
     <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-1">
       <span className={`font-bold text-[10px] uppercase ${color}`}>{label}:</span>
