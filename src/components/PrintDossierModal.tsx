@@ -2,6 +2,7 @@ import React from "react";
 import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriangle, ShieldCheck, ShieldAlert, Sparkles, Hash, Clock, Globe } from "lucide-react";
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
+import { CitedText } from "./CitedText";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -114,6 +115,31 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+
+  // The numbered sources the model was shown; its text cites them as [n]
+  const citations = result.citations || [];
+  const citationUrl = new Map<number, string>();
+  const citationNumberByUrl = new Map<string, number>();
+  for (const c of citations) {
+    citationUrl.set(c.number, c.url);
+    citationNumberByUrl.set(c.url, c.number);
+  }
+  const numberLabel = (url?: string) => {
+    const n = url ? citationNumberByUrl.get(url) : undefined;
+    return n === undefined ? "" : `[${n}] `;
+  };
+  // Escaped text for the HTML document, with each cited source number turned into a link.
+  // A number that matches no source stays plain text.
+  const cite = (v: unknown) =>
+    esc(v).replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_match, list: string) => {
+      const parts = list.split(",").map((raw) => {
+        const n = Number(raw.trim());
+        const url = citationUrl.get(n);
+        return url ? `<a href="${esc(url)}">${n}</a>` : String(n);
+      });
+      return `[${parts.join(", ")}]`;
+    });
+  const adjustment = result.verdict_adjustment;
 
   // Generate standalone, self-contained clean HTML document that can be opened in a new tab or downloaded
   const generateStandaloneHtml = () => {
@@ -269,10 +295,18 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     <div><strong>MODEL CONFIDENCE:</strong><br>${isFallback ? "Not scored (no model answered)" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
   </div>
 
+  ${adjustment ? `
+  <div class="section">
+    <div class="card" style="border-color: #f57f17; background: #fff8e1;">
+      <strong>Verdict downgraded from ${esc(adjustment.original_verdict)} to Unverified.</strong> ${esc(adjustment.reason)}
+    </div>
+  </div>
+  ` : ""}
+
   <div class="section">
     <div class="section-title">Executive Takeaway</div>
     <div class="card">
-      <div style="font-size: 14px; font-weight: 700;">${esc(ov.takeaway)}</div>
+      <div style="font-size: 14px; font-weight: 700;">${cite(ov.takeaway)}</div>
     </div>
   </div>
 
@@ -281,15 +315,15 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 15px;">
       <div style="background: #f4f8f5; border: 1px solid #d1e5d8; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #2d5a3a; text-transform: uppercase; margin-bottom: 6px;">a. Independently Confirmed:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.independently_confirmed)}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${cite(findings.independently_confirmed)}</div>
       </div>
       <div style="background: #fffbf0; border: 1px solid #f2e0b6; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #8c6415; text-transform: uppercase; margin-bottom: 6px;">b. Disputed / Context:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.disputed_or_context)}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${cite(findings.disputed_or_context)}</div>
       </div>
       <div style="background: #f6f8fb; border: 1px solid #d5e1f2; padding: 12px; border-radius: 6px;">
         <div style="font-size: 11px; font-weight: 800; color: #2b5480; text-transform: uppercase; margin-bottom: 6px;">c: Remains Unknown:</div>
-        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${esc(findings.remains_unknown)}</div>
+        <div style="font-size: 12px; color: #1a1a1a; line-height: 1.45;">${cite(findings.remains_unknown)}</div>
       </div>
     </div>
   </div>
@@ -326,7 +360,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
           <tr>
             <td><strong>${esc(a.claim_text)}</strong></td>
             <td><strong>${esc(a.verdict)}</strong></td>
-            <td>${esc(a.reasoning)}</td>
+            <td>${cite(a.reasoning)}</td>
           </tr>
         `).join("")}
       </tbody>
@@ -350,7 +384,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       <tbody>
         ${factChecks.map(fc => `
           <tr>
-            <td><strong>${esc(fc.publisher || fc.publisher_site || "not stated")}</strong>${fc.review_date ? `<br>${esc(fc.review_date.slice(0, 10))}` : ""}</td>
+            <td><strong>${esc(numberLabel(fc.url))}${esc(fc.publisher || fc.publisher_site || "not stated")}</strong>${fc.review_date ? `<br>${esc(fc.review_date.slice(0, 10))}` : ""}</td>
             <td>${esc(fc.textual_rating || "not stated")}</td>
             <td>${esc(fc.claim_text || "not stated")}<br><em>${esc(matchLabel(fc))}</em></td>
             <td>${esc(fc.title || "")}<br><a href="${esc(fc.url)}">${esc(fc.url)}</a></td>
@@ -378,9 +412,9 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       <tbody>
         ${sources.map(s => `
           <tr>
-            <td><strong>${esc(s.publisher)}</strong></td>
+            <td><strong>${esc(numberLabel(s.url))}${esc(s.publisher)}</strong></td>
             <td>${esc(s.domain || "")}</td>
-            <td>${esc(originLabel(s.origin))}</td>
+            <td>${esc(originLabel(s.origin))}${s.source_type ? `<br>Type: ${esc(s.source_type)}` : ""}</td>
             <td>${esc(s.snippet || "")}</td>
           </tr>
         `).join("")}
@@ -535,6 +569,12 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
             </div>
           </div>
 
+          {adjustment && (
+            <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+              <strong>Verdict downgraded from {adjustment.original_verdict} to Unverified.</strong> {adjustment.reason}
+            </div>
+          )}
+
           {/* Claim & Ingest Scope */}
           <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#1A1816] border border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">
@@ -560,16 +600,16 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
               Takeaway
             </h4>
             <p className="text-base font-bold text-[#2D2A26] dark:text-[#EDE8E1]">
-              {ov.takeaway}
+              <CitedText text={ov.takeaway} citations={citations} />
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 text-xs">
               <div className="p-3 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40">
                 <span className="font-bold text-emerald-800 dark:text-emerald-400 block mb-1">What is Confirmed:</span>
-                <p className="text-[#4A443F] dark:text-[#D6CEC3] leading-relaxed">{ov.what_is_confirmed}</p>
+                <p className="text-[#4A443F] dark:text-[#D6CEC3] leading-relaxed"><CitedText text={ov.what_is_confirmed} citations={citations} /></p>
               </div>
               <div className="p-3 rounded-lg bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40">
                 <span className="font-bold text-amber-800 dark:text-amber-400 block mb-1">Disputed or Context Needed:</span>
-                <p className="text-[#4A443F] dark:text-[#D6CEC3] leading-relaxed">{ov.what_is_disputed_or_needs_context}</p>
+                <p className="text-[#4A443F] dark:text-[#D6CEC3] leading-relaxed"><CitedText text={ov.what_is_disputed_or_needs_context} citations={citations} /></p>
               </div>
             </div>
           </div>
@@ -590,7 +630,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                   a. Independently Confirmed:
                 </span>
                 <p className="text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.independently_confirmed}
+                  <CitedText text={findings.independently_confirmed} citations={citations} />
                 </p>
               </div>
               <div className="p-3.5 rounded-lg bg-[#FFFBF0] dark:bg-[#261E10] border border-[#F2E0B6] dark:border-[#4D3A1B] space-y-1.5 flex flex-col">
@@ -598,7 +638,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                   b. Disputed / Context:
                 </span>
                 <p className="text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.disputed_or_context}
+                  <CitedText text={findings.disputed_or_context} citations={citations} />
                 </p>
               </div>
               <div className="p-3.5 rounded-lg bg-[#F6F8FB] dark:bg-[#141A24] border border-[#D5E1F2] dark:border-[#22334D] space-y-1.5 flex flex-col">
@@ -606,7 +646,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                   c: Remains Unknown:
                 </span>
                 <p className="text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  {findings.remains_unknown}
+                  <CitedText text={findings.remains_unknown} citations={citations} />
                 </p>
               </div>
             </div>
@@ -656,7 +696,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                           </span>
                         </td>
                         <td className="p-3 text-[#4A443F] dark:text-[#D6CEC3] align-top">
-                          {a.reasoning}
+                          <CitedText text={a.reasoning} citations={citations} />
                         </td>
                       </tr>
                     ))}
@@ -677,7 +717,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                   {factChecks.map((fc, i) => (
                     <div key={i} className="p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#1A1816] space-y-1">
                       <div className="flex items-center justify-between gap-2 font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                        <span>{fc.publisher || fc.publisher_site || "not stated"}</span>
+                        <span>{numberLabel(fc.url)}{fc.publisher || fc.publisher_site || "not stated"}</span>
                         <span className="text-[10px] font-mono">Rating: {fc.textual_rating || "not stated"}</span>
                       </div>
                       {fc.claim_text && (
@@ -706,10 +746,13 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                 {sources.map((s, i) => (
                   <div key={i} className="p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#1A1816] space-y-1">
                     <div className="flex items-center justify-between font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
-                      <span>{s.publisher}</span>
+                      <span>{numberLabel(s.url)}{s.publisher}</span>
                       <span className="text-[10px] text-[#7D756D] font-mono">{s.domain}</span>
                     </div>
-                    <span className="text-[10px] font-mono text-[#7D756D] block">{originLabel(s.origin)}</span>
+                    <span className="text-[10px] font-mono text-[#7D756D] block">
+                      {originLabel(s.origin)}
+                      {s.source_type ? ` | type: ${s.source_type}` : ""}
+                    </span>
                     <p className="text-[11px] text-[#5C554E] dark:text-[#A8A095] line-clamp-2">
                       {s.snippet}
                     </p>
