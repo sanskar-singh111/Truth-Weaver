@@ -369,6 +369,9 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
 
   // A fallback response is the server's non-answer: no model produced a verdict or scores
   const isFallback = Boolean(result.is_fallback);
+  // No evidence was retrieved, so the server did not ask any model
+  const noEvidence = isFallback && result.fallback_reason === "no_evidence";
+  const adjustment = result.verdict_adjustment;
   const confidence = scores.overall_confidence_percent;
   const hasConfidence = typeof confidence === "number";
 
@@ -407,6 +410,25 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const citations = result.citations || [];
   const citationNumberByUrl = new Map<string, number>();
   for (const c of citations) citationNumberByUrl.set(c.url, c.number);
+  // Source type, assigned by the server from the domain. Social media is marked out because
+  // it cannot be used as proof.
+  const sourceTypeChip = (type?: string) =>
+    type ? (
+      <span
+        className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+          type === "social media"
+            ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+            : "bg-[#F4F1EC] dark:bg-neutral-800 text-[#5C554E] dark:text-neutral-300 border-[#E6E1DA] dark:border-[#2C2824]"
+        }`}
+        title={
+          type === "social media"
+            ? "Assigned from the domain. A social media post can show a claim is circulating but is not accepted as proof."
+            : "Assigned from the source's domain using a fixed list. It is not a quality rating."
+        }
+      >
+        {type}
+      </span>
+    ) : null;
   const citationBadge = (url?: string) => {
     const n = url ? citationNumberByUrl.get(url) : undefined;
     return n === undefined ? null : (
@@ -438,6 +460,7 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
             <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded border bg-[#F4F1EC] dark:bg-neutral-800 text-[#2D2A26] dark:text-[#EDE8E1] border-[#E6E1DA] dark:border-[#2C2824]">
               Rating: {fc.textual_rating || "not stated"}
             </span>
+            {sourceTypeChip(fc.source_type)}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
             <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
@@ -518,7 +541,7 @@ Takeaway: ${ov.takeaway}`;
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {isFallback ? "NOT CHECKED" : heroTheme.label}
+                {noEvidence ? "UNVERIFIED" : isFallback ? "NOT CHECKED" : heroTheme.label}
               </h2>
               {hasConfidence && (
                 <span className="text-xl sm:text-2xl font-bold font-mono text-white/90">
@@ -534,8 +557,12 @@ Takeaway: ${ov.takeaway}`;
             </div>
 
             <p className="text-xs sm:text-sm font-medium text-white/80">
-              {isFallback
+              {noEvidence
+                ? "No evidence could be retrieved for this claim, so no model was asked."
+                : isFallback
                 ? "No model answered. This is not a fact-check result."
+                : adjustment
+                ? `Shown as Unverified by the evidence rule. The model answered ${adjustment.original_verdict}.`
                 : hasConfidence
                 ? `${confidence}% confidence, as reported by the model`
                 : "The model did not report a confidence score"}
@@ -580,6 +607,25 @@ Takeaway: ${ov.takeaway}`;
           </button>
         </div>
       </motion.div>
+
+      {/* The server changed the model's verdict: say what it was and why */}
+      {adjustment && (
+        <div
+          id="verdict-adjustment"
+          className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <div className="space-y-1">
+            <span className="font-bold uppercase tracking-wider text-[11px] block">
+              Verdict downgraded from {adjustment.original_verdict} to Unverified
+            </span>
+            <p className="leading-relaxed">{adjustment.reason}</p>
+            <p className="leading-relaxed">
+              The model&apos;s own text and scores below are unchanged and should be read with that in mind.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* 2. Pipeline overview card with the node graph (directly below hero banner) */}
       <div className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-3">
@@ -1136,6 +1182,7 @@ Takeaway: ${ov.takeaway}`;
                           ? `retrieved${src.retrieved_via ? ` via ${retrievedViaLabel[src.retrieved_via] || src.retrieved_via}` : ""}`
                           : "model-cited, link not checked"}
                       </span>
+                      {sourceTypeChip(src.source_type)}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
                       {(src.publisher || src.domain) && <span>Publisher: {src.publisher || src.domain}</span>}

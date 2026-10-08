@@ -103,6 +103,8 @@ export interface EngineHealthInfo {
   tavily_keys_available: number;
   serpapi_keys_available: number;
   factcheck_configured?: boolean;
+  // 2 or 3 when the FORCE_TIER testing switch is skipping earlier tiers; otherwise 0
+  force_tier?: number;
   sightengine_configured?: boolean;
   resemble_configured?: boolean;
   ffmpeg_available?: boolean;

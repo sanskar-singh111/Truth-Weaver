@@ -815,6 +815,64 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
 }
 
 // ==============================================================================
+// 3.1 SOURCE TYPES
+// ==============================================================================
+
+// Every source is given a type from its domain, using the fixed lists below. It is a label
+// derived from the URL, not a judgement of the article. A domain on no list is "other".
+type SourceType = "fact-checker" | "news" | "official" | "social media" | "other";
+
+const SOCIAL_MEDIA_DOMAINS = [
+  "facebook.com", "fb.com", "fb.watch", "x.com", "twitter.com", "instagram.com", "threads.net", "tiktok.com",
+  "youtube.com", "youtu.be", "reddit.com", "linkedin.com", "pinterest.com", "tumblr.com", "snapchat.com",
+  "t.me", "telegram.org", "whatsapp.com", "quora.com", "vk.com", "weibo.com", "bsky.app", "mastodon.social",
+  "sharechat.com", "koo.in",
+];
+const FACT_CHECK_DOMAINS = [
+  "snopes.com", "factcheck.org", "politifact.com", "fullfact.org", "leadstories.com", "checkyourfact.com",
+  "truthorfiction.com", "africacheck.org", "factcheck.afp.com", "altnews.in", "boomlive.in", "factly.in",
+  "factcrescendo.com", "vishvasnews.com", "newschecker.in", "factchecker.in", "dfrac.org", "smhoaxslayer.com",
+];
+const OFFICIAL_DOMAINS = [
+  "un.org", "unesco.org", "who.int", "europa.eu", "worldbank.org", "imf.org", "oecd.org", "wto.org",
+  "nato.int", "esa.int", "icj-cij.org", "interpol.int",
+];
+const NEWS_DOMAINS = [
+  "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
+  "wsj.com", "ft.com", "bloomberg.com", "economist.com", "cnn.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com",
+  "npr.org", "pbs.org", "usatoday.com", "latimes.com", "time.com", "aljazeera.com", "dw.com", "france24.com",
+  "cnbc.com", "thehindu.com", "indianexpress.com", "hindustantimes.com", "indiatimes.com", "ndtv.com",
+  "indiatoday.in", "news18.com", "thequint.com", "scroll.in", "thewire.in", "theprint.in", "livemint.com",
+  "firstpost.com", "deccanherald.com", "telegraphindia.com", "business-standard.com", "newsmobile.in",
+  "ptinews.com", "aninews.in", "abc.net.au", "cbc.ca", "straitstimes.com", "scmp.com", "japantimes.co.jp",
+];
+
+function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
+  if (fromFactCheckApi) return "fact-checker";
+  let host = "";
+  let pathName = "";
+  try {
+    const u = new URL(String(rawUrl));
+    host = u.hostname.toLowerCase().replace(/^www\./, "");
+    pathName = u.pathname.toLowerCase();
+  } catch {
+    return "other";
+  }
+  const onDomain = (list: string[]) => list.some((d) => host === d || host.endsWith(`.${d}`));
+
+  // A post on a social platform is social media whoever wrote it, including a fact-checker
+  if (onDomain(SOCIAL_MEDIA_DOMAINS)) return "social media";
+  if (onDomain(FACT_CHECK_DOMAINS) || /fact-?check/.test(host) || /\/(fact-?check|fact-?checker|nm-fact-checker|webqoof)(\/|$)/.test(pathName)) {
+    return "fact-checker";
+  }
+  if (/\.(gov|mil|edu|int)(\.[a-z]{2})?$/.test(host) || /\.(ac|gouv|govt|nic)\.[a-z]{2}$/.test(host) || onDomain(OFFICIAL_DOMAINS)) {
+    return "official";
+  }
+  if (onDomain(NEWS_DOMAINS) || /(^|[.-])news([.-]|$)/.test(host)) return "news";
+  return "other";
+}
+
+// ==============================================================================
 // 3.2 PUBLISHED FACT-CHECKS (Google Fact Check Tools API)
 // ==============================================================================
 
@@ -1551,6 +1609,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - Do not state any fact that none of the numbered sources supports. Names, dates, numbers, places and events must come from a source: if you remember a detail but no source gives it, leave it out. Do not describe what a source says in stronger or more specific terms than the source uses.
 - If the sources do not settle the claim, say so and use "Unverified" or "Mixed".
 - If the user message says no sources were retrieved, and no media is attached, do not assess the claim from memory: set "verdict_label" to "Unverified", say in "takeaway" that no sources were retrieved so the claim could not be checked, and leave "atomic_claims", "incorrect_segments", "relevant_fact_checks" and "sources" empty.
+- Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified".
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
 
 OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
@@ -1649,6 +1708,29 @@ interface Citation {
   url: string;
   publisher: string | null;
   title: string | null;
+  source_type: SourceType;
+}
+
+const DECISIVE_VERDICTS = ["Supported", "Contradicted", "Misleading", "Mixed"];
+
+// Every source number the model's answer cites, like [2] or [1, 4], in any text field
+function citedSourceNumbers(data: any): Set<number> {
+  const texts: unknown[] = [
+    ...Object.values(data?.overall_verdict || {}),
+    data?.scores?.confidence_rationale,
+    ...(Array.isArray(data?.key_points) ? data.key_points : []),
+    ...Object.values(data?.context_limitations_significance || {}),
+    ...(Array.isArray(data?.atomic_claims) ? data.atomic_claims.map((a: any) => a?.reasoning) : []),
+    ...(Array.isArray(data?.text_audit?.incorrect_segments) ? data.text_audit.incorrect_segments.map((seg: any) => seg?.issue) : []),
+  ];
+  const numbers = new Set<number>();
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+      for (const n of match[1].split(",")) numbers.add(Number(n.trim()));
+    }
+  }
+  return numbers;
 }
 
 // The model returns the sources it relied on as { n, stance }. Replace each number with the
@@ -1816,6 +1898,34 @@ function formatVerificationResponse(
     takeaway: textOr(ov.takeaway, NOT_PROVIDED),
     confidence_score: percentOrNull(ov.confidence_score) ?? reportedScores.overall_confidence_percent,
   };
+
+  // Evidence rule: a decisive verdict must cite at least one source that is not social media.
+  // The prompt asks for this; this check enforces it. A verdict that fails is shown as
+  // Unverified, and the response says what the model originally answered and why it changed.
+  let verdictAdjustment: { original_verdict: string; reason: string } | null = null;
+  if (extras.answeredBy && DECISIVE_VERDICTS.includes(reportedVerdict.verdict_label)) {
+    const citations = extras.evidenceGiven?.citations ?? [];
+    const cited = citedSourceNumbers(data);
+    const citedSources = citations.filter((c) => cited.has(c.number));
+    const usable = citedSources.filter((c) => c.source_type !== "social media");
+    if (usable.length === 0) {
+      const original = reportedVerdict.verdict_label;
+      const why =
+        citedSources.length > 0
+          ? `it cited only social media posts (${citedSources.map((c) => `[${c.number}]`).join(", ")}), which can show that a claim is circulating but cannot confirm or refute it`
+          : citations.length > 0
+          ? "it did not cite any of the sources it was given"
+          : "it was given no sources to cite";
+      verdictAdjustment = {
+        original_verdict: original,
+        reason: `The model answered "${original}", but ${why}. A verdict needs at least one cited source that is not social media, so this result is shown as Unverified.`,
+      };
+      reportedVerdict.verdict_label = "Unverified";
+      // Statements the model flagged as false rested on the same unsupported verdict
+      data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
+      console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
+    }
+  }
 
   // Investigative findings breakdown, falling back to the model's own verdict fields
   const ifb = data.investigative_findings_breakdown || {};
@@ -2082,7 +2192,11 @@ function formatVerificationResponse(
     ? (videoThumbnail || mediaPreviewUri || videoUrl)
     : (isImage ? (mediaPreviewUri || unfurled?.mediaUrls?.[0]) : undefined);
 
-  const taggedSources = (sources || []).map((s) => ({ ...s, origin: s.origin === "retrieved" ? "retrieved" : "model-cited" }));
+  const taggedSources = (sources || []).map((s) => ({
+    ...s,
+    origin: s.origin === "retrieved" ? "retrieved" : "model-cited",
+    source_type: classifySourceType(s.url, s.retrieved_via === "google_factcheck"),
+  }));
   // "grounding" describes the live web search only; fact-checks are reported in their own list
   const searchSources = taggedSources.filter((s) => s.retrieved_via === "tavily" || s.retrieved_via === "serpapi");
   const factCheckLookup: FactCheckLookup =
@@ -2102,6 +2216,7 @@ function formatVerificationResponse(
   const firstFactCheckNumber = (extras.evidenceGiven?.search_results ?? 0) + 1;
   const publishedFactChecks = factCheckLookup.items.map((fc, i) => ({
     ...fc,
+    source_type: classifySourceType(fc.url, true),
     addresses_claim:
       modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(firstFactCheckNumber + i) : null,
   }));
@@ -2114,6 +2229,8 @@ function formatVerificationResponse(
     submitted_claim: extras.claimText ?? null,
     is_fallback: Boolean(extras.isFallback),
     fallback_reason: extras.isFallback ? extras.fallbackReason ?? null : null,
+    // Set when the server changed the model's verdict because it broke the evidence rule
+    verdict_adjustment: verdictAdjustment,
     is_video: isVideo,
     video_url: videoUrl,
     raw_video_url: isVideo ? unfurled?.rawVideoUrl : undefined,
@@ -2427,6 +2544,10 @@ function groqReasoningParams(model: string): Record<string, string> {
 // 6. MULTI-TIER CASCADE PIPELINE (Node.js)
 // ==============================================================================
 
+// Testing switch: FORCE_TIER=2 or 3 skips the tiers before it, so a later tier can be
+// exercised on demand. Unset (or 1) runs the normal cascade.
+const FORCE_TIER = [1, 2, 3].includes(Number(process.env.FORCE_TIER)) ? Number(process.env.FORCE_TIER) : 0;
+
 // Models tried by each tier, in order. /api/health reports these same lists to the UI.
 const GEMINI_MODELS = [
   "gemini-3.8-flash",
@@ -2537,7 +2658,7 @@ async function verifyClaimCascade(
     if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
     search.forEach((s, i) => {
-      block += `- [${i + 1}] ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
+      block += `- [${i + 1}] (${classifySourceType(s.url)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
     });
     return block;
   };
@@ -2550,7 +2671,7 @@ async function verifyClaimCascade(
     let block = "\n\nPUBLISHED FACT-CHECKS (retrieved from the Google Fact Check Tools API for this request):\n";
     factChecks.forEach((fc, i) => {
       block +=
-        `- [${firstFactCheckNumber + i}] Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
+        `- [${firstFactCheckNumber + i}] (fact-checker) Publisher: ${fc.publisher ?? "not stated"} | Rating: "${clipText(fc.textual_rating ?? "not stated", 160)}"` +
         ` | Claim reviewed: "${clipText(fc.claim_text ?? "not stated", 240)}"` +
         (fc.claimant ? ` | Claimant: ${clipText(fc.claimant, 80)}` : "") +
         ` | Title: ${clipText(fc.title ?? "not stated", 160)} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
@@ -2662,8 +2783,8 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       snippet_chars: limits.snippetChars,
       // What each [n] in the model's answer refers to
       citations: [
-        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null })),
-        ...factChecks.map((fc, i) => ({ number: firstFactCheckNumber + i, kind: "fact_check", url: fc.url, publisher: fc.publisher, title: fc.title })),
+        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null, source_type: classifySourceType(src.url) })),
+        ...factChecks.map((fc, i) => ({ number: firstFactCheckNumber + i, kind: "fact_check", url: fc.url, publisher: fc.publisher, title: fc.title, source_type: classifySourceType(fc.url, true) })),
       ],
     };
   };
@@ -2679,11 +2800,73 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
       `[Cascade] Finished in ${((Date.now() - startTime) / 1000).toFixed(2)}s (budget ${VERIFY_BUDGET_MS / 1000}s): ${outcome}`
     );
 
+  // Evidence rule: a text claim with no retrieved source and no published fact-check is not
+  // sent to a model at all, because the only thing a model could answer from is its memory.
+  // A request with an uploaded file is exempt: the model may still be shown the file.
+  if (!mediaBuffer && liveSources.length === 0 && factCheckLookup.items.length === 0) {
+    const describeSearch: Record<WebSearchStatus, string> = {
+      ok: "returned results",
+      no_results: "ran and returned nothing",
+      not_configured: "is not configured (no Tavily or SerpAPI key)",
+      skipped_no_claim_text: "was not run because the request had no claim text or post text",
+    };
+    const describeFactCheck: Record<FactCheckLookup["status"], string> = {
+      found: "found entries",
+      none_found: "found no published fact-check",
+      not_configured: "is not configured",
+      skipped_no_claim_text: "was not run because the request had no claim text or post text",
+      error: `failed${factCheckLookup.error ? ` (${factCheckLookup.error})` : ""}`,
+      not_run: "did not run",
+    };
+    const why = `Web search ${describeSearch[searchStatus]}. The Fact Check API ${describeFactCheck[factCheckLookup.status]}.`;
+    console.warn(`[Evidence] No evidence retrieved; skipping every model tier. ${why}`);
+    logOutcome("no evidence retrieved, no model called");
+    return formatVerificationResponse(
+      fingerprint,
+      {
+        overall_verdict: {
+          verdict_label: "Unverified",
+          scope: cleanClaim.slice(0, 160),
+          what_is_confirmed: "Nothing was confirmed. No evidence was retrieved, so no model was asked.",
+          what_is_disputed_or_needs_context: why,
+          what_remains_unknown: "Whether the claim is true. It was not assessed.",
+          takeaway: "No evidence could be retrieved for this claim.",
+        },
+        scores: {
+          claim_support_percent: null,
+          evidence_quality_percent: null,
+          source_independence_percent: null,
+          overall_confidence_percent: null,
+          confidence_rationale: "Not scored: no evidence was retrieved, so no model was asked.",
+        },
+        key_points: ["No evidence could be retrieved for this claim.", why],
+        context_limitations_significance: {
+          limitations: "This app only gives a verdict that rests on retrieved sources. With none, it does not ask a model to answer from memory.",
+        },
+        atomic_claims: [],
+      },
+      [],
+      "No model called (no evidence retrieved)",
+      Number(((Date.now() - startTime) / 1000).toFixed(2)),
+      isMedia,
+      unfurled,
+      mediaBuffer,
+      mediaMime,
+      fileName,
+      forensicsTelemetry,
+      { ...requestExtras, isFallback: true, fallbackReason: "no_evidence" }
+    );
+  }
+
+  if (FORCE_TIER > 1) {
+    console.warn(`[Cascade] FORCE_TIER=${FORCE_TIER}: skipping the tier(s) before Tier ${FORCE_TIER} (testing switch).`);
+  }
+
   // --------------------------------------------------------------------------
   // TIER 1: GOOGLE GEMINI
   // Model first: each model is tried on every key before the next model (see runTier).
   // --------------------------------------------------------------------------
-  if (geminiPool.hasKeys()) {
+  if (geminiPool.hasKeys() && FORCE_TIER <= 1) {
     // What Gemini is actually sent: the uploaded file, else one frame sampled from a linked video
     const geminiMediaInput: ModelMediaInput =
       mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : "none";
@@ -2771,7 +2954,7 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
   // TIER 2: GROQ
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (groqPool.hasKeys() && budgetLeft() > 0) {
+  if (groqPool.hasKeys() && FORCE_TIER <= 2 && budgetLeft() > 0) {
     // Groq is called with text only, so it never receives uploaded or linked media.
     // Size the prompt to the key's per-minute token limit: use as much evidence as still
     // leaves room for the capped JSON answer.
@@ -3064,6 +3247,8 @@ async function startServer() {
       tavily_keys_available: tavilyPool.count(),
       serpapi_keys_available: serpApiPool.count(),
       factcheck_configured: Boolean(GOOGLE_FACTCHECK_API_KEY),
+      // 0 when the cascade runs normally; 2 or 3 when FORCE_TIER is skipping earlier tiers
+      force_tier: FORCE_TIER > 1 ? FORCE_TIER : 0,
       sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),

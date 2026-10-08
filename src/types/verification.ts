@@ -51,6 +51,8 @@ export interface OverallVerdict {
 // "model-cited": written by the model; the link was not fetched or checked.
 export type SourceOrigin = "retrieved" | "model-cited";
 export type SourceStance = "supports" | "refutes" | "neutral" | "unclear";
+// Assigned by the server from the source's domain, using a fixed list. Not a quality rating.
+export type SourceType = "fact-checker" | "news" | "official" | "social media" | "other";
 
 export interface SourceItem {
   id?: string;
@@ -67,6 +69,7 @@ export interface SourceItem {
   retrieved_via?: "tavily" | "serpapi" | "google_factcheck";
   // Present only when the model assigned a stance to this source
   stance?: SourceStance;
+  source_type?: SourceType;
 }
 
 export interface EditorialContext {
@@ -215,6 +218,7 @@ export interface PublishedFactCheck {
   // Whether the answering model judged this article to review the submitted claim.
   // null or missing: no model judged it.
   addresses_claim?: boolean | null;
+  source_type?: SourceType;
 }
 
 // One numbered source as it was shown to the answering model. The model's text cites these
@@ -225,6 +229,7 @@ export interface SourceCitation {
   url: string;
   publisher: string | null;
   title: string | null;
+  source_type?: SourceType;
 }
 
 // Outcome of the Fact Check Tools API lookup. Only "found" and "none_found" mean the API answered.
@@ -243,6 +248,9 @@ export interface VerificationResult {
   // true when no model answered and the server returned its non-answer
   is_fallback?: boolean;
   fallback_reason?: string | null;
+  // Set when the server changed the model's verdict to Unverified because the answer cited
+  // no source other than social media
+  verdict_adjustment?: { original_verdict: string; reason: string } | null;
   grounding?: SearchGrounding;
   published_fact_checks?: PublishedFactCheck[];
   fact_check_lookup?: FactCheckLookup;

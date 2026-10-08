@@ -834,6 +834,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </>
               )}
 
+              {engineHealth?.force_tier ? (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                  Testing switch on: FORCE_TIER={engineHealth.force_tier}, so the tiers before Tier {engineHealth.force_tier} are skipped.
+                </div>
+              ) : null}
+
               {/* MULTI-KEY ROTATION NOTE */}
               <div className="p-3 rounded-xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/50 dark:bg-blue-950/20 text-xs space-y-1.5">
                 <div className="flex items-center gap-1.5 text-blue-900 dark:text-blue-300 font-semibold text-[11px]">

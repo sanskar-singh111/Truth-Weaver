@@ -40,6 +40,11 @@ export function extractIncorrectSegments(
   if (!text || !text.trim()) {
     return { hasInaccuracies: false, segments: [] };
   }
+  // The server set this verdict to Unverified because the model cited no usable source, so
+  // the statements the model flagged rest on the same unsupported answer
+  if (result.verdict_adjustment) {
+    return { hasInaccuracies: false, segments: [] };
+  }
 
   const ov = result.data.overall_verdict;
   const isOverallSupported = ov.verdict_label === "Supported";
