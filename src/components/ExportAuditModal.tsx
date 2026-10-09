@@ -236,7 +236,7 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
                       <span className="text-sm font-bold text-[#2D2A26] dark:text-white">
                         {isFallback ? "Not checked (no model answered)" : ov.verdict_label}
                       </span>
-                      {!isFallback && typeof scores.overall_confidence_percent === "number" && (
+                      {!isFallback && !result.verdict_adjustment && typeof scores.overall_confidence_percent === "number" && (
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
                           {scores.overall_confidence_percent}% model confidence
                         </span>

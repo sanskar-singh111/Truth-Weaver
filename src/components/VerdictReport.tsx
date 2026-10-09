@@ -374,6 +374,9 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const adjustment = result.verdict_adjustment;
   const confidence = scores.overall_confidence_percent;
   const hasConfidence = typeof confidence === "number";
+  // After a downgrade the confidence belongs to the model's original verdict, not to
+  // "Unverified", so it is shown only in the downgrade notice
+  const showConfidence = hasConfidence && !adjustment;
 
   const social = result.data.social_context || result.social_context;
   const inspection = result.media_inspection;
@@ -496,6 +499,8 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const handleCopySummary = () => {
     const verdictLine = isFallback
       ? "NOT CHECKED (no model answered)"
+      : adjustment
+      ? `UNVERIFIED (downgraded: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})`
       : `${ov.verdict_label.toUpperCase()} (${hasConfidence ? `${confidence}% model confidence` : "confidence not provided"})`;
     const textToCopy = `VERIFICATION RESULT
 Request ID: ${result.fingerprint}
@@ -514,7 +519,7 @@ Takeaway: ${ov.takeaway}`;
     { label: "Claim Support", value: scores.claim_support_percent },
     { label: "Evidence Quality", value: scores.evidence_quality_percent },
     { label: "Source Independence", value: scores.source_independence_percent },
-    { label: "Overall Confidence", value: scores.overall_confidence_percent },
+    { label: "Overall Confidence", value: scores.overall_confidence_percent, inNotice: Boolean(adjustment) },
   ];
 
   const extraScores = [
@@ -543,7 +548,7 @@ Takeaway: ${ov.takeaway}`;
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                 {noEvidence ? "UNVERIFIED" : isFallback ? "NOT CHECKED" : heroTheme.label}
               </h2>
-              {hasConfidence && (
+              {showConfidence && (
                 <span className="text-xl sm:text-2xl font-bold font-mono text-white/90">
                   {confidence}%
                 </span>
@@ -562,7 +567,7 @@ Takeaway: ${ov.takeaway}`;
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
                 : adjustment
-                ? `Shown as Unverified by the evidence rule. The model answered ${adjustment.original_verdict}.`
+                ? "Shown as Unverified by the evidence rule. See the notice below."
                 : hasConfidence
                 ? `${confidence}% confidence, as reported by the model`
                 : "The model did not report a confidence score"}
@@ -619,6 +624,10 @@ Takeaway: ${ov.takeaway}`;
             <span className="font-bold uppercase tracking-wider text-[11px] block">
               Verdict downgraded from {adjustment.original_verdict} to Unverified
             </span>
+            <p id="verdict-adjustment-original" className="leading-relaxed">
+              Model&apos;s original answer: <strong>{adjustment.original_verdict}</strong>
+              {hasConfidence ? `, with ${confidence}% confidence (the model's own estimate)` : ", with no confidence score reported"}.
+            </p>
             <p className="leading-relaxed">{adjustment.reason}</p>
             <p className="leading-relaxed">
               The model&apos;s own text and scores below are unchanged and should be read with that in mind.
@@ -664,7 +673,11 @@ Takeaway: ${ov.takeaway}`;
               <span className="text-[11px] text-[#7D756D] dark:text-[#9E9589] font-medium block">
                 {sc.label}
               </span>
-              {typeof sc.value === "number" ? (
+              {sc.inNotice ? (
+                <p className="text-sm font-mono my-1 text-[#A8A095] dark:text-neutral-500">
+                  See downgrade notice
+                </p>
+              ) : typeof sc.value === "number" ? (
                 <>
                   <p className="text-2xl font-bold font-mono my-1 text-[#2D2A26] dark:text-[#EDE8E1]">
                     {sc.value}%

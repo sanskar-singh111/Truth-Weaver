@@ -628,7 +628,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const ov = item.data?.overall_verdict;
                     const verdict = item.is_fallback ? "Not checked" : ov?.verdict_label || "Unverified";
                     const scope = ov?.scope || "(no claim text)";
-                    const confidence = item.data?.scores?.overall_confidence_percent;
+                    // Not shown for a downgraded verdict: the score was for the model's original answer
+                    const confidence = item.verdict_adjustment ? null : item.data?.scores?.overall_confidence_percent;
                     const fingerprint = item.fingerprint || "unrecorded";
 
                     return (

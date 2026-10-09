@@ -126,7 +126,10 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       telemetry: [
         { label: "Request ID", value: result.fingerprint ? result.fingerprint.slice(0, 16) + "..." : "Not provided" },
         { label: "Verdict", value: isFallback ? "Not checked" : ov.verdict_label },
-        { label: "Confidence (model)", value: percent(scores.overall_confidence_percent) },
+        {
+          label: "Confidence (model)",
+          value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
+        },
         { label: "Claim", value: ov.scope },
       ],
       footnote: `Total request time: ${result.duration_seconds}s`,
@@ -163,7 +166,10 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
         { label: "Claim Support", value: percent(scores.claim_support_percent) },
         { label: "Evidence Quality", value: percent(scores.evidence_quality_percent) },
         { label: "Source Independence", value: percent(scores.source_independence_percent) },
-        { label: "Overall Confidence", value: percent(scores.overall_confidence_percent) },
+        {
+          label: "Overall Confidence",
+          value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
+        },
       ],
       targetSectionId: "section-model-scores",
     },

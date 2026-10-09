@@ -720,16 +720,18 @@ const SEARCH_HEDGE_DELAY_MS = 3_000;
 // Once one provider has results, how long to wait for the other if it is already running
 const SEARCH_GRACE_MS = 1_000;
 
-// Alternates the two lists (first list leading) and drops duplicate URLs
+// Alternates the two lists (first list leading) and drops duplicates: the same normalized URL,
+// or a near-identical title on the same site. The first copy seen is the one kept.
 function mergeSearchResults(first: any[], second: any[], maxResults: number): any[] {
   const merged: any[] = [];
-  const seen = new Set<string>();
   for (let i = 0; i < Math.max(first.length, second.length) && merged.length < maxResults; i++) {
     for (const item of [first[i], second[i]]) {
-      if (!item || merged.length >= maxResults) continue;
-      const key = urlKey(item.url) || item.url;
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
+      if (!item || !item.url || merged.length >= maxResults) continue;
+      const duplicateOf = merged.find((kept) => isSameSource(kept, item));
+      if (duplicateOf) {
+        console.log(`[Search] Dropped duplicate source ${item.url} (same article as ${duplicateOf.url}).`);
+        continue;
+      }
       merged.push(item);
     }
   }
@@ -765,7 +767,7 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
   if (!hasTavily) {
     const serp = await startSerp();
     console.log(`[Search] Used SerpAPI because no Tavily key is configured. ${describe(serp)}.`);
-    return serp.results.slice(0, maxResults);
+    return mergeSearchResults(serp.results, [], maxResults);
   }
 
   const tavilyCall = startTavily();
@@ -775,7 +777,7 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     // Tavily settled within the hedge delay
     if (early.results.length >= SEARCH_MIN_RESULTS || !hasSerp) {
       console.log(`[Search] Used Tavily only. ${describe(early)}; SerpAPI ${hasSerp ? "was not called" : "has no key"}.`);
-      return early.results.slice(0, maxResults);
+      return mergeSearchResults(early.results, [], maxResults);
     }
     const why = early.error && early.results.length === 0 ? `Tavily failed (${early.error})` : `Tavily returned only ${early.results.length} result(s)`;
     console.log(`[Search] Starting SerpAPI at ${elapsed()} because ${why}.`);
@@ -788,7 +790,7 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
   if (!hasSerp) {
     const tavily = await tavilyCall;
     console.log(`[Search] Used Tavily only (no SerpAPI key to hedge with). ${describe(tavily)}.`);
-    return tavily.results.slice(0, maxResults);
+    return mergeSearchResults(tavily.results, [], maxResults);
   }
   console.log(`[Search] Starting SerpAPI at ${elapsed()} because Tavily has not answered yet.`);
   const serpCall = startSerp();
@@ -801,14 +803,14 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     // The first to settle had nothing, so the other one is the only hope
     const second = await otherCall;
     console.log(`[Search] ${describe(first)}. Used ${second.provider}. ${describe(second)}.`);
-    return second.results.slice(0, maxResults);
+    return mergeSearchResults(second.results, [], maxResults);
   }
 
   const second = await Promise.race([otherCall, sleep(SEARCH_GRACE_MS)]);
   if (!second) {
     cancelOther.abort();
     console.log(`[Search] Used ${first.provider} only. ${describe(first)}; ${otherName} did not finish within the ${SEARCH_GRACE_MS / 1000}s grace period and was dropped.`);
-    return first.results.slice(0, maxResults);
+    return mergeSearchResults(first.results, [], maxResults);
   }
   console.log(`[Search] Used ${first.provider}${second.results.length > 0 ? ` + ${second.provider}` : " only"}. ${describe(first)}; ${describe(second)} (within the grace period).`);
   return mergeSearchResults(first.results, second.results, maxResults);
@@ -844,7 +846,11 @@ const NEWS_DOMAINS = [
   "cnbc.com", "thehindu.com", "indianexpress.com", "hindustantimes.com", "indiatimes.com", "ndtv.com",
   "indiatoday.in", "news18.com", "thequint.com", "scroll.in", "thewire.in", "theprint.in", "livemint.com",
   "firstpost.com", "deccanherald.com", "telegraphindia.com", "business-standard.com", "newsmobile.in",
-  "ptinews.com", "aninews.in", "abc.net.au", "cbc.ca", "straitstimes.com", "scmp.com", "japantimes.co.jp",
+  "ptinews.com", "aninews.in", "india.com", "zeenews.india.com", "timesofindia.indiatimes.com", "thehansindia.com",
+  "aajtak.in", "bhaskar.com", "jagran.com", "amarujala.com", "abplive.com", "livehindustan.com", "news24online.com",
+  "oneindia.com", "tribuneindia.com", "newindianexpress.com", "freepressjournal.in", "outlookindia.com",
+  "economictimes.com", "financialexpress.com", "moneycontrol.com", "republicworld.com", "wionews.com",
+  "dnaindia.com", "mid-day.com", "siasat.com", "thestatesman.com", "abc.net.au", "cbc.ca", "straitstimes.com", "scmp.com", "japantimes.co.jp",
 ];
 
 function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
@@ -948,8 +954,10 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
       const reviews: any[] = Array.isArray(claim?.claimReview) ? claim.claimReview : [];
       for (const review of reviews) {
         const reviewUrl = text(review?.url);
-        if (!reviewUrl || !/^https?:\/\//i.test(reviewUrl) || seenUrls.has(reviewUrl)) continue;
-        seenUrls.add(reviewUrl);
+        if (!reviewUrl || !/^https?:\/\//i.test(reviewUrl)) continue;
+        const reviewKey = urlKey(reviewUrl) || reviewUrl;
+        if (seenUrls.has(reviewKey)) continue;
+        seenUrls.add(reviewKey);
         items.push({
           publisher: text(review?.publisher?.name) ?? text(review?.publisher?.site),
           publisher_site: text(review?.publisher?.site),
@@ -1761,15 +1769,82 @@ function textOr(value: unknown, fallback: string): string {
 }
 
 // Comparable form of a URL, or "" when the string is not a plausible web address
+// Query parameters that track where a visitor came from and do not change the page
+const TRACKING_PARAM =
+  /^(utm_.*|fbclid|gclid|gclsrc|dclid|msclkid|yclid|twclid|igshid|mc_cid|mc_eid|_ga|_gl|ref|ref_src|ref_url|cid|cmpid|ito|ocid|smid|ncid|spm|taid|amp|outputtype|guccounter|guce_referrer|guce_referrer_sig)$/i;
+
+// Comparison key for a URL: host without www./m./amp. prefixes, path without AMP or index
+// suffixes, tracking parameters and the fragment dropped. Used only to match links; the URL
+// shown to the reader is never rewritten.
 function urlKey(rawUrl: unknown): string {
   if (typeof rawUrl !== "string" || !/^https?:\/\//i.test(rawUrl.trim())) return "";
   try {
     const u = new URL(rawUrl.trim());
     if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(u.hostname)) return "";
-    return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}${u.search}`.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/^((www|m|mobile|amp)\.)+/, "");
+    const path = u.pathname
+      .toLowerCase()
+      .replace(/\/index\.(html?|php)$/, "")
+      .replace(/\/+$/, "")
+      .replace(/(\/amp|\.amp)$/, "")
+      .replace(/^\/amp(?=\/)/, "");
+    const params = Array.from(u.searchParams.entries())
+      .filter(([name]) => !TRACKING_PARAM.test(name))
+      .map(([name, value]) => `${name.toLowerCase()}=${value.toLowerCase()}`)
+      .sort();
+    return `${host}${path}${params.length > 0 ? `?${params.join("&")}` : ""}`;
   } catch {
     return "";
   }
+}
+
+// The part of a host that names the site: "edition.cnn.com" and "amp.cnn.com" are both "cnn.com"
+function siteOf(rawUrl: unknown): string {
+  try {
+    const labels = new URL(String(rawUrl)).hostname.toLowerCase().split(".");
+    const twoPartSuffix = labels.length >= 3 && labels[labels.length - 1].length === 2 && /^(co|com|org|net|gov|ac|edu)$/.test(labels[labels.length - 2]);
+    return labels.slice(twoPartSuffix ? -3 : -2).join(".");
+  } catch {
+    return "";
+  }
+}
+
+// A title reduced to its words, without a trailing site name ("... | CNN") or a search
+// engine's cut-off marker ("...")
+function titleWords(rawTitle: unknown): string[] {
+  let title = String(rawTitle ?? "").normalize("NFKC").toLowerCase().replace(/(\.{3}|\u2026)\s*$/, "");
+  const parts = title.split(/\s+[|\u2013\u2014-]\s+/);
+  if (parts.length > 1 && parts[parts.length - 1].split(/\s+/).length <= 4) title = parts.slice(0, -1).join(" ");
+  return title.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+const TITLE_MATCH_MIN_WORDS = 5;
+const TITLE_MATCH_MIN_OVERLAP = 0.85;
+
+// Near-identical titles: one is the other cut short, or they share almost all their words.
+// Short titles are never matched this way, since they are too easy to share by chance.
+function titlesNearlyIdentical(a: unknown, b: unknown): boolean {
+  const wordsA = titleWords(a);
+  const wordsB = titleWords(b);
+  const [shorter, longer] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+  if (shorter.length < TITLE_MATCH_MIN_WORDS) return false;
+  // The last word may itself be cut short ("... south pole o...")
+  const lastIndex = shorter.length - 1;
+  if (shorter.every((word, i) => longer[i] === word || (i === lastIndex && longer[i]?.startsWith(word)))) return true;
+  const setA = new Set(wordsA);
+  const setB = new Set(wordsB);
+  const shared = Array.from(setA).filter((word) => setB.has(word)).length;
+  return shared / (setA.size + setB.size - shared) >= TITLE_MATCH_MIN_OVERLAP;
+}
+
+// Two entries are the same source when their normalized URLs match or, failing that, when
+// they are on the same site with near-identical titles.
+function isSameSource(a: { url?: unknown; title?: unknown }, b: { url?: unknown; title?: unknown }): boolean {
+  const keyA = urlKey(a.url);
+  const keyB = urlKey(b.url);
+  if (keyA && keyA === keyB) return true;
+  const site = siteOf(a.url);
+  return site !== "" && site === siteOf(b.url) && titlesNearlyIdentical(a.title, b.title);
 }
 
 /**
@@ -2521,10 +2596,19 @@ const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
   { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2 },
 ];
 
-// Rough token count without a tokenizer. Real prompts measured 3.9 to 4.1 characters per
-// token on Groq; 3.6 keeps a margin on the high side.
+// Rough token count without a tokenizer, by script. English prompts measured 3.9 to 4.1
+// characters per token on Groq; 3.6 keeps a margin on the high side. Devanagari and other
+// non-Latin text costs far more: one logged prompt with about 200 Hindi characters used
+// roughly 140 to 340 tokens more than its length at the English ratio would give, which is
+// 0.6 to 1.4 characters per token. Those characters are counted as one token each.
+const LATIN_CHARS_PER_TOKEN = 3.6;
+const NON_LATIN_CHARS_PER_TOKEN = 1;
 function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 3.6);
+  let nonLatin = 0;
+  // Everything past Latin Extended-B: Devanagari, other Indic scripts, CJK, Arabic, Cyrillic,
+  // typographic punctuation and emoji
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 0x024f) nonLatin++;
+  return Math.ceil((text.length - nonLatin) / LATIN_CHARS_PER_TOKEN + nonLatin / NON_LATIN_CHARS_PER_TOKEN);
 }
 
 function clipText(text: unknown, maxChars: number): string {
@@ -2622,7 +2706,7 @@ async function verifyClaimCascade(
   }
 
   // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together
-  const [liveSources, factCheckLookup] = await Promise.all([
+  const [searchResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
@@ -2632,11 +2716,19 @@ async function verifyClaimCascade(
     ),
   ]);
 
+  // A search result that is one of the published fact-checks is listed once, as the fact-check
+  const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
+  const liveSources = searchResults.filter((s) => {
+    const duplicate = factCheckKeys.has(urlKey(s.url));
+    if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
+    return !duplicate;
+  });
+
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"
     : !searchConfigured
     ? "not_configured"
-    : liveSources.length > 0
+    : searchResults.length > 0
     ? "ok"
     : "no_results";
 

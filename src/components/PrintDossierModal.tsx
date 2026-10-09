@@ -26,8 +26,16 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   const isFallback = Boolean(result.is_fallback);
   const confidenceScore = typeof scores?.overall_confidence_percent === "number" ? scores.overall_confidence_percent : null;
   const verdictText = isFallback ? "NOT CHECKED" : ov.verdict_label;
+  const downgraded = Boolean(result.verdict_adjustment);
+  const originalAnswerText = result.verdict_adjustment
+    ? `Model's original answer: ${result.verdict_adjustment.original_verdict}${
+        confidenceScore !== null ? `, with ${confidenceScore}% confidence (the model's own estimate)` : ", with no confidence score reported"
+      }.`
+    : "";
   const confidenceText = isFallback
     ? "no model answered"
+    : downgraded
+    ? "downgraded, see notice"
     : confidenceScore !== null
     ? `${confidenceScore}% model confidence`
     : "confidence not provided";
@@ -292,13 +300,13 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}</div>
     <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
-    <div><strong>MODEL CONFIDENCE:</strong><br>${isFallback ? "Not scored (no model answered)" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
+    <div><strong>MODEL CONFIDENCE:</strong><br>${isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
   </div>
 
   ${adjustment ? `
   <div class="section">
     <div class="card" style="border-color: #f57f17; background: #fff8e1;">
-      <strong>Verdict downgraded from ${esc(adjustment.original_verdict)} to Unverified.</strong> ${esc(adjustment.reason)}
+      <strong>Verdict downgraded from ${esc(adjustment.original_verdict)} to Unverified.</strong> ${esc(originalAnswerText)} ${esc(adjustment.reason)}
     </div>
   </div>
   ` : ""}
@@ -571,7 +579,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 
           {adjustment && (
             <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-              <strong>Verdict downgraded from {adjustment.original_verdict} to Unverified.</strong> {adjustment.reason}
+              <strong>Verdict downgraded from {adjustment.original_verdict} to Unverified.</strong> {originalAnswerText} {adjustment.reason}
             </div>
           )}
 
