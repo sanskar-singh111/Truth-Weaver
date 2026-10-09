@@ -242,6 +242,9 @@ export const ClaimForm: React.FC<ClaimFormProps> = ({
                 </span>
               )}
             </div>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              Uploaded files are sent to Google Gemini and Sightengine for analysis.
+            </p>
           </div>
         </div>
 

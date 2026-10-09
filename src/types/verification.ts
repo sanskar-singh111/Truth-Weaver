@@ -86,14 +86,29 @@ export interface ContextLimitationsSignificance {
   significance?: string;
 }
 
-// Facts about an image. Only the file fields are ever filled in, and only for an uploaded
-// file; the server has no EXIF, C2PA, dimension, or perceptual-hash check, so those are null.
+// EXIF tags read from an uploaded image. A null tag is absent from the file.
+export interface ImageExif {
+  // read: the file was parsed (tags may still be absent). error: it could not be parsed.
+  status: "read" | "error";
+  camera_make: string | null;
+  camera_model: string | null;
+  date_taken: string | null;
+  // Whether the file carries a GPS position. The coordinates themselves are never sent.
+  gps_present: boolean | null;
+  error?: string | null;
+}
+
+// Facts about an image, filled in only for an uploaded file: size and SHA-256 of the bytes,
+// pixel dimensions, and EXIF. The server has no C2PA or perceptual-hash check, so those are null.
 export interface ImageForensics {
   file_name?: string | null;
   mime_type?: string | null;
   file_size_bytes?: number | null;
   sha256?: string | null;
   dimensions?: { width: number; height: number } | string | null;
+  // null when no file was uploaded, so there was nothing to read
+  exif?: ImageExif | null;
+  // One-line summary of `exif`
   exif_data?: string | null;
   content_credentials_c2pa?: string | null;
   perceptual_hash?: string | null;
@@ -153,6 +168,12 @@ export interface VideoForensics {
     deepfake_score_percent?: number | null;
     manipulation_status?: string;
     details?: string | null;
+  };
+  // Uploaded files only: Sightengine calls made for this request and the operations it
+  // reported for them. null where nothing was counted.
+  sightengine_usage?: {
+    checks: number | null;
+    operations: number | null;
   };
 }
 

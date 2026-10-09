@@ -10,3 +10,6 @@ coverage/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Local test media (never commit)
+test-media/

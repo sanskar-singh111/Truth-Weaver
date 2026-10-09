@@ -219,7 +219,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       statusBadge: !hasMedia ? "N/A (NO MEDIA)" : anySensorMeasured ? "MEASURED" : "NOT CHECKED",
       statusColor: hasMedia && anySensorMeasured ? GREEN_BADGE : NEUTRAL_BADGE,
       description:
-        "AI-generation and deepfake scores from Sightengine and a synthetic-voice score from Resemble AI. They run only when configured and only on media reachable by URL.",
+        "AI-generation and deepfake scores from Sightengine and a synthetic-voice score from Resemble AI. They run only when configured. Sightengine checks uploaded files and linked media; Resemble AI only checks media reachable by URL. Detectors make mistakes: a high score is a signal, not proof.",
       telemetry: [
         { label: "Visual status", value: sensors?.manipulation_status || "Not checked" },
         {
@@ -247,7 +247,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
         : "NOT CHECKED",
       statusColor: hasMedia && (c2pa.state === "present" || fileMeta?.sha256) ? GREEN_BADGE : NEUTRAL_BADGE,
       description:
-        "For an uploaded file the server computes its size and SHA-256. It does not read C2PA content credentials or EXIF metadata.",
+        "For an uploaded file the server computes its size and SHA-256, and for an image reads its EXIF camera, date and GPS-presence tags. It does not read C2PA content credentials.",
       telemetry: [
         { label: "SHA-256 of file", value: fileMeta?.sha256 ? fileMeta.sha256.slice(0, 16) + "..." : "Not computed" },
         { label: "C2PA credentials", value: c2pa.text },

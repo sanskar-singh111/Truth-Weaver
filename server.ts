@@ -8,6 +8,8 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import os from "os";
+import exifr from "exifr";
+import { imageSize } from "image-size";
 
 const execFileAsync = promisify(execFile);
 
@@ -1042,6 +1044,10 @@ export interface VisualForensicsResult {
   temporal_breakdown: TemporalBreakdownItem[];
   peak_frame_buffer?: Buffer;
   raw_response?: any;
+  // Uploaded files only: how many check.json calls were made for this request, and the
+  // operations Sightengine reported for them (null when it reported none)
+  sightengine_checks?: number;
+  sightengine_operations?: number | null;
 }
 
 export interface AcousticForensicsResult {
@@ -1140,9 +1146,10 @@ function isLikelyVideoUrl(url?: string | null): boolean {
   );
 }
 
-async function extractFrameWithFfmpeg(videoUrl: string, seconds: number): Promise<Buffer | null> {
+// `videoUrl` is anything ffmpeg can open: a URL, or the path of an uploaded file on disk
+async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir: string = os.tmpdir()): Promise<Buffer | null> {
   if (!FFMPEG_BIN) return null;
-  const tmpFile = path.join(os.tmpdir(), `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
+  const tmpFile = path.join(outDir, `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
   try {
     await execFileAsync(FFMPEG_BIN, [
       "-ss", String(seconds),
@@ -1175,20 +1182,18 @@ function parseFrameRate(rate?: string): number | null {
 }
 
 /**
- * Reads the real container/stream metadata of an uploaded video with ffprobe.
+ * Reads the real container/stream metadata of a video file with ffprobe.
  * Returns null when ffprobe is not installed or cannot read the file.
  */
-async function probeUploadedVideo(buffer: Buffer): Promise<MediaProbe | null> {
+async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
   if (!FFPROBE_BIN) {
     console.log("[Media] ffprobe not found; uploaded video metadata left unmeasured.");
     return null;
   }
-  const tmpFile = path.join(os.tmpdir(), `truth_probe_${Date.now()}_${Math.random().toString(36).slice(2)}`);
   try {
-    await fs.promises.writeFile(tmpFile, buffer);
     const { stdout } = await execFileAsync(
       FFPROBE_BIN,
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", tmpFile],
+      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath],
       { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
     );
     const info = JSON.parse(stdout);
@@ -1209,8 +1214,6 @@ async function probeUploadedVideo(buffer: Buffer): Promise<MediaProbe | null> {
   } catch (e: any) {
     console.warn(`[Media] ffprobe failed on the uploaded video: ${e.message}`);
     return null;
-  } finally {
-    try { await fs.promises.unlink(tmpFile); } catch {}
   }
 }
 
@@ -1556,6 +1559,451 @@ export async function analyze_acoustic_forensics(media_url?: string | null): Pro
 }
 
 // ==============================================================================
+// 3.6 UPLOADED MEDIA: SIGHTENGINE CHECKS ON THE FILE ITSELF, AND LOCAL METADATA
+// ==============================================================================
+
+// Sightengine counts usage in operations. Its FAQ ("What is an operation?") prices the genai
+// and deepfake models at 5 operations each per image, so one check.json call with both is
+// documented as 10, and a video costs that once per frame checked. The free plan allows 2,000
+// operations a month, 500 a day and 1 request a second. At the default of 4 frames an
+// uploaded video is documented as 40 operations: 12 videos a day, 50 a month.
+// The count logged and returned for a request is the one Sightengine itself reports.
+const SIGHTENGINE_CHECK_URL = "https://api.sightengine.com/1.0/check.json";
+const SIGHTENGINE_MODELS = "genai,deepfake";
+const SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK = 10;
+const SIGHTENGINE_MAX_VIDEO_FRAMES = Math.min(10, envMs("SIGHTENGINE_MAX_VIDEO_FRAMES", 4));
+// Calls are spaced out to stay under the free plan's 1 request a second
+const SIGHTENGINE_MIN_INTERVAL_MS = 1100;
+const SIGHTENGINE_CALL_TIMEOUT_MS = 15_000;
+// Sightengine's advice after an HTTP 429 is to wait 4 seconds before trying again
+const SIGHTENGINE_THROTTLE_RETRY_MS = 4_000;
+// Longest the checks on one upload may take, so the model tiers keep most of the time budget
+const UPLOAD_SENSOR_BUDGET_MS = 45_000;
+
+const SIGHTENGINE_KEYS_MISSING = "Sightengine keys are not set (SIGHTENGINE_API_USER and SIGHTENGINE_API_SECRET).";
+const SIGHTENGINE_CHECKED = "Checked by Sightengine";
+
+// Image formats sent to Sightengine as they are, keyed by the format read from the file's
+// bytes. Anything else is converted to JPEG first: HEIC is not on Sightengine's list of
+// accepted formats, and a GIF is billed once per frame.
+const SIGHTENGINE_DIRECT_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  tiff: "image/tiff",
+};
+
+// What was read locally from an uploaded image. Nothing here leaves the server except as
+// shown: GPS coordinates are never kept, only whether the file carries them.
+export interface ImageMetadata {
+  // Container format detected from the file's bytes, not from its name or MIME type
+  format: string | null;
+  dimensions: { width: number; height: number } | null;
+  // read: the file was parsed for EXIF (any tag may still be absent). error: it could not be parsed.
+  exif_status: "read" | "error";
+  camera_make: string | null;
+  camera_model: string | null;
+  date_taken: string | null;
+  gps_present: boolean | null;
+  error: string | null;
+}
+
+// EXIF text is written by whoever made or edited the file: keep it short and printable
+function cleanMetadataText(value: unknown, maxChars: number): string | null {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return clean ? clean.slice(0, maxChars) : null;
+}
+
+// EXIF dates are "YYYY:MM:DD HH:MM:SS" in the camera's local time, with the zone in a
+// separate optional tag. Reported as written, never converted to another zone.
+function formatExifDate(raw: unknown, offset: unknown): string | null {
+  const text = cleanMetadataText(raw, 40);
+  if (!text) return null;
+  const m = text.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return text;
+  // Cameras with no clock set write zeros
+  if (m[1] === "0000") return null;
+  const zone = cleanMetadataText(offset, 10);
+  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}${zone && /^[+-]\d{2}:\d{2}$/.test(zone) ? ` ${zone}` : " (no time zone recorded)"}`;
+}
+
+/**
+ * Reads an uploaded image's pixel dimensions (image-size) and its EXIF camera make, model and
+ * date taken (exifr), from the bytes in memory. For GPS only the presence of a position is
+ * recorded; the coordinates are discarded here and never logged or returned.
+ */
+async function readImageMetadata(buffer: Buffer): Promise<ImageMetadata> {
+  const meta: ImageMetadata = {
+    format: null,
+    dimensions: null,
+    exif_status: "read",
+    camera_make: null,
+    camera_model: null,
+    date_taken: null,
+    gps_present: null,
+    error: null,
+  };
+  try {
+    const size = imageSize(buffer);
+    meta.format = typeof size.type === "string" ? size.type : null;
+    if (Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0) {
+      meta.dimensions = { width: size.width, height: size.height };
+    }
+  } catch (e: any) {
+    console.warn(`[Media] Could not read the uploaded image's dimensions: ${describeSensorError(e)}`);
+  }
+  try {
+    const tags = await exifr.parse(buffer, {
+      pick: ["Make", "Model", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude"],
+      reviveValues: false,
+      translateValues: false,
+    });
+    meta.camera_make = cleanMetadataText(tags?.Make, 80);
+    meta.camera_model = cleanMetadataText(tags?.Model, 80);
+    meta.date_taken = formatExifDate(tags?.DateTimeOriginal ?? tags?.CreateDate, tags?.OffsetTimeOriginal);
+    meta.gps_present = tags?.GPSLatitude != null || tags?.GPSLongitude != null;
+  } catch (e: any) {
+    meta.exif_status = "error";
+    meta.error = describeSensorError(e);
+    console.warn(`[Media] Could not read EXIF from the uploaded image: ${meta.error}`);
+  }
+  return meta;
+}
+
+// Runs `fn` with a private temp directory and removes the directory and everything in it afterwards
+async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "truth_upload_"));
+  try {
+    return await fn(dir);
+  } finally {
+    await fs.promises
+      .rm(dir, { recursive: true, force: true })
+      .catch((e: any) => console.warn(`[Media] Could not delete temp directory ${dir}: ${e.message}`));
+  }
+}
+
+/**
+ * Converts the first frame of an image to JPEG with ffmpeg. Returns null when ffmpeg is missing,
+ * fails, or produces a picture of a different size (a HEIC decoded as a single tile, say).
+ */
+async function convertImageToJpeg(buffer: Buffer, expected: ImageMetadata["dimensions"]): Promise<Buffer | null> {
+  const ffmpeg = FFMPEG_BIN;
+  if (!ffmpeg) return null;
+  return withTempDir(async (dir) => {
+    const source = path.join(dir, "upload");
+    const target = path.join(dir, "converted.jpg");
+    try {
+      await fs.promises.writeFile(source, buffer);
+      await execFileAsync(ffmpeg, ["-v", "error", "-i", source, "-frames:v", "1", "-q:v", "2", "-y", target], { timeout: 10_000 });
+      const jpeg = await fs.promises.readFile(target);
+      if (expected) {
+        // Chroma subsampling can round an odd side down by one pixel
+        const got = imageSize(jpeg);
+        const close = (a: number, b: number) => Math.abs(a - b) <= 1;
+        const same = close(got.width, expected.width) && close(got.height, expected.height);
+        const rotated = close(got.width, expected.height) && close(got.height, expected.width);
+        if (!same && !rotated) {
+          console.warn(`[Media] JPEG conversion gave ${got.width}x${got.height}, expected ${expected.width}x${expected.height}; not using it.`);
+          return null;
+        }
+      }
+      return jpeg;
+    } catch (e: any) {
+      console.warn(`[Media] Could not convert the uploaded image to JPEG: ${describeSensorError(e)}`);
+      return null;
+    }
+  });
+}
+
+// Calls made to Sightengine for one request, and the operations it reported for them
+interface SightengineUsage {
+  checks: number;
+  operations: number | null;
+  unreported: number;
+}
+
+interface SightengineCheck {
+  ai: number | null;
+  deepfake: number | null;
+  // Why there is no score at all; null when at least one score came back
+  error: string | null;
+}
+
+let sightengineNextSlotAt = 0;
+// Hands out start times at least SIGHTENGINE_MIN_INTERVAL_MS apart, across all requests
+async function sightengineSlot(): Promise<void> {
+  const now = Date.now();
+  const startAt = Math.max(now, sightengineNextSlotAt);
+  sightengineNextSlotAt = startAt + SIGHTENGINE_MIN_INTERVAL_MS;
+  if (startAt > now) await new Promise((resolve) => setTimeout(resolve, startAt - now));
+}
+
+/**
+ * Sends one image (an uploaded picture, or a frame of an uploaded video) to Sightengine's
+ * check.json as multipart "media". Never throws: a failure comes back as `error`, with no score.
+ */
+async function sightengineCheckUpload(
+  image: Buffer,
+  mime: string,
+  name: string,
+  deadlineAt: number,
+  usage: SightengineUsage
+): Promise<SightengineCheck> {
+  const failed = (error: string): SightengineCheck => ({
+    ai: null,
+    deepfake: null,
+    // Sightengine does not echo credentials, but nothing it sends back should be able to leak them
+    error: error.split(SIGHTENGINE_API_SECRET).join("[secret]").split(SIGHTENGINE_API_USER).join("[user]").replace(/\s+/g, " ").slice(0, 240),
+  });
+
+  for (let attempt = 1; ; attempt++) {
+    await sightengineSlot();
+    const timeoutMs = Math.min(SIGHTENGINE_CALL_TIMEOUT_MS, deadlineAt - Date.now());
+    if (timeoutMs <= 0) return failed("Ran out of time before this check could be sent");
+
+    try {
+      const form = new FormData();
+      form.append("media", new Blob([image], { type: mime }), name);
+      form.append("models", SIGHTENGINE_MODELS);
+      form.append("api_user", SIGHTENGINE_API_USER);
+      form.append("api_secret", SIGHTENGINE_API_SECRET);
+
+      usage.checks++;
+      const resp = await fetch(SIGHTENGINE_CHECK_URL, { method: "POST", body: form, signal: AbortSignal.timeout(timeoutMs) });
+      const body: any = await resp.json().catch(() => null);
+      if (typeof body?.request?.operations === "number") {
+        usage.operations = (usage.operations ?? 0) + body.request.operations;
+      } else {
+        usage.unreported++;
+      }
+
+      if (resp.status === 429 && attempt === 1 && deadlineAt - Date.now() > SIGHTENGINE_THROTTLE_RETRY_MS + 2000) {
+        console.warn(`[Sightengine] HTTP 429 (throttled); retrying once in ${SIGHTENGINE_THROTTLE_RETRY_MS / 1000}s.`);
+        sightengineNextSlotAt = Date.now() + SIGHTENGINE_THROTTLE_RETRY_MS;
+        continue;
+      }
+      if (!resp.ok || body?.status !== "success") {
+        const why = body?.error
+          ? `${body.error.type ?? "error"}: ${body.error.message ?? "no message"}`
+          : "no error detail in the response";
+        return failed(`Sightengine HTTP ${resp.status} (${why})`);
+      }
+      const { ai, deepfake } = sightengineScores(body);
+      return ai === null && deepfake === null
+        ? failed("Sightengine answered without an AI-generated or deepfake score")
+        : { ai, deepfake, error: null };
+    } catch (err: any) {
+      return failed(`Sightengine request failed (${describeSensorError(err)})`);
+    }
+  }
+}
+
+interface UploadedMediaAnalysis {
+  visual: VisualForensicsResult;
+  // ffprobe output, uploaded videos only
+  probe: MediaProbe | null;
+  // Dimensions and EXIF, uploaded images only
+  imageMetadata: ImageMetadata | null;
+}
+
+async function analyzeUploadedImage(
+  buffer: Buffer,
+  mime: string | undefined,
+  deadlineAt: number,
+  usage: SightengineUsage
+): Promise<UploadedMediaAnalysis> {
+  const imageMetadata = await readImageMetadata(buffer);
+  const done = (visual: VisualForensicsResult): UploadedMediaAnalysis => ({ visual, probe: null, imageMetadata });
+
+  if (!imageMetadata.format && !mime?.startsWith("image/")) {
+    return done(
+      visualNotMeasured("Not checked (not an image or video)", {
+        detail: `Sightengine checks images and video frames. This file's type is ${mime || "unknown"}.`,
+      })
+    );
+  }
+  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
+    return done(visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING }));
+  }
+
+  const format = imageMetadata.format ?? (mime === "image/jpeg" ? "jpg" : mime?.slice("image/".length) || "unknown");
+  let toSend = buffer;
+  let sendMime = SIGHTENGINE_DIRECT_TYPES[format];
+  let note: string | undefined;
+  if (!sendMime) {
+    const label = format.toUpperCase();
+    const jpeg = await convertImageToJpeg(buffer, imageMetadata.dimensions);
+    if (!jpeg) {
+      return done(
+        visualNotMeasured("Not checked (image format not accepted)", {
+          detail: `Sightengine is not sent ${label} files as they are, and ${FFMPEG_BIN ? "ffmpeg could not convert this one to JPEG" : "ffmpeg was not found to convert it to JPEG"}.`,
+        })
+      );
+    }
+    toSend = jpeg;
+    sendMime = "image/jpeg";
+    note =
+      format === "gif"
+        ? "Only the first frame of the GIF was checked, converted to JPEG with ffmpeg (Sightengine bills a GIF once per frame)."
+        : `The ${label} file was converted to JPEG with ffmpeg before the check, because ${label} is not on Sightengine's list of accepted formats.`;
+  }
+
+  // The original file name stays here: Sightengine is sent the bytes under a generic name
+  const check = await sightengineCheckUpload(toSend, sendMime, `upload.${sendMime === "image/jpeg" ? "jpg" : format}`, deadlineAt, usage);
+  if (check.error) return done(visualNotMeasured(SENSOR_ERROR, { detail: check.error }));
+
+  return done({
+    checked: true,
+    ai_generated_score: check.ai,
+    deepfake_score: check.deepfake,
+    manipulation_status: SIGHTENGINE_CHECKED,
+    detail: note,
+    frames_analyzed: 1,
+    peak_ai_percent: check.ai,
+    detected_timestamps: [],
+    temporal_breakdown: [],
+  });
+}
+
+// Timestamps to sample from an uploaded video: evenly spread, one per equal slice of its length
+function uploadFrameTimestamps(durationSeconds: number | null): number[] {
+  const count = SIGHTENGINE_MAX_VIDEO_FRAMES;
+  const raw = durationSeconds
+    ? Array.from({ length: count }, (_, i) => (durationSeconds * (i + 0.5)) / count)
+    : // Length unknown (no ffprobe): early timestamps. One past the end simply yields no frame.
+      [0, 2, 5, 10].slice(0, count);
+  return Array.from(new Set(raw.map((t) => Number(t.toFixed(1)))));
+}
+
+async function analyzeUploadedVideo(
+  buffer: Buffer,
+  fileName: string | undefined,
+  deadlineAt: number,
+  usage: SightengineUsage
+): Promise<UploadedMediaAnalysis> {
+  // The upload is written to a temp file because ffprobe and ffmpeg read from disk. The file
+  // and every frame cut from it live in one directory that is removed when this returns.
+  return withTempDir(async (dir) => {
+    const extension = fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i)?.[0].toLowerCase() ?? ".bin";
+    const videoPath = path.join(dir, `upload${extension}`);
+    await fs.promises.writeFile(videoPath, buffer);
+
+    const probe = await probeVideoFile(videoPath);
+    const done = (visual: VisualForensicsResult): UploadedMediaAnalysis => ({ visual, probe, imageMetadata: null });
+
+    if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
+      return done(visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING }));
+    }
+    if (!FFMPEG_BIN) {
+      return done(
+        visualNotMeasured("Not checked (ffmpeg not found)", {
+          detail: "ffmpeg is needed to sample frames from an uploaded video, and it was not found on this server.",
+        })
+      );
+    }
+
+    const timestamps = uploadFrameTimestamps(probe?.duration_seconds ?? null);
+    const frames = (
+      await Promise.all(timestamps.map(async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(videoPath, seconds, dir) })))
+    ).filter((f): f is { seconds: number; buffer: Buffer } => Boolean(f.buffer && f.buffer.length > 1000));
+    if (frames.length === 0) {
+      return done(
+        visualNotMeasured("Not checked (no frame could be sampled)", {
+          detail: "ffmpeg could not extract a frame from the uploaded video.",
+        })
+      );
+    }
+    console.log(`[Sightengine] Uploaded video: checking ${frames.length} frame(s) at ${frames.map((f) => `${f.seconds.toFixed(1)}s`).join(", ")}.`);
+
+    // One frame at a time: the free plan allows 1 request a second
+    const scored: TemporalBreakdownItem[] = [];
+    const failures: string[] = [];
+    for (const frame of frames) {
+      const timestamp = `${frame.seconds.toFixed(1)}s`;
+      const check = await sightengineCheckUpload(frame.buffer, "image/jpeg", "frame.jpg", deadlineAt, usage);
+      if (check.ai === null) {
+        failures.push(`${timestamp}: ${check.error ?? "no AI-generated score returned"}`);
+        // A failure before any frame has been scored is a fault of the account or the service,
+        // not of one frame, so the remaining calls are not spent on it
+        if (scored.length === 0) break;
+        continue;
+      }
+      scored.push({
+        timestamp,
+        ai_generated: check.ai,
+        deepfake: check.deepfake,
+        frame_url: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
+      });
+    }
+
+    if (scored.length === 0) {
+      return done(visualNotMeasured(SENSOR_ERROR, { detail: `No sampled frame was scored. ${failures[0]}` }));
+    }
+
+    const peakAi = Math.max(...scored.map((f) => f.ai_generated));
+    const deepfakes = scored.map((f) => f.deepfake).filter((d): d is number => d !== null);
+    return done({
+      checked: true,
+      ai_generated_score: peakAi,
+      deepfake_score: deepfakes.length > 0 ? Math.max(...deepfakes) : null,
+      manipulation_status: `${SIGHTENGINE_CHECKED} (highest of ${scored.length} sampled frame${scored.length === 1 ? "" : "s"})`,
+      detail:
+        failures.length > 0
+          ? `${failures.length} of ${frames.length} sampled frame(s) were not scored (${failures[0]}).`
+          : undefined,
+      frames_analyzed: scored.length,
+      peak_ai_percent: peakAi,
+      detected_timestamps: [],
+      temporal_breakdown: scored,
+    });
+  });
+}
+
+/**
+ * Checks an uploaded file: Sightengine on the image itself (or on frames sampled from the
+ * video), plus what can be read locally (image dimensions and EXIF, or ffprobe for a video).
+ * Never throws. Logs the Sightengine operations the request used.
+ */
+async function analyzeUploadedMedia(
+  buffer: Buffer,
+  mime: string | undefined,
+  fileName: string | undefined,
+  isVideo: boolean
+): Promise<UploadedMediaAnalysis> {
+  const usage: SightengineUsage = { checks: 0, operations: null, unreported: 0 };
+  const deadlineAt = Date.now() + UPLOAD_SENSOR_BUDGET_MS;
+  let analysis: UploadedMediaAnalysis;
+  try {
+    analysis = isVideo
+      ? await analyzeUploadedVideo(buffer, fileName, deadlineAt, usage)
+      : await analyzeUploadedImage(buffer, mime, deadlineAt, usage);
+  } catch (err: any) {
+    console.warn(`[Sightengine] Upload check failed: ${describeSensorError(err)}`);
+    analysis = {
+      visual: visualNotMeasured(SENSOR_ERROR, { detail: `The upload could not be checked (${describeSensorError(err)})` }),
+      probe: null,
+      imageMetadata: null,
+    };
+  }
+  analysis.visual.sightengine_checks = usage.checks;
+  analysis.visual.sightengine_operations = usage.operations;
+
+  if (usage.checks === 0) {
+    console.log(`[Sightengine] Operations used for this request: 0 (no check was sent: ${analysis.visual.manipulation_status}).`);
+  } else {
+    console.log(
+      `[Sightengine] Operations used for this request: ${usage.operations ?? "not reported by Sightengine"} ` +
+        `(${usage.checks} check.json call(s) with models ${SIGHTENGINE_MODELS}; documented cost ${SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK} per successful call` +
+        `${usage.unreported > 0 ? `; ${usage.unreported} response(s) carried no operations count` : ""}).`
+    );
+  }
+  return analysis;
+}
+
+// ==============================================================================
 // 4. FACT-CHECK SYSTEM PROMPT
 // ==============================================================================
 
@@ -1619,6 +2067,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - If the user message says no sources were retrieved, and no media is attached, do not assess the claim from memory: set "verdict_label" to "Unverified", say in "takeaway" that no sources were retrieved so the claim could not be checked, and leave "atomic_claims", "incorrect_segments", "relevant_fact_checks" and "sources" empty.
 - Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified".
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
+- A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
 OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
 
@@ -1694,6 +2143,8 @@ interface ResponseExtras {
   claimText?: string;
   // ffprobe metadata of an uploaded video (null when ffprobe is missing or failed)
   mediaProbe?: MediaProbe | null;
+  // Dimensions and EXIF read from an uploaded image (null when no image was uploaded)
+  imageMetadata?: ImageMetadata | null;
   // What media, if any, was attached to the request the answering model received
   modelMediaInput?: ModelMediaInput;
   // Display name of the model that produced `data`; omitted when no model answered
@@ -2115,17 +2566,42 @@ function formatVerificationResponse(
     mediaPreviewUri = `data:${mediaMime};base64,${mediaBuffer.toString("base64")}`;
   }
 
-  // Image facts: only what was computed from the uploaded bytes. This server has no EXIF
-  // reader, C2PA validator, dimension probe, or perceptual hash, so those stay null. For an
-  // image that was only linked (never downloaded), every field is null.
+  // Image facts: only what was computed or read from the uploaded bytes. This server has no
+  // C2PA validator or perceptual hash, so those stay null. For an image that was only linked
+  // (never downloaded), every field is null.
   if (isImage) {
+    const meta = uploadedBytes ? extras.imageMetadata ?? null : null;
+    // One-line summary of the EXIF fields below, for places that show a single value
+    const exifSummary = !meta
+      ? null
+      : meta.exif_status === "error"
+      ? `Could not be read (${meta.error ?? "unknown error"})`
+      : [
+          meta.camera_make || meta.camera_model ? `Camera: ${[meta.camera_make, meta.camera_model].filter(Boolean).join(" ")}` : null,
+          meta.date_taken ? `Taken: ${meta.date_taken}` : null,
+          meta.gps_present ? "GPS location present" : null,
+        ]
+          .filter(Boolean)
+          .join(" | ") || "No camera, date or GPS tags in the file";
     data.image_forensics = {
       file_name: uploadedBytes ? fileName || null : null,
       mime_type: uploadedBytes ? mediaMime || null : null,
       file_size_bytes: uploadedBytes ? uploadedBytes.length : null,
       sha256: uploadedSha256,
-      dimensions: null,
-      exif_data: null,
+      dimensions: meta?.dimensions ?? null,
+      // null: no uploaded file to read. Otherwise each field is what the file holds (null = tag absent).
+      exif: meta
+        ? {
+            status: meta.exif_status,
+            camera_make: meta.camera_make,
+            camera_model: meta.camera_model,
+            date_taken: meta.date_taken,
+            // Presence only. The coordinates are never read into the response.
+            gps_present: meta.gps_present,
+            error: meta.error,
+          }
+        : null,
+      exif_data: exifSummary,
       content_credentials_c2pa: null,
       perceptual_hash: null,
       manipulation_status: null,
@@ -2226,6 +2702,12 @@ function formatVerificationResponse(
       deepfake_score_percent: visual?.deepfake_score ?? null,
       manipulation_status: manipulationStatus,
       details: visual?.detail ?? null,
+    },
+    // Uploaded files only: check.json calls made and the operations Sightengine reported for
+    // them. null where nothing was counted (linked media) or Sightengine reported no count.
+    sightengine_usage: {
+      checks: visual?.sightengine_checks ?? null,
+      operations: visual?.sightengine_operations ?? null,
     },
   };
 
@@ -2781,25 +3263,26 @@ async function verifyClaimCascade(
     (detectedUrl && !detectedUrl.includes("twitter.com") && !detectedUrl.includes("x.com") && /\.(mp4|webm|mov|jpg|jpeg|png)(\?.*)?$/i.test(detectedUrl) ? detectedUrl : undefined) ||
     unfurled?.mediaUrls?.find((u) => /^https?:\/\//i.test(u)) ||
     null;
-  // The sensors only take a media URL. When a file was uploaded, that file is the media under
-  // review, so readings for some other linked asset must not be reported against it.
+  // A linked asset is checked by URL. When a file was uploaded, that file is the media under
+  // review, so it is checked itself and readings for some other linked asset are not taken.
   const targetForensicMediaUrl = mediaBuffer ? null : linkedMediaUrl;
 
   const isUploadedVideo = Boolean(
     mediaBuffer && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
   );
 
-  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? "Uploaded file (sensors take URLs only)" : "Text Claim (Bypassing)")}`);
-  const [sensedVisual, sensedAcoustic, mediaProbe] = await Promise.all([
+  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : "image"} file` : "Text Claim (Bypassing)")}`);
+  const [sensedVisual, sensedAcoustic, uploadAnalysis] = await Promise.all([
     analyze_visual_forensics(targetForensicMediaUrl, unfurled?.videoDurationSeconds),
     analyze_acoustic_forensics(targetForensicMediaUrl),
-    isUploadedVideo && mediaBuffer ? probeUploadedVideo(mediaBuffer) : Promise.resolve(null),
+    mediaBuffer ? analyzeUploadedMedia(mediaBuffer, mediaMime, fileName, isUploadedVideo) : Promise.resolve(null),
   ]);
+  const mediaProbe = uploadAnalysis?.probe ?? null;
+  const imageMetadata = uploadAnalysis?.imageMetadata ?? null;
 
-  // An uploaded file is unchecked by the sensors, which is not the same thing as "not applicable"
-  const uploadUnchecked = Boolean(mediaBuffer);
-  const visualForensicData = uploadUnchecked ? visualNotMeasured(SENSOR_UPLOAD_UNSUPPORTED) : sensedVisual;
-  const acousticForensicData = uploadUnchecked
+  const visualForensicData = uploadAnalysis ? uploadAnalysis.visual : sensedVisual;
+  // Resemble AI takes a media URL only, so the audio of an uploaded video is not checked
+  const acousticForensicData = uploadAnalysis
     ? acousticNotMeasured(isUploadedVideo ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_NO_AUDIO)
     : sensedAcoustic;
 
@@ -2808,15 +3291,53 @@ async function verifyClaimCascade(
     acoustic: acousticForensicData,
   };
 
+  // Detector scores and file metadata, given to the model as evidence and labelled as
+  // automated signals. GPS is passed as present / absent only.
   const measured = (score: number | null) => (score !== null ? `${score}%` : "Not measured");
-  const hardSensorBlock = `\n\nHARD SENSOR TELEMETRY (Empirical AI/Deepfake Measurements - DO NOT HALLUCINATE OR CONTRADICT):
-- Evaluated Media Target: ${targetForensicMediaUrl || (mediaBuffer ? "Uploaded file (not sent to sensors)" : "N/A - Text Claim")}
-- Sightengine AI-Generated Visual Score: ${measured(visualForensicData.ai_generated_score)}
-- Sightengine Deepfake Visual Score: ${measured(visualForensicData.deepfake_score)}
-- Measured Visual Manipulation Status: "${visualForensicData.manipulation_status}"
-${visualForensicData.temporal_breakdown.length > 0 ? `- Temporal Sampling Breakdown: ${visualForensicData.temporal_breakdown.map((t) => `${t.timestamp}: ${t.ai_generated}% AI`).join(", ")}\n` : ""}${visualForensicData.detected_timestamps.length > 0 ? `- Spliced Synthetic Keyframe Timestamps: ${visualForensicData.detected_timestamps.join(", ")}\n` : ""}- Resemble AI Synthetic Audio Probability: ${measured(acousticForensicData.synthetic_probability_percent)}
-- Measured Voice Clone Likelihood: "${acousticForensicData.voice_clone_likelihood}"
-CRITICAL MANDATE: Keep your findings consistent with these readings, and do not repeat them in your JSON answer (the server attaches them itself). A reading that is "Not measured" or "Not checked" is not evidence of authenticity: never describe the media as authentic, unaltered, or forensically verified because of it.\n`;
+  const hasAnyMedia = Boolean(mediaBuffer || targetForensicMediaUrl);
+  const signalLines: string[] = [];
+  if (hasAnyMedia) {
+    signalLines.push(
+      `- Media checked: ${targetForensicMediaUrl || `Uploaded ${isUploadedVideo ? "video" : "image"} file`}`,
+      `- Sightengine AI-generated score${isUploadedVideo ? " (highest sampled frame)" : ""}: ${measured(visualForensicData.ai_generated_score)}`,
+      `- Sightengine deepfake score${isUploadedVideo ? " (highest sampled frame)" : ""}: ${measured(visualForensicData.deepfake_score)}`,
+      `- Sightengine status: "${visualForensicData.manipulation_status}"${!visualForensicData.checked && visualForensicData.detail ? ` (${visualForensicData.detail})` : ""}`
+    );
+    if (visualForensicData.temporal_breakdown.length > 0) {
+      signalLines.push(
+        `- Per-frame Sightengine scores: ${visualForensicData.temporal_breakdown
+          .map((t) => `${t.timestamp}: AI-generated ${t.ai_generated}%, deepfake ${t.deepfake === null ? "not measured" : `${t.deepfake}%`}`)
+          .join("; ")}`
+      );
+    }
+    if (visualForensicData.detected_timestamps.length > 0) {
+      signalLines.push(`- Frames scoring 70% or higher: ${visualForensicData.detected_timestamps.join(", ")}`);
+    }
+    signalLines.push(
+      `- Resemble AI synthetic-voice score: ${measured(acousticForensicData.synthetic_probability_percent)} ("${acousticForensicData.voice_clone_likelihood}")`
+    );
+    if (imageMetadata) {
+      const tag = (value: string | null) => (value ? `"${value}"` : "not in the file");
+      signalLines.push(
+        `- Image dimensions (read from the file): ${imageMetadata.dimensions ? `${imageMetadata.dimensions.width}x${imageMetadata.dimensions.height} px` : "Not measured"}`
+      );
+      signalLines.push(
+        imageMetadata.exif_status === "error"
+          ? "- EXIF metadata: could not be read"
+          : `- EXIF metadata (stored in the file): camera make ${tag(imageMetadata.camera_make)}, camera model ${tag(imageMetadata.camera_model)}, date taken ${tag(imageMetadata.date_taken)}, GPS location ${imageMetadata.gps_present ? "present (coordinates withheld)" : "not in the file"}`
+      );
+    }
+    if (mediaProbe) {
+      const na = "not measured";
+      signalLines.push(
+        `- Video file (read with ffprobe): duration ${mediaProbe.duration_seconds !== null ? `${mediaProbe.duration_seconds}s` : na}, resolution ${mediaProbe.resolution ?? na}, frame rate ${mediaProbe.fps !== null ? `${mediaProbe.fps} fps` : na}, codec ${mediaProbe.codec ?? na}, audio track ${mediaProbe.has_audio === null ? na : mediaProbe.has_audio ? "present" : "none"}`
+      );
+    }
+  }
+  const automatedSignalsBlock = hasAnyMedia
+    ? `\n\nAUTOMATED SIGNALS (machine readings of the media, produced by detectors and file parsers for this request. They are evidence to weigh, not proof):\n${signalLines.join("\n")}\n` +
+      `How to use them: detectors make mistakes in both directions. A high score is a signal that the media may be AI-generated or manipulated, not proof of it, and a low score does not show the media is authentic. EXIF metadata is stored in the file and can be edited or removed, so missing tags prove nothing. A reading that is "Not measured" or "Not checked" is not evidence of anything. When a detector score was measured, say what it was in one of your "key_points", calling it an automated signal and not proof. Do not add sensor or metadata fields to your JSON (the server attaches the readings itself).\n`
+    : "\n\nAUTOMATED SIGNALS: none. This request has no media, so no detector or file check was run.\n";
 
   // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
   // receives, so a model that was sent no media is never asked to "analyze the attached media".
@@ -2856,17 +3377,21 @@ CRITICAL MANDATE: Keep your findings consistent with these readings, and do not 
         prompt += `\n\nMEDIA ACCESS: One still frame sampled from the video is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`;
       } else {
         prompt += `\n\nMEDIA ACCESS: The media is NOT attached to this request. You cannot see or hear it. Do not describe, transcribe, or assess its content, and do not state or imply that it was inspected.`;
+        if (visualForensicData.checked) {
+          // The detector did run on the media, so its reading is still evidence for this model
+          prompt += ` The detector scores under AUTOMATED SIGNALS were measured on that media by Sightengine, not by you: report them as instructed there.`;
+        }
       }
     }
 
     const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits);
     // Said outright, so a model with nothing to cite does not fall back on its memory
     const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
-    return prompt + evidence + noSources + hardSensorBlock;
+    return prompt + evidence + noSources + automatedSignalsBlock;
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, mediaProbe, factCheckLookup, searchStatus };
+  const requestExtras = { claimText: cleanClaim, mediaProbe, imageMetadata, factCheckLookup, searchStatus };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {

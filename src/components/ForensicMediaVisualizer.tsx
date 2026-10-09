@@ -16,12 +16,11 @@ import {
   Eye,
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
+import { DETECTOR_CAVEAT, NOT_IN_FILE, NOT_MEASURED, imageMetadataFacts, sightengineUsageText } from "../lib/mediaFacts";
 
 interface ForensicMediaVisualizerProps {
   result: VerificationResult;
 }
-
-const NOT_MEASURED = "Not measured";
 
 function formatBytes(bytes?: number | null): string {
   if (typeof bytes !== "number") return NOT_MEASURED;
@@ -32,8 +31,8 @@ function formatBytes(bytes?: number | null): string {
 
 /**
  * Media panel for an image or video claim. It shows only what the server measured or read:
- * file facts, Sightengine / Resemble AI sensor readings, and sampled frames. A value that
- * was not measured is shown as "Not measured", never as a default.
+ * file facts and metadata, Sightengine / Resemble AI sensor readings, and sampled frames. A
+ * value that was not measured is shown as "Not measured", never as a default.
  */
 export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = ({ result }) => {
   const isVideo = result.is_video === true;
@@ -146,6 +145,14 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const voiceScore = sensors?.acoustic_analysis?.synthetic_probability_percent ?? null;
   const temporalFrames = sensors?.temporal_breakdown || [];
   const anySensorMeasured = Boolean(sensors?.visual_checked || sensors?.acoustic_checked);
+  const visualChecked = Boolean(sensors?.visual_checked);
+  const visualStatus = sensors?.visual_analysis?.manipulation_status || sensors?.manipulation_status;
+  const visualDetails = sensors?.visual_analysis?.details;
+  const acousticDetails = sensors?.acoustic_analysis?.details;
+  const sightengineUsage = sightengineUsageText(sensors);
+  // Under a score: the sensor's status, or for a checked file why this one score is missing
+  const visualScoreStatus = (score: number | null) =>
+    visualChecked && score === null ? "Sightengine returned no score for this" : visualStatus;
 
   const fileFacts: Array<{ label: string; value: string; mono?: boolean }> = isVideo
     ? [
@@ -166,6 +173,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         { label: "File name", value: imgMeta?.file_name || NOT_MEASURED },
         { label: "Type", value: imgMeta?.mime_type || NOT_MEASURED },
         { label: "Size", value: formatBytes(imgMeta?.file_size_bytes) },
+        ...imageMetadataFacts(imgMeta),
         { label: "SHA-256 of file", value: imgMeta?.sha256 || NOT_MEASURED, mono: true },
       ];
 
@@ -178,7 +186,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
       ? "Duration and resolution are as reported by the post's API. The video file itself was not downloaded or probed."
       : "The video was linked, not uploaded, so no file facts were read."
     : imgMeta?.sha256
-    ? "Computed from the uploaded bytes."
+    ? "Size and SHA-256 computed from the uploaded bytes; dimensions and EXIF tags read from the file on this server. EXIF is stored in the file and can be edited or removed. GPS coordinates are never shown, only whether the file carries a location."
     : "The image was linked, not uploaded, so no file facts were computed.";
 
   return (
@@ -361,7 +369,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               <span className="text-[#7D756D] dark:text-neutral-400 block text-[10px]">{fact.label}</span>
               <span
                 className={`block ${fact.mono ? "font-mono text-[11px] break-all" : "font-mono truncate"} ${
-                  fact.value === NOT_MEASURED
+                  fact.value === NOT_MEASURED || fact.value === NOT_IN_FILE
                     ? "text-[#A8A095] dark:text-neutral-500"
                     : "text-[#2D2A26] dark:text-[#EDE8E1]"
                 }`}
@@ -376,8 +384,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{fileFactsSource}</p>
         {!isVideo && (
           <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
-            Not checked by this app: EXIF metadata, C2PA content credentials, image dimensions, perceptual hash,
-            error-level analysis.
+            Not checked by this app: C2PA content credentials, perceptual hash, error-level analysis.
           </p>
         )}
         {isVideo && (
@@ -414,13 +421,13 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               icon={<Scan className="w-3 h-3 text-sky-500" />}
               label="Sightengine AI-generated"
               score={aiScore}
-              status={sensors.visual_analysis?.manipulation_status || sensors.manipulation_status}
+              status={visualScoreStatus(aiScore)}
             />
             <SensorScore
               icon={<Activity className="w-3 h-3 text-purple-500" />}
               label="Sightengine deepfake"
               score={deepfakeScore}
-              status={sensors.visual_analysis?.manipulation_status || sensors.manipulation_status}
+              status={visualScoreStatus(deepfakeScore)}
             />
             {isVideo && (
               <SensorScore
@@ -432,9 +439,27 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             )}
           </div>
 
-          {(sensors.visual_analysis?.details || sensors.acoustic_analysis?.details) && (
+          {/* Why Sightengine has no reading, when it has none */}
+          {!visualChecked && visualDetails && (
+            <p className="text-[11px] text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed">
+              <span className="font-semibold">Sightengine: not checked.</span> {visualDetails}
+            </p>
+          )}
+          {((visualChecked && visualDetails) || acousticDetails) && (
             <p className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400 leading-relaxed">
-              {[sensors.visual_analysis?.details, sensors.acoustic_analysis?.details].filter(Boolean).join(" | ")}
+              {[visualChecked ? visualDetails : null, acousticDetails].filter(Boolean).join(" | ")}
+            </p>
+          )}
+
+          {visualChecked && (
+            <p className="text-[11px] text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>{DETECTOR_CAVEAT}</span>
+            </p>
+          )}
+          {sightengineUsage && (
+            <p className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400">
+              Sightengine operations used for this request: {sightengineUsage}
             </p>
           )}
 

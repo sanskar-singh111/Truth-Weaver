@@ -165,6 +165,10 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
           </button>
         </div>
       </form>
+
+      <p className="text-center text-[11px] text-[#7D756D] dark:text-neutral-400">
+        Uploaded files are sent to Google Gemini and Sightengine for analysis.
+      </p>
     </div>
   );
 };

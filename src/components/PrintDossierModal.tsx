@@ -3,6 +3,7 @@ import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriang
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { DETECTOR_CAVEAT, imageMetadataFacts, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -93,6 +94,30 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       label: "Sightengine deepfake score",
       value: percentOrUnmeasured(sensors?.visual_analysis?.deepfake_score_percent),
     });
+    if (sensors?.visual_analysis?.details) {
+      mediaRows.push({
+        label: sensors.visual_checked ? "Sightengine note" : "Why Sightengine did not check it",
+        value: sensors.visual_analysis.details,
+      });
+    }
+    if (sensors?.temporal_breakdown && sensors.temporal_breakdown.length > 0) {
+      mediaRows.push({
+        label: "Sightengine scores per sampled frame",
+        value: sensors.temporal_breakdown
+          .map((f) => `${f.timestamp}: AI-generated ${f.ai_generated}%, deepfake ${typeof f.deepfake === "number" ? `${f.deepfake}%` : NOT_MEASURED.toLowerCase()}`)
+          .join("; "),
+      });
+    }
+    if (sensors?.visual_checked) {
+      mediaRows.push({ label: "About detector scores", value: DETECTOR_CAVEAT });
+    }
+    const usageText = sightengineUsageText(sensors);
+    if (usageText) {
+      mediaRows.push({ label: "Sightengine operations used", value: usageText });
+    }
+    if (!result.is_video) {
+      mediaRows.push(...imageMetadataFacts(imgMeta));
+    }
     if (result.is_video) {
       mediaRows.push({ label: "Voice sensor status", value: sensors?.voice_clone_likelihood || "Not checked" });
       mediaRows.push({
