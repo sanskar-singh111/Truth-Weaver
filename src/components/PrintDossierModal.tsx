@@ -3,7 +3,7 @@ import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriang
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { DETECTOR_CAVEAT, imageMetadataFacts, sightengineUsageText } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, imageMetadataFacts, isMediaCheck, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -26,14 +26,18 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   const scores = data.scores;
   const isFallback = Boolean(result.is_fallback);
   const confidenceScore = typeof scores?.overall_confidence_percent === "number" ? scores.overall_confidence_percent : null;
-  const verdictText = isFallback ? "NOT CHECKED" : ov.verdict_label;
+  // Media with no claim text: there is no verdict to print
+  const mediaCheck = isMediaCheck(result);
+  const verdictText = mediaCheck ? "NONE (MEDIA CHECK)" : isFallback ? "NOT CHECKED" : ov.verdict_label;
   const downgraded = Boolean(result.verdict_adjustment);
   const originalAnswerText = result.verdict_adjustment
     ? `Model's original answer: ${result.verdict_adjustment.original_verdict}${
         confidenceScore !== null ? `, with ${confidenceScore}% confidence (the model's own estimate)` : ", with no confidence score reported"
       }.`
     : "";
-  const confidenceText = isFallback
+  const confidenceText = mediaCheck
+    ? "no claim was submitted, so there was nothing to verify"
+    : isFallback
     ? "no model answered"
     : downgraded
     ? "downgraded, see notice"
@@ -313,7 +317,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     <div>
       <div class="title">Truth Weaver Verification Report</div>
       <div style="font-size: 12px; color: #555; margin-top: 4px;">Output of one automated verification request. Not a certificate.</div>
-      <div class="badge badge-${isFallback ? "unverified" : esc(ov.verdict_label.toLowerCase())}">VERDICT: ${esc(verdictText)} (${esc(confidenceText)})</div>
+      <div class="badge badge-${isFallback || mediaCheck ? "unverified" : esc(ov.verdict_label.toLowerCase())}">VERDICT: ${esc(verdictText)} (${esc(confidenceText)})</div>
     </div>
     <div style="text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
       <div><strong>REQUEST ID:</strong> ${esc(result.fingerprint)}</div>
@@ -325,7 +329,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}</div>
     <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
-    <div><strong>MODEL CONFIDENCE:</strong><br>${isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
+    <div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
   </div>
 
   ${adjustment ? `

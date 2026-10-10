@@ -169,8 +169,8 @@ export interface VideoForensics {
     manipulation_status?: string;
     details?: string | null;
   };
-  // Uploaded files only: Sightengine calls made for this request and the operations it
-  // reported for them. null where nothing was counted.
+  // Sightengine calls made for this request and the operations it reported for them.
+  // null where nothing was counted.
   sightengine_usage?: {
     checks: number | null;
     operations: number | null;
@@ -272,6 +272,9 @@ export interface VerificationResult {
   // Set when the server changed the model's verdict to Unverified because the answer cited
   // no source other than social media
   verdict_adjustment?: { original_verdict: string; reason: string } | null;
+  // true when the request had media but no claim text. There was nothing to verify, so the
+  // result is a media check (sensor readings and file facts) and not a verdict.
+  media_check_only?: boolean;
   grounding?: SearchGrounding;
   published_fact_checks?: PublishedFactCheck[];
   fact_check_lookup?: FactCheckLookup;

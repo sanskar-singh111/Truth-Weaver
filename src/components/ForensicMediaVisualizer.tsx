@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 import { DETECTOR_CAVEAT, NOT_IN_FILE, NOT_MEASURED, imageMetadataFacts, sightengineUsageText } from "../lib/mediaFacts";
+import { SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel } from "../lib/sensorLabels";
 
 interface ForensicMediaVisualizerProps {
   result: VerificationResult;
@@ -150,9 +151,13 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const visualDetails = sensors?.visual_analysis?.details;
   const acousticDetails = sensors?.acoustic_analysis?.details;
   const sightengineUsage = sightengineUsageText(sensors);
-  // Under a score: the sensor's status, or for a checked file why this one score is missing
-  const visualScoreStatus = (score: number | null) =>
-    visualChecked && score === null ? "Sightengine returned no score for this" : visualStatus;
+  // Under a score: what that score signals. With no score: for a checked file, that this one
+  // is missing; otherwise why the sensor did not run.
+  const visualScoreStatus = (kind: "AI-generation" | "deepfake", score: number | null) =>
+    scoreSignalLabel(kind, score) ?? (visualChecked ? "Sightengine returned no score for this" : visualStatus);
+  // Some sampled frames score high and others low
+  const mixedFrames =
+    temporalFrames.some((f) => f.ai_generated >= SIGNAL_HIGH) && temporalFrames.some((f) => f.ai_generated < SIGNAL_MEDIUM);
 
   const fileFacts: Array<{ label: string; value: string; mono?: boolean }> = isVideo
     ? [
@@ -421,13 +426,13 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               icon={<Scan className="w-3 h-3 text-sky-500" />}
               label="Sightengine AI-generated"
               score={aiScore}
-              status={visualScoreStatus(aiScore)}
+              status={visualScoreStatus("AI-generation", aiScore)}
             />
             <SensorScore
               icon={<Activity className="w-3 h-3 text-purple-500" />}
               label="Sightengine deepfake"
               score={deepfakeScore}
-              status={visualScoreStatus(deepfakeScore)}
+              status={visualScoreStatus("deepfake", deepfakeScore)}
             />
             {isVideo && (
               <SensorScore
@@ -473,7 +478,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                     Sampled Frames
                   </span>
                 </div>
-                {sensors.manipulation_status?.includes("Hybrid") ? (
+                {mixedFrames ? (
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 flex items-center gap-1">
                     <AlertTriangle className="w-3 h-3 text-rose-500" /> Mixed high and low AI scores across frames
                   </span>
@@ -486,8 +491,8 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {temporalFrames.map((frame, idx) => {
-                  const isHighAi = frame.ai_generated >= 70;
-                  const isModerateAi = frame.ai_generated >= 35 && frame.ai_generated < 70;
+                  const isHighAi = frame.ai_generated >= SIGNAL_HIGH;
+                  const isModerateAi = frame.ai_generated >= SIGNAL_MEDIUM && frame.ai_generated < SIGNAL_HIGH;
                   const borderStyle = isHighAi
                     ? "border-rose-400 dark:border-rose-800 bg-rose-50/50 dark:bg-rose-950/20"
                     : isModerateAi
@@ -512,7 +517,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                               ? "bg-rose-500 text-white"
                               : isModerateAi
                               ? "bg-amber-500 text-white"
-                              : "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                              : "bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300"
                           }`}
                         >
                           {frame.ai_generated}% AI
@@ -580,7 +585,7 @@ function SensorScore({
         <div className="h-1.5 w-full bg-[#F4F1EC] dark:bg-neutral-800 rounded-full overflow-hidden">
           <div
             className={`h-full rounded-full transition-all ${
-              score > 50 ? "bg-rose-500" : score > 20 ? "bg-amber-500" : "bg-emerald-500"
+              score >= SIGNAL_HIGH ? "bg-rose-500" : score >= SIGNAL_MEDIUM ? "bg-amber-500" : "bg-neutral-400"
             }`}
             style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
           />

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { getEngineHealth, EngineHealthInfo } from "../lib/verifier";
+import { verdictDisplayLabel } from "../lib/mediaFacts";
 
 export type SidebarTab = "batch" | "reputation" | "archive" | "engine";
 
@@ -626,10 +627,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="space-y-2.5">
                   {filteredHistory.map((item, idx) => {
                     const ov = item.data?.overall_verdict;
-                    const verdict = item.is_fallback ? "Not checked" : ov?.verdict_label || "Unverified";
+                    const verdict = verdictDisplayLabel(item);
                     const scope = ov?.scope || "(no claim text)";
                     // Not shown for a downgraded verdict: the score was for the model's original answer
-                    const confidence = item.verdict_adjustment ? null : item.data?.scores?.overall_confidence_percent;
+                    const confidence = item.verdict_adjustment || item.media_check_only ? null : item.data?.scores?.overall_confidence_percent;
                     const fingerprint = item.fingerprint || "unrecorded";
 
                     return (

@@ -47,6 +47,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   const scores = result.data.scores;
   const ov = result.data.overall_verdict;
   const isFallback = Boolean(result.is_fallback);
+  const mediaCheck = Boolean(result.media_check_only);
 
   const sources = result.sources || [];
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
@@ -112,20 +113,22 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   > = {
     claim_core: {
       title: claimId ? `Claim #${claimId}` : "Claim",
-      statusBadge: isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase(),
-      statusColor: isFallback
+      statusBadge: mediaCheck ? "MEDIA CHECK" : isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase(),
+      statusColor: isFallback || mediaCheck
         ? NEUTRAL_BADGE
         : ov.verdict_label === "Supported"
         ? GREEN_BADGE
         : ov.verdict_label === "Contradicted"
         ? "text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border-rose-300"
         : "text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-300",
-      description: isFallback
+      description: mediaCheck
+        ? "No claim was submitted with this media, so there was nothing to verify and there is no verdict."
+        : isFallback
         ? "No model answered this request, so there is no verdict to show."
         : "The claim and the verdict the answering model returned for it.",
       telemetry: [
         { label: "Request ID", value: result.fingerprint ? result.fingerprint.slice(0, 16) + "..." : "Not provided" },
-        { label: "Verdict", value: isFallback ? "Not checked" : ov.verdict_label },
+        { label: "Verdict", value: mediaCheck ? "None (media check, no claim)" : isFallback ? "Not checked" : ov.verdict_label },
         {
           label: "Confidence (model)",
           value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),

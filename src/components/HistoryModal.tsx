@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { X, Search, Clock, Trash2, ArrowUpRight, ShieldCheck, ShieldAlert, AlertTriangle, HelpCircle } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
+import { MEDIA_CHECK_LABEL, isMediaCheck } from "../lib/mediaFacts";
 
 interface HistoryModalProps {
   isOpen: boolean;
@@ -137,7 +138,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         label
                       )}`}
                     >
-                      {label}
+                      {isMediaCheck(item) ? MEDIA_CHECK_LABEL : label}
                     </span>
                     <div className="flex items-center gap-2 text-[10px] font-mono text-neutral-400">
                       <span>{item.duration_seconds}s</span>

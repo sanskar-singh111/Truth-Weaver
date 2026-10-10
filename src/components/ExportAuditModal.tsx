@@ -234,9 +234,9 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
                     </span>
                     <div className="flex flex-wrap items-center gap-2 mt-0.5">
                       <span className="text-sm font-bold text-[#2D2A26] dark:text-white">
-                        {isFallback ? "Not checked (no model answered)" : ov.verdict_label}
+                        {result.media_check_only ? "None: media check, no claim was submitted" : isFallback ? "Not checked (no model answered)" : ov.verdict_label}
                       </span>
-                      {!isFallback && !result.verdict_adjustment && typeof scores.overall_confidence_percent === "number" && (
+                      {!isFallback && !result.media_check_only && !result.verdict_adjustment && typeof scores.overall_confidence_percent === "number" && (
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
                           {scores.overall_confidence_percent}% model confidence
                         </span>

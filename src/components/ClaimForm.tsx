@@ -243,7 +243,7 @@ export const ClaimForm: React.FC<ClaimFormProps> = ({
               )}
             </div>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-              Uploaded files are sent to Google Gemini and Sightengine for analysis.
+              Uploaded files are sent to Google Gemini, Sightengine and, if Gemini is unavailable, OpenRouter for analysis.
             </p>
           </div>
         </div>

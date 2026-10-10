@@ -35,6 +35,8 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { DETECTOR_CAVEAT, NOT_MEASURED, imageMetadataFacts, isMediaCheck } from "../lib/mediaFacts";
+import { scoreSignalLabel } from "../lib/sensorLabels";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -364,8 +366,10 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
 
   const ov = result.data.overall_verdict;
   const scores = result.data.scores;
-  const heroTheme = HERO_VERDICT_THEMES[ov.verdict_label] || HERO_VERDICT_THEMES.Unverified;
-  const HeroIcon = heroTheme.icon;
+  // Media with no claim text: the result is a media check, not a verdict
+  const mediaCheck = isMediaCheck(result);
+  const heroTheme = mediaCheck ? HERO_VERDICT_THEMES.Unverified : HERO_VERDICT_THEMES[ov.verdict_label] || HERO_VERDICT_THEMES.Unverified;
+  const HeroIcon = mediaCheck ? (result.is_video ? Film : ImageIcon) : heroTheme.icon;
 
   // A fallback response is the server's non-answer: no model produced a verdict or scores
   const isFallback = Boolean(result.is_fallback);
@@ -376,7 +380,7 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const hasConfidence = typeof confidence === "number";
   // After a downgrade the confidence belongs to the model's original verdict, not to
   // "Unverified", so it is shown only in the downgrade notice
-  const showConfidence = hasConfidence && !adjustment;
+  const showConfidence = hasConfidence && !adjustment && !mediaCheck;
 
   const social = result.data.social_context || result.social_context;
   const inspection = result.media_inspection;
@@ -496,8 +500,35 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
     setPrintModalOpen(true);
   };
 
+  // What the "Media check" header shows in place of a verdict: the sensor readings, then the
+  // file's metadata. A reading that does not exist is shown as its "Not checked" status.
+  const sensors = result.data.video_forensics;
+  const sensorReading = (kind: "AI-generation" | "deepfake", score?: number | null) =>
+    typeof score === "number"
+      ? `${score}%. ${scoreSignalLabel(kind, score)}`
+      : sensors?.visual_checked
+      ? "Sightengine returned no score"
+      : sensors?.manipulation_status || "Not checked";
+  const vidMeta = result.backend_vid_data;
+  const mediaCheckFacts: Array<{ label: string; value: string }> = mediaCheck
+    ? [
+        { label: "AI-generated (Sightengine)", value: sensorReading("AI-generation", sensors?.visual_analysis?.ai_generated_score_percent) },
+        { label: "Deepfake (Sightengine)", value: sensorReading("deepfake", sensors?.visual_analysis?.deepfake_score_percent) },
+        ...(result.is_video
+          ? [
+              { label: "Frames checked", value: typeof sensors?.frames_analyzed === "number" ? String(sensors.frames_analyzed) : NOT_MEASURED },
+              { label: "Duration", value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED },
+              { label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED },
+              { label: "Codec", value: vidMeta?.codec || NOT_MEASURED },
+            ]
+          : imageMetadataFacts(result.backend_img_data || result.data.image_forensics)),
+      ]
+    : [];
+
   const handleCopySummary = () => {
-    const verdictLine = isFallback
+    const verdictLine = mediaCheck
+      ? "MEDIA CHECK (no claim was submitted, so there is no verdict)"
+      : isFallback
       ? "NOT CHECKED (no model answered)"
       : adjustment
       ? `UNVERIFIED (downgraded: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})`
@@ -546,7 +577,7 @@ Takeaway: ${ov.takeaway}`;
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {noEvidence ? "UNVERIFIED" : isFallback ? "NOT CHECKED" : heroTheme.label}
+                {mediaCheck ? "MEDIA CHECK" : noEvidence ? "UNVERIFIED" : isFallback ? "NOT CHECKED" : heroTheme.label}
               </h2>
               {showConfidence && (
                 <span className="text-xl sm:text-2xl font-bold font-mono text-white/90">
@@ -562,7 +593,9 @@ Takeaway: ${ov.takeaway}`;
             </div>
 
             <p className="text-xs sm:text-sm font-medium text-white/80">
-              {noEvidence
+              {mediaCheck
+                ? `No claim was submitted with this ${result.is_video ? "video" : "image"}, so there was nothing to verify. These are automated sensor results and file metadata, not a verdict.`
+                : noEvidence
                 ? "No evidence could be retrieved for this claim, so no model was asked."
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
@@ -573,9 +606,23 @@ Takeaway: ${ov.takeaway}`;
                 : "The model did not report a confidence score"}
             </p>
 
-            <p className="text-xs sm:text-sm text-white/95 pt-2 leading-relaxed max-w-2xl font-normal">
-              {ov.scope}
-            </p>
+            {mediaCheck ? (
+              <div id="media-check-summary" className="pt-3 space-y-2 max-w-2xl">
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
+                  {mediaCheckFacts.map((fact) => (
+                    <div key={fact.label} className="min-w-0">
+                      <dt className="text-[10px] uppercase tracking-wider text-white/60">{fact.label}</dt>
+                      <dd className="font-mono text-white/95 break-words">{fact.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {sensors?.visual_checked && <p className="text-[11px] text-white/75 leading-relaxed">{DETECTOR_CAVEAT}</p>}
+              </div>
+            ) : (
+              <p className="text-xs sm:text-sm text-white/95 pt-2 leading-relaxed max-w-2xl font-normal">
+                {ov.scope}
+              </p>
+            )}
           </div>
         </div>
 
@@ -613,8 +660,11 @@ Takeaway: ${ov.takeaway}`;
         </div>
       </motion.div>
 
+      {/* Media check: the file facts and sensor readings come first, since they are the result */}
+      {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}
+
       {/* The server changed the model's verdict: say what it was and why */}
-      {adjustment && (
+      {adjustment && !mediaCheck && (
         <div
           id="verdict-adjustment"
           className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3"
@@ -648,7 +698,9 @@ Takeaway: ${ov.takeaway}`;
         <VerificationNodeGraph result={result} />
       </div>
 
-      {/* 3. Model-reported scores (4-column score cards) */}
+      {/* 3. Model-reported scores (4-column score cards). Not shown for a media check: the
+          scores rate support for a claim, and there was none. */}
+      {!mediaCheck && (
       <div
         id="section-model-scores"
         className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-4"
@@ -718,6 +770,7 @@ Takeaway: ${ov.takeaway}`;
           </div>
         )}
       </div>
+      )}
 
       {/* INVESTIGATIVE FINDINGS BREAKDOWN */}
       {(() => {
@@ -730,6 +783,7 @@ Takeaway: ${ov.takeaway}`;
           };
         // "VERIFIED" is shown only for a real model answer that actually states a confirmed finding
         const showVerifiedBadge =
+          !mediaCheck &&
           result.is_fallback === false &&
           Boolean(findings.independently_confirmed) &&
           findings.independently_confirmed !== NOT_PROVIDED;
@@ -974,7 +1028,7 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* Media panel: file facts, sensor readings, sampled frames */}
-      {isMediaClaim && (
+      {isMediaClaim && !mediaCheck && (
         <ForensicMediaVisualizer result={result} />
       )}
 
@@ -1011,7 +1065,8 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
-      {/* 7. Claim vs Verdict vs Evidence Matrix */}
+      {/* 7. Claim vs Verdict vs Evidence Matrix (a media check has no claim and no verdict) */}
+      {!mediaCheck && (
       <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           <Matrix title="The Target Claim">{submittedText}</Matrix>
@@ -1026,6 +1081,7 @@ Takeaway: ${ov.takeaway}`;
           </Matrix>
         </div>
       </Section>
+      )}
 
       {/* 8. Context, Limitations & Significance */}
       {cls && (cls.context || cls.limitations || cls.significance) && (

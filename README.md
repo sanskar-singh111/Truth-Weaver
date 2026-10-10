@@ -124,10 +124,12 @@ flowchart TD
 ### 1. Sightengine Visual Telemetry
 - **Endpoint**: `https://api.sightengine.com/1.0/check.json`
 - **Models Loaded**: `genai,deepfake`
-- **Flagging Rules**:
-  - `ai_generated > 0.65`: Flagged as **Synthetic Generation**.
-  - `deepfake > 0.50`: Flagged as **Facial Replacement Deepfake**.
-  - Spliced Media Criterion: Detected if variance between maximum frame AI score and minimum frame AI score exceeds `40%`.
+- **Labels** (a score is a signal, not proof; no label says that media is authentic):
+  - score of `70` or more: **Strong AI-generation signal** / **Strong deepfake signal**.
+  - score of `40` to `69`: **Possible AI-generation signal** / **Possible deepfake signal**.
+  - lower: **No AI-generation signal detected (low score)**.
+  - Videos: up to 4 frames are sampled and checked one per second; frames scoring `70` or more are listed in `detected_timestamps`.
+  - Daily limit: operations are counted in memory, and a check that would pass `SIGHTENGINE_DAILY_OPERATION_LIMIT` (default 500) is skipped as **Not checked (daily sensor quota reached)**.
 
 ### 2. Resemble AI Acoustic Telemetry
 - **Synthetic Vocal Floor**: Probabilities `> 0.70` indicate neural text-to-speech synthesis (e.g., ElevenLabs / Bark / Tortoise).
@@ -162,7 +164,7 @@ flowchart TD
       "source_diversity_percent": 88
     },
     "video_forensics": {
-      "manipulation_status": "Hybrid Synthetic Media (Spliced AI Footage at 10.0s, 15.0s)",
+      "manipulation_status": "Strong AI-generation signal (high score, highest of 4 sampled frames)",
       "peak_ai_percent": 99,
       "detected_timestamps": ["10.0s", "15.0s"],
       "temporal_breakdown": [

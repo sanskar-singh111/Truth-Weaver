@@ -1,4 +1,4 @@
-import { ImageForensics, VideoForensics } from "../types/verification";
+import { ImageForensics, VerificationResult, VideoForensics } from "../types/verification";
 
 export const NOT_MEASURED = "Not measured";
 // The file was read and does not hold this tag
@@ -28,6 +28,20 @@ export function imageMetadataFacts(meta?: ImageForensics | null): Array<{ label:
     // Presence only: the server never sends the coordinates
     { label: "GPS (EXIF)", value: tag(exif?.gps_present ? "GPS location present" : null) },
   ];
+}
+
+// A request with media and no claim text: the result is sensor readings, not a verdict
+export const MEDIA_CHECK_LABEL = "Media check";
+export function isMediaCheck(result?: Pick<VerificationResult, "media_check_only"> | null): boolean {
+  return Boolean(result?.media_check_only);
+}
+
+// What to show where a verdict would go: "Media check" when there was no claim to verify,
+// "Not checked" when no model answered, otherwise the verdict itself
+export function verdictDisplayLabel(result: VerificationResult): string {
+  if (isMediaCheck(result)) return MEDIA_CHECK_LABEL;
+  if (result.is_fallback) return "Not checked";
+  return result.data?.overall_verdict?.verdict_label || "Unverified";
 }
 
 // "40 (4 checks)", or null when no Sightengine call was counted for this request
