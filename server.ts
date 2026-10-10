@@ -742,18 +742,28 @@ const SEARCH_HEDGE_DELAY_MS = 3_000;
 const SEARCH_GRACE_MS = 1_000;
 
 // Alternates the two lists (first list leading) and drops duplicates: the same normalized URL,
-// or a near-identical title on the same site. The first copy seen is the one kept.
+// or a near-identical title on the same site. Of two copies the canonical one is kept (the
+// regular URL rather than an amp., m. or /amp version), in the place of the copy seen first.
+// Copies that are equally canonical keep the first one seen.
 function mergeSearchResults(first: any[], second: any[], maxResults: number): any[] {
   const merged: any[] = [];
-  for (let i = 0; i < Math.max(first.length, second.length) && merged.length < maxResults; i++) {
+  // Every entry is looked at, even once the list is full: a later one may be the canonical
+  // copy of an entry already kept
+  for (let i = 0; i < Math.max(first.length, second.length); i++) {
     for (const item of [first[i], second[i]]) {
-      if (!item || !item.url || merged.length >= maxResults) continue;
-      const duplicateOf = merged.find((kept) => isSameSource(kept, item));
-      if (duplicateOf) {
-        console.log(`[Search] Dropped duplicate source ${item.url} (same article as ${duplicateOf.url}).`);
+      if (!item || !item.url) continue;
+      const keptAt = merged.findIndex((kept) => isSameSource(kept, item));
+      if (keptAt === -1) {
+        if (merged.length < maxResults) merged.push(item);
         continue;
       }
-      merged.push(item);
+      const kept = merged[keptAt];
+      if (urlVariantRank(item.url) < urlVariantRank(kept.url)) {
+        console.log(`[Search] Kept canonical source ${item.url} in place of its duplicate ${kept.url}.`);
+        merged[keptAt] = item;
+      } else {
+        console.log(`[Search] Dropped duplicate source ${item.url} (same article as ${kept.url}).`);
+      }
     }
   }
   return merged;
@@ -969,7 +979,8 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
     const data = await resp.json();
     const claims: any[] = Array.isArray(data?.claims) ? data.claims : [];
     const items: PublishedFactCheck[] = [];
-    const seenUrls = new Set<string>();
+    // Position in `items` of each review already listed, by normalized URL
+    const seenUrls = new Map<string, number>();
 
     collect: for (const claim of claims) {
       const reviews: any[] = Array.isArray(claim?.claimReview) ? claim.claimReview : [];
@@ -977,9 +988,10 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
         const reviewUrl = text(review?.url);
         if (!reviewUrl || !/^https?:\/\//i.test(reviewUrl)) continue;
         const reviewKey = urlKey(reviewUrl) || reviewUrl;
-        if (seenUrls.has(reviewKey)) continue;
-        seenUrls.add(reviewKey);
-        items.push({
+        const listedAt = seenUrls.get(reviewKey);
+        // The same review again: only a more canonical URL (not an AMP or mobile copy) replaces it
+        if (listedAt !== undefined && urlVariantRank(reviewUrl) >= urlVariantRank(items[listedAt].url)) continue;
+        const item: PublishedFactCheck = {
           publisher: text(review?.publisher?.name) ?? text(review?.publisher?.site),
           publisher_site: text(review?.publisher?.site),
           title: text(review?.title),
@@ -990,7 +1002,13 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
           claimant: text(claim?.claimant),
           claim_date: text(claim?.claimDate),
           language: text(review?.languageCode),
-        });
+        };
+        if (listedAt !== undefined) {
+          items[listedAt] = item;
+          continue;
+        }
+        seenUrls.set(reviewKey, items.length);
+        items.push(item);
         if (items.length >= FACTCHECK_MAX_RESULTS) break collect;
       }
     }
@@ -2148,6 +2166,24 @@ function urlKey(rawUrl: unknown): string {
     return `${host}${path}${params.length > 0 ? `?${params.join("&")}` : ""}`;
   } catch {
     return "";
+  }
+}
+
+// How far a URL is from the page's regular address: 0 for the regular URL, and one more for
+// each mark of an AMP or mobile copy (an amp. / m. / mobile. host, an /amp path, an amp
+// parameter). These are the same variations urlKey() ignores when it matches two links.
+function urlVariantRank(rawUrl: unknown): number {
+  try {
+    const u = new URL(String(rawUrl).trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const pathName = u.pathname.toLowerCase().replace(/\/+$/, "");
+    let rank = 0;
+    if (/^(amp|m|mobile)\./.test(host)) rank++;
+    if (/(^|\/)amp(\/|$)/.test(pathName) || /\.amp$/.test(pathName)) rank++;
+    if (u.searchParams.has("amp") || (u.searchParams.get("outputType") ?? u.searchParams.get("outputtype") ?? "").toLowerCase() === "amp") rank++;
+    return rank;
+  } catch {
+    return 0;
   }
 }
 
