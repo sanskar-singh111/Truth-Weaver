@@ -35,7 +35,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { DETECTOR_CAVEAT, NOT_MEASURED, imageMetadataFacts, isMediaCheck } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 
 // The server's marker for a verdict field the model left empty
@@ -617,6 +617,9 @@ Takeaway: ${ov.takeaway}`;
                   ))}
                 </dl>
                 {sensors?.visual_checked && <p className="text-[11px] text-white/75 leading-relaxed">{DETECTOR_CAVEAT}</p>}
+                {!result.is_video && lacksCameraMetadata(result.backend_img_data || result.data.image_forensics) && (
+                  <p className="text-[11px] text-white/75 leading-relaxed">{NO_CAMERA_METADATA_HINT}</p>
+                )}
               </div>
             ) : (
               <p className="text-xs sm:text-sm text-white/95 pt-2 leading-relaxed max-w-2xl font-normal">

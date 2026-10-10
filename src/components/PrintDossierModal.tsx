@@ -3,7 +3,7 @@ import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriang
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { DETECTOR_CAVEAT, imageMetadataFacts, isMediaCheck, sightengineUsageText } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -114,6 +114,9 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     }
     if (sensors?.visual_checked) {
       mediaRows.push({ label: "About detector scores", value: DETECTOR_CAVEAT });
+    }
+    if (!result.is_video && lacksCameraMetadata(imgMeta)) {
+      mediaRows.push({ label: "Camera metadata", value: NO_CAMERA_METADATA_HINT });
     }
     const usageText = sightengineUsageText(sensors);
     if (usageText) {

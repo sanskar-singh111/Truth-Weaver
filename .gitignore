@@ -13,3 +13,6 @@ __pycache__/
 
 # Local test media (never commit)
 test-media/
+
+# Local server state (the daily Sightengine operation count)
+.data/

@@ -1504,10 +1504,41 @@ async function convertFirstFrameToJpeg(buffer: Buffer, expected: ImageMetadata["
   });
 }
 
-// Operations spent today, counted in memory: the count starts again at 00:00 UTC and whenever
-// the server restarts. `reserved` holds the documented cost of checks that are in flight, so
-// two requests arriving together cannot both take the last of the day's allowance.
-const sightengineDay = { date: "", used: 0, reserved: 0 };
+// Operations spent today. The day is the UTC date, so the count starts again at 00:00 UTC,
+// which is 05:30 in India (IST). The count is saved to a small JSON file after every check and
+// read back at startup, so a restart does not lose it. `reserved` holds the documented cost of
+// checks that are in flight, so two requests arriving together cannot both take the last of
+// the day's allowance; it is not saved.
+const SIGHTENGINE_USAGE_FILE = path.join(process.cwd(), ".data", "sightengine-usage.json");
+
+// The saved count, if the file exists and is for a real date; otherwise an empty day
+function loadSightengineDay(): { date: string; used: number; reserved: number } {
+  try {
+    const saved = JSON.parse(fs.readFileSync(SIGHTENGINE_USAGE_FILE, "utf8"));
+    if (/^\d{4}-\d{2}-\d{2}$/.test(saved?.date) && Number.isFinite(saved?.used) && saved.used >= 0) {
+      console.log(`[Sightengine] Loaded saved usage: ${saved.used} operation(s) counted on ${saved.date} (UTC).`);
+      return { date: saved.date, used: Math.floor(saved.used), reserved: 0 };
+    }
+    console.warn(`[Sightengine] ${SIGHTENGINE_USAGE_FILE} is not a usage record; starting the count at 0.`);
+  } catch (e: any) {
+    if (e?.code !== "ENOENT") console.warn(`[Sightengine] Could not read ${SIGHTENGINE_USAGE_FILE} (${e.message}); starting the count at 0.`);
+  }
+  return { date: "", used: 0, reserved: 0 };
+}
+
+// Written to a temp file and renamed, so a crash mid-write cannot leave a broken record
+function saveSightengineDay() {
+  try {
+    fs.mkdirSync(path.dirname(SIGHTENGINE_USAGE_FILE), { recursive: true });
+    const tmp = `${SIGHTENGINE_USAGE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ date: sightengineDay.date, used: sightengineDay.used }) + "\n");
+    fs.renameSync(tmp, SIGHTENGINE_USAGE_FILE);
+  } catch (e: any) {
+    console.warn(`[Sightengine] Could not save the daily usage count (${e.message}); it is kept in memory only.`);
+  }
+}
+
+const sightengineDay = loadSightengineDay();
 function sightengineToday() {
   const today = new Date().toISOString().slice(0, 10);
   if (sightengineDay.date !== today) {
@@ -1531,14 +1562,16 @@ function reserveSightengineCheck(): boolean {
 function settleSightengineCheck(reportedOperations: number | null, succeeded: boolean) {
   const day = sightengineToday();
   day.reserved = Math.max(0, day.reserved - SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK);
-  day.used += reportedOperations ?? (succeeded ? SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK : 0);
+  const spent = reportedOperations ?? (succeeded ? SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK : 0);
+  day.used += spent;
+  if (spent > 0) saveSightengineDay();
 }
 
 function sightengineQuotaDetail(): string {
   const day = sightengineToday();
   return (
     `Sightengine operations counted today: ${day.used} of the ${SIGHTENGINE_DAILY_OPERATION_LIMIT} allowed (SIGHTENGINE_DAILY_OPERATION_LIMIT). ` +
-    `Another check costs ${SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK}, so it was skipped. The count restarts at 00:00 UTC.`
+    `Another check costs ${SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK}, so it was skipped. The count restarts at 00:00 UTC (05:30 in India).`
   );
 }
 
@@ -2785,6 +2818,9 @@ function envMs(name: string, fallback: number): number {
 // inside these; a call that takes longer is treated as a timeout and the next model is tried.
 // Every call is also capped by the time left in the request budget.
 const GEMINI_CALL_TIMEOUT_MS = envMs("GEMINI_CALL_TIMEOUT_MS", 20_000);
+// A request that carries an uploaded image or video takes Gemini longer to answer, so its
+// calls get more time. Each call is still cut to the time left in the tier and the request.
+const GEMINI_MEDIA_CALL_TIMEOUT_MS = envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000);
 const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
 const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 30_000);
 // Total time budget for one verification, measured from the start of the cascade
@@ -3450,6 +3486,10 @@ async function verifyClaimCascade(
     // Gemini may use at most half of the total budget, so the later tiers always get a turn
     const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
+    // The uploaded file itself is in the request, so each call is allowed longer
+    const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
+    console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${mediaBuffer && mediaMime ? "request with uploaded media" : "no uploaded media"}).`);
+
     // Contents payload: uploaded media or one extracted video frame, then the prompt
     const userContents: any[] = [];
     if (mediaBuffer && mediaMime) {
@@ -3467,8 +3507,8 @@ async function verifyClaimCascade(
       models: GEMINI_MODELS,
       modelId: (model) => model,
       keys: geminiPool.keys,
-      callTimeoutMs: GEMINI_CALL_TIMEOUT_MS,
-      timeLeft: () => callTimeout(GEMINI_CALL_TIMEOUT_MS, tier1Deadline),
+      callTimeoutMs: geminiCallTimeoutMs,
+      timeLeft: () => callTimeout(geminiCallTimeoutMs, tier1Deadline),
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         try {
@@ -3823,7 +3863,7 @@ async function startServer() {
       // 0 when the cascade runs normally; 2 or 3 when FORCE_TIER is skipping earlier tiers
       force_tier: FORCE_TIER > 1 ? FORCE_TIER : 0,
       sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
-      // Counted in memory since 00:00 UTC or the last restart, whichever is later
+      // Counted since 00:00 UTC (05:30 in India); saved to .data/ so it survives a restart
       sightengine_operations_today: sightengineToday().used,
       sightengine_daily_operation_limit: SIGHTENGINE_DAILY_OPERATION_LIMIT,
       resemble_configured: Boolean(RESEMBLE_API_KEY),

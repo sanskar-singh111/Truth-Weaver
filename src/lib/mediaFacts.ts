@@ -9,6 +9,17 @@ const NOT_READ = "Could not be read";
 export const DETECTOR_CAVEAT =
   "Automated detectors make mistakes. A high score is a signal, not proof, and a low score does not show the media is authentic.";
 
+// Shown beside the Sightengine scores of an image whose file carries no camera make or model
+export const NO_CAMERA_METADATA_HINT =
+  "No camera metadata found. This image may have been resized, edited or re-shared, and AI detectors are less reliable on such images and on photos of screens.";
+
+// True only when the file's EXIF was actually read and holds neither a camera make nor a
+// model. A linked image (nothing read) or a file that could not be parsed gives false.
+export function lacksCameraMetadata(meta?: ImageForensics | null): boolean {
+  const exif = meta?.exif;
+  return Boolean(exif && exif.status === "read" && !exif.camera_make && !exif.camera_model);
+}
+
 /**
  * Dimensions and EXIF rows for an image, from what the server read out of the uploaded file.
  * A linked image was never downloaded, so every row is "Not measured".

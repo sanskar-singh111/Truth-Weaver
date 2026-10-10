@@ -129,7 +129,7 @@ flowchart TD
   - score of `40` to `69`: **Possible AI-generation signal** / **Possible deepfake signal**.
   - lower: **No AI-generation signal detected (low score)**.
   - Videos: up to 4 frames are sampled and checked one per second; frames scoring `70` or more are listed in `detected_timestamps`.
-  - Daily limit: operations are counted in memory, and a check that would pass `SIGHTENGINE_DAILY_OPERATION_LIMIT` (default 500) is skipped as **Not checked (daily sensor quota reached)**.
+  - Daily limit: operations are counted per UTC day (saved to `.data/`), and a check that would pass `SIGHTENGINE_DAILY_OPERATION_LIMIT` (default 500) is skipped as **Not checked (daily sensor quota reached)**.
 
 ### 2. Resemble AI Acoustic Telemetry
 - **Synthetic Vocal Floor**: Probabilities `> 0.70` indicate neural text-to-speech synthesis (e.g., ElevenLabs / Bark / Tortoise).

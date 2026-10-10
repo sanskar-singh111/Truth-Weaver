@@ -16,7 +16,15 @@ import {
   Eye,
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
-import { DETECTOR_CAVEAT, NOT_IN_FILE, NOT_MEASURED, imageMetadataFacts, sightengineUsageText } from "../lib/mediaFacts";
+import {
+  DETECTOR_CAVEAT,
+  NO_CAMERA_METADATA_HINT,
+  NOT_IN_FILE,
+  NOT_MEASURED,
+  imageMetadataFacts,
+  lacksCameraMetadata,
+  sightengineUsageText,
+} from "../lib/mediaFacts";
 import { SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel } from "../lib/sensorLabels";
 
 interface ForensicMediaVisualizerProps {
@@ -460,6 +468,12 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             <p className="text-[11px] text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
               <span>{DETECTOR_CAVEAT}</span>
+            </p>
+          )}
+          {!isVideo && lacksCameraMetadata(imgMeta) && (
+            <p id="no-camera-metadata-hint" className="text-[11px] text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <span>{NO_CAMERA_METADATA_HINT}</span>
             </p>
           )}
           {sightengineUsage && (
