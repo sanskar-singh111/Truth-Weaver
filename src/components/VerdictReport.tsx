@@ -375,6 +375,8 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const isFallback = Boolean(result.is_fallback);
   // No evidence was retrieved, so the server did not ask any model
   const noEvidence = isFallback && result.fallback_reason === "no_evidence";
+  // Media check where no vision model answered: the sensor results stand, the description is missing
+  const visionUnavailable = isFallback && result.fallback_reason === "vision_models_unavailable";
   const adjustment = result.verdict_adjustment;
   const confidence = scores.overall_confidence_percent;
   const hasConfidence = typeof confidence === "number";
@@ -666,6 +668,22 @@ Takeaway: ${ov.takeaway}`;
       {/* Media check: the file facts and sensor readings come first, since they are the result */}
       {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}
 
+      {/* In place of a model answer when no vision model responded */}
+      {visionUnavailable && (
+        <div
+          id="ai-description-unavailable"
+          className="p-4 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] text-xs text-[#2D2A26] dark:text-[#EDE8E1] flex items-start gap-3"
+        >
+          <EyeOff className="w-4 h-4 shrink-0 mt-0.5 text-[#7D756D]" />
+          <div className="space-y-1">
+            <span className="font-semibold block">{ov.what_is_confirmed}</span>
+            <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">
+              {ov.what_is_disputed_or_needs_context} The Sightengine results and file metadata above do not depend on it.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* The server changed the model's verdict: say what it was and why */}
       {adjustment && !mediaCheck && (
         <div
@@ -777,6 +795,7 @@ Takeaway: ${ov.takeaway}`;
 
       {/* INVESTIGATIVE FINDINGS BREAKDOWN */}
       {(() => {
+        if (visionUnavailable) return null;
         const findings =
           result.data?.investigative_findings_breakdown ||
           ov.investigative_findings_breakdown || {
@@ -1036,7 +1055,7 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* 5. Key Investigative Findings */}
-      {keyPoints.length > 0 && (
+      {keyPoints.length > 0 && !visionUnavailable && (
         <Section title="Key Investigative Findings" icon={<Key className="w-4 h-4 text-amber-500" />}>
           <ul className="space-y-2 text-xs">
             {keyPoints.map((pt, idx) => (
@@ -1296,6 +1315,7 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* 13. Takeaway */}
+      {!visionUnavailable && (
       <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
         <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="space-y-1.5">
@@ -1307,6 +1327,7 @@ Takeaway: ${ov.takeaway}`;
           </p>
         </div>
       </div>
+      )}
 
       {/* 14. Footer: engine and request ID */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10">

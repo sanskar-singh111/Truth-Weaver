@@ -3467,6 +3467,12 @@ async function verifyClaimCascade(
     );
   }
 
+  // An uploaded file with no claim text: only a model that is sent the file can add anything.
+  // Groq never is, and OpenRouter only sends images, to its vision models.
+  const mediaOnly = Boolean(mediaBuffer) && !hasEvidenceQuery;
+  const openrouterVisionModels =
+    mediaOnly && openrouterPool.hasKeys() && mediaMime?.startsWith("image/") ? OPENROUTER_MODELS.filter((m) => m.vision) : [];
+
   if (FORCE_TIER > 1) {
     console.warn(`[Cascade] FORCE_TIER=${FORCE_TIER}: skipping the tier(s) before Tier ${FORCE_TIER} (testing switch).`);
   }
@@ -3483,8 +3489,12 @@ async function verifyClaimCascade(
     console.info(
       `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
     );
-    // Gemini may use at most half of the total budget, so the later tiers always get a turn
-    const tier1Deadline = Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
+    // Gemini may use at most half of the total budget, so the later tiers always get a turn.
+    // A media-only request has no later text tier to save time for, so Gemini may use all of
+    // it, less one OpenRouter call when a vision model there could still take the image.
+    const tier1Deadline = mediaOnly
+      ? deadline - (openrouterVisionModels.length > 0 ? OPENROUTER_CALL_TIMEOUT_MS : 0)
+      : Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
     // The uploaded file itself is in the request, so each call is allowed longer
     const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
@@ -3560,14 +3570,18 @@ async function verifyClaimCascade(
         { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${answer.model})` }
       );
     }
-    console.warn("[Tier 1: Gemini] No model answered. Falling through to Tier 2.");
+    console.warn(`[Tier 1: Gemini] No model answered. Falling through to ${mediaOnly ? "Tier 3 (vision models only)" : "Tier 2"}.`);
+  }
+
+  if (mediaOnly && groqPool.hasKeys()) {
+    console.info("[Tier 2: Groq] Skipped: the request is an uploaded file with no claim text, and Groq is never sent the file.");
   }
 
   // --------------------------------------------------------------------------
   // TIER 2: GROQ
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (groqPool.hasKeys() && FORCE_TIER <= 2 && budgetLeft() > 0) {
+  if (groqPool.hasKeys() && FORCE_TIER <= 2 && budgetLeft() > 0 && !mediaOnly) {
     // Groq is called with text only, so it never receives uploaded or linked media.
     // Size the prompt to the key's per-minute token limit: use as much evidence as still
     // leaves room for the capped JSON answer.
@@ -3677,7 +3691,10 @@ async function verifyClaimCascade(
   // TIER 3: OPENROUTER
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (openrouterPool.hasKeys() && budgetLeft() > 0) {
+  if (mediaOnly && openrouterPool.hasKeys() && openrouterVisionModels.length === 0) {
+    console.info("[Tier 3: OpenRouter] Skipped: no model here can be sent this upload (videos are never sent to OpenRouter).");
+  }
+  if (openrouterPool.hasKeys() && budgetLeft() > 0 && (!mediaOnly || openrouterVisionModels.length > 0)) {
     // An uploaded image goes to vision models only; video uploads are never sent here
     const openrouterInput = (vision: boolean): ModelMediaInput =>
       vision && mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : "none";
@@ -3685,7 +3702,8 @@ async function verifyClaimCascade(
     const answer = await runTier<{ id: string; vision: boolean }>({
       label: "Tier 3 OpenRouter",
       provider: "openrouter",
-      models: OPENROUTER_MODELS,
+      // With no claim text a text-only model has nothing to assess, so only vision models are tried
+      models: mediaOnly ? openrouterVisionModels : OPENROUTER_MODELS,
       modelId: (model) => model.id,
       keys: openrouterPool.keys,
       callTimeoutMs: OPENROUTER_CALL_TIMEOUT_MS,
@@ -3776,7 +3794,13 @@ async function verifyClaimCascade(
   const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
   const budgetExhausted = Date.now() >= deadline;
   const noProvidersConfigured = !geminiPool.hasKeys() && !groqPool.hasKeys() && !openrouterPool.hasKeys();
-  const fallbackReason = noProvidersConfigured ? "no_providers_configured" : budgetExhausted ? "timeout" : "all_providers_failed";
+  const fallbackReason = mediaOnly
+    ? "vision_models_unavailable"
+    : noProvidersConfigured
+    ? "no_providers_configured"
+    : budgetExhausted
+    ? "timeout"
+    : "all_providers_failed";
   console.warn(
     noProvidersConfigured
       ? "[Tier 4] No LLM API keys are configured. Returning the fallback response."
@@ -3791,6 +3815,50 @@ async function verifyClaimCascade(
     : budgetExhausted
     ? `No verification model answered within the ${VERIFY_BUDGET_MS / 1000}s time budget.`
     : "Every configured verification model failed or was rate-limited.";
+
+  // Media-only request: the sensor readings and file facts are still the result. Only the
+  // model's description of the media is missing, and the response says so.
+  if (mediaOnly) {
+    const unavailable = "AI description unavailable (vision models did not respond)";
+    const visionConfigured = geminiPool.hasKeys() || (openrouterPool.hasKeys() && Boolean(mediaMime?.startsWith("image/")));
+    const whyNoDescription = !visionConfigured
+      ? "No vision model is configured on this server for this kind of file."
+      : budgetExhausted
+      ? `No vision model answered within the ${VERIFY_BUDGET_MS / 1000}s time budget.`
+      : "Every vision model that was tried failed or was rate-limited.";
+    return formatVerificationResponse(
+      fingerprint,
+      {
+        overall_verdict: {
+          verdict_label: "Unverified",
+          scope: cleanClaim.slice(0, 160),
+          what_is_confirmed: unavailable,
+          what_is_disputed_or_needs_context: whyNoDescription,
+          what_remains_unknown: "What the media shows. No model described it.",
+          takeaway: `${unavailable}. ${whyNoDescription}`,
+        },
+        scores: {
+          claim_support_percent: null,
+          evidence_quality_percent: null,
+          source_independence_percent: null,
+          overall_confidence_percent: null,
+          confidence_rationale: "Not scored: no model answered, and there was no claim to score.",
+        },
+        key_points: [unavailable, whyNoDescription],
+        atomic_claims: [],
+      },
+      [],
+      "No model answered (vision models did not respond)",
+      duration,
+      isMedia,
+      unfurled,
+      mediaBuffer,
+      mediaMime,
+      fileName,
+      forensicsTelemetry,
+      { ...requestExtras, isFallback: true, fallbackReason }
+    );
+  }
 
   const fallbackData = {
     overall_verdict: {
