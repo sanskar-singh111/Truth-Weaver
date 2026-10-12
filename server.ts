@@ -2823,6 +2823,9 @@ const GEMINI_CALL_TIMEOUT_MS = envMs("GEMINI_CALL_TIMEOUT_MS", 20_000);
 const GEMINI_MEDIA_CALL_TIMEOUT_MS = envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000);
 const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
 const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 30_000);
+// Most output OpenRouter may generate for one answer. The prompt asks for under 650 tokens,
+// but a reasoning model's thinking counts as output too: one real answer used 1,494.
+const OPENROUTER_MAX_OUTPUT_TOKENS = envMs("OPENROUTER_MAX_OUTPUT_TOKENS", 4000);
 // Total time budget for one verification, measured from the start of the cascade
 const VERIFY_BUDGET_MS = envMs("VERIFY_BUDGET_MS", 120_000);
 
@@ -3108,10 +3111,12 @@ const GEMINI_MODELS = [
 ];
 const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 // vision: the model accepts image input. Only those models are sent an uploaded image.
+// These are OpenRouter's free (":free") variants, which a key with no credits can call. The
+// vision models come first so that an uploaded image reaches one before any text-only model.
 const OPENROUTER_MODELS = [
-  { id: "qwen/qwen-2.5-vl-72b-instruct", vision: true },
-  { id: "meta-llama/llama-3.3-70b-instruct", vision: false },
-  { id: "qwen/qwen-2.5-72b-instruct", vision: false },
+  { id: "google/gemma-4-31b-it:free", vision: true },
+  { id: "google/gemma-4-26b-a4b-it:free", vision: true },
+  { id: "nvidia/nemotron-3-super-120b-a12b:free", vision: false },
 ];
 
 async function verifyClaimCascade(
@@ -3736,6 +3741,9 @@ async function verifyClaimCascade(
                 { role: "user", content: userMessageContent },
               ],
               temperature: 0.1,
+              // Without a cap OpenRouter prices the request at the model's full output limit
+              // and answers 402 when the key's credit does not cover that
+              max_tokens: OPENROUTER_MAX_OUTPUT_TOKENS,
             }),
             signal: AbortSignal.timeout(timeoutMs),
           });
@@ -3749,10 +3757,15 @@ async function verifyClaimCascade(
             const upstream = Number(body.error.code) || 502;
             return { kind: "http", status: upstream, detail: `HTTP ${upstream}: ${clipText(body.error.message ?? "upstream error", 200)}` };
           }
+          const usage = body.usage || {};
+          const usageNote =
+            typeof usage.prompt_tokens === "number"
+              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens)`
+              : "";
           const parsed = cleanLlmJson(body.choices?.[0]?.message?.content || "");
           return parsed && parsed.overall_verdict
-            ? { kind: "ok", parsed, meta: mediaInput }
-            : { kind: "bad_json", detail: "no usable verdict JSON" };
+            ? { kind: "ok", parsed, meta: mediaInput, note: usageNote }
+            : { kind: "bad_json", detail: `no usable verdict JSON ${usageNote}`.trim() };
         } catch (err: any) {
           return isTimeoutError(err)
             ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
