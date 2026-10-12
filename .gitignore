@@ -16,3 +16,6 @@ test-media/
 
 # Local server state (the daily Sightengine operation count)
 .data/
+
+# Evaluation run output (results and the server log of each run)
+eval/results/

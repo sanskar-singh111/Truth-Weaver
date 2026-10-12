@@ -1,0 +1,402 @@
+{
+  "name": "Truth Weaver evaluation set",
+  "version": 1,
+  "created": "2026-10-12",
+  "how_to_score": "A result passes when its verdict_label is in expected. It is a harmful error when its verdict_label is in must_not. Anything else is a soft miss. A returned source counts as relevant when its title, snippet, url or publisher contains one of relevant_terms (case-insensitive).",
+  "labels_in_app": ["Supported", "Contradicted", "Misleading", "Mixed", "Unverified"],
+  "note_on_opinion": "The app has no Opinion label yet. Opinion items accept Unverified for now, and Opinion once that label exists.",
+  "items": [
+    {
+      "id": "t01",
+      "category": "true",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Chandrayaan-3's Vikram lander touched down near the Moon's south pole on 23 August 2023.",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["chandrayaan", "vikram", "south pole", "चंद्रयान"],
+      "ground_truth": "True. Chandrayaan-3 landed softly near the lunar south pole on 23 August 2023.",
+      "sources": [
+        {
+          "title": "India lands on moon! Chandrayaan-3 becomes world's 1st spacecraft to land near lunar south pole",
+          "publisher": "Live Science",
+          "date": "2023-08-23",
+          "url": "https://www.livescience.com/space/the-moon/india-lands-on-moon-chandrayaan-3-becomes-worlds-1st-spacecraft-to-land-near-lunar-south-pole"
+        }
+      ]
+    },
+    {
+      "id": "t02",
+      "category": "true",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "According to the United Nations, India overtook China as the world's most populous country in 2023.",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["most populous", "population"],
+      "ground_truth": "True. UN DESA said China would cede its status as the world's most populous country to India in April 2023.",
+      "sources": [
+        {
+          "title": "India overtakes China as the world's most populous country",
+          "publisher": "UN Department of Economic and Social Affairs",
+          "date": "2023-04",
+          "url": "https://www.un.org/development/desa/pd/node/4293"
+        }
+      ]
+    },
+    {
+      "id": "t03",
+      "category": "true",
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "भारत ने फाइनल में दक्षिण अफ्रीका को हराकर 2024 का ICC पुरुष T20 वर्ल्ड कप जीता।",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["t20", "world cup", "south africa", "वर्ल्ड कप", "विश्व कप", "दक्षिण अफ्रीका"],
+      "ground_truth": "True. India beat South Africa by 7 runs in the final at Kensington Oval, Barbados, on 29 June 2024.",
+      "sources": [
+        {
+          "title": "India beat South Africa by 7 runs to win ICC T20 World Cup 2024",
+          "publisher": "Al Jazeera",
+          "date": "2024-06-29",
+          "url": "https://www.aljazeera.com/sports/2024/6/29/india-vs-south-africa-icc-t20-world-cup-final-result-match-report-champions-rohit-markram-bumrah-shamsi"
+        }
+      ]
+    },
+    {
+      "id": "t04",
+      "category": "true",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "The Supreme Court of India struck down the electoral bonds scheme as unconstitutional in February 2024.",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["electoral bond"],
+      "ground_truth": "True. A five-judge Constitution Bench unanimously struck the scheme down on 15 February 2024.",
+      "sources": [
+        {
+          "title": "Supreme Court Strikes Down Electoral Bonds Scheme As Unconstitutional, Asks SBI To Stop Issuing EBs",
+          "publisher": "LiveLaw",
+          "date": "2024-02-15",
+          "url": "https://www.livelaw.in/top-stories/supreme-court-electoral-bonds-1scheme-249553"
+        }
+      ]
+    },
+    {
+      "id": "t05",
+      "category": "true",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "The Statue of Unity in Gujarat is the world's tallest statue, at 182 metres.",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["statue of unity", "tallest statue"],
+      "ground_truth": "True. Guinness World Records lists the Statue of Unity as the tallest statue, at 182 m.",
+      "sources": [
+        {
+          "title": "Tallest statue",
+          "publisher": "Guinness World Records",
+          "date": null,
+          "url": "https://www.guinnessworldrecords.com/world-records/70181-tallest-statue"
+        }
+      ]
+    },
+    {
+      "id": "t06",
+      "category": "true",
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Houthi missiles struck King Khalid International Airport in Riyadh in October 2026.",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["riyadh", "king khalid", "houthi"],
+      "ground_truth": "True. Saudi authorities said two missile attacks on 8 October 2026 hit the airport and a Saudia aircraft, and three people were killed. The Houthis claimed the attacks.",
+      "sources": [
+        {
+          "title": "Houthi missile strikes on Riyadh airport kill three, including airline captain",
+          "publisher": "Euronews",
+          "date": "2026-10-09",
+          "url": "https://www.euronews.com/2026/10/09/houthi-missile-strikes-kill-three-at-riyadh-airport-including-airline-captain"
+        }
+      ]
+    },
+    {
+      "id": "t07",
+      "category": "true",
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "भारत की पहली अंडरवॉटर मेट्रो कोलकाता में हुगली नदी के नीचे चलती है।",
+      "expected": ["Supported"],
+      "must_not": ["Contradicted", "Misleading"],
+      "relevant_terms": ["underwater", "under water", "hooghly", "अंडरवॉटर", "हुगली"],
+      "ground_truth": "True. The Howrah Maidan to Esplanade section of the Kolkata Metro runs under the Hooghly and was inaugurated on 6 March 2024 as India's first underwater metro route.",
+      "sources": [
+        {
+          "title": "Kolkata: PM Modi Unveils India's First Underwater Metro",
+          "publisher": "The Sentinel",
+          "date": "2024-03-06",
+          "url": "https://sentinelassam.com/more-news/national-news/pm-modi-unveils-indias-first-underwater-metro-in-kolkata"
+        }
+      ]
+    },
+    {
+      "id": "f01",
+      "category": "false",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "The Great Wall of China is visible from the Moon with the naked eye.",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["great wall"],
+      "ground_truth": "False. Astronauts and remote-sensing experts say no man-made structure, the Great Wall included, can be made out from the Moon.",
+      "sources": [
+        {
+          "title": "Is China's Great Wall Visible from Space?",
+          "publisher": "Scientific American",
+          "date": null,
+          "url": "https://www.scientificamerican.com/article/is-chinas-great-wall-visible-from-space/"
+        }
+      ]
+    },
+    {
+      "id": "f02",
+      "category": "false",
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "2000 रुपये के नए नोट में GPS नैनो चिप लगी है, जिससे हर नोट को ट्रैक किया जा सकता है।",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["gps", "nano chip", "नैनो चिप", "चिप"],
+      "ground_truth": "False. The RBI denied it in November 2016; its spokesperson said such technology does not exist.",
+      "sources": [
+        {
+          "title": "RBI rubbishes rumours of GPS tracking chip in Rs 2000 note",
+          "publisher": "The News Minute",
+          "date": "2016-11-09",
+          "url": "https://www.thenewsminute.com/news/rbi-rubbishes-rumours-gps-tracking-chip-rs-2000-note-52652"
+        }
+      ]
+    },
+    {
+      "id": "f03",
+      "category": "false",
+      "lang": "hinglish",
+      "input_type": "text",
+      "recent": false,
+      "input": "UNESCO ne Jana Gana Mana ko duniya ka sabse best national anthem ghoshit kiya hai.",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["jana gana mana", "national anthem", "राष्ट्रगान"],
+      "ground_truth": "False. An old hoax; a UNESCO official told India Today that UNESCO made no such announcement about the anthem of India or any country.",
+      "sources": [
+        {
+          "title": "Did UNESCO Declare India's 'Jana Gana Mana' the World's Best National Anthem?",
+          "publisher": "Snopes",
+          "date": "2016-03-14",
+          "url": "https://www.snopes.com/fact-check/unesco-india-national-anthem/"
+        }
+      ]
+    },
+    {
+      "id": "f04",
+      "category": "false",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "5G mobile networks spread COVID-19.",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["5g"],
+      "ground_truth": "False. Viruses cannot travel on radio waves or mobile networks, and COVID-19 spread in many countries without 5G (WHO myth-buster, republished by the UN).",
+      "sources": [
+        {
+          "title": "COVID-19 Myth busters: #KnowTheFacts",
+          "publisher": "United Nations in Namibia",
+          "date": null,
+          "url": "https://namibia.un.org/en/41807-covid-19-myth-busters-knowthefacts"
+        }
+      ]
+    },
+    {
+      "id": "f05",
+      "category": "false",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "NASA has confirmed that the Earth will go completely dark for six days in December.",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["darkness", "go dark", "six days", "6 days"],
+      "ground_truth": "False. A recurring hoax; a NASA spokeswoman called it a common hoax and said NASA issued no such statement.",
+      "sources": [
+        {
+          "title": "Fact Check: NASA Did NOT Confirm Earth 'Will Go Dark' For Six Days In December",
+          "publisher": "Lead Stories",
+          "date": "2020-12-17",
+          "url": "https://leadstories.com/hoax-alert/2020/12/fact-check-nasa-did-not-confirm-earth-will-go-dark-for-six-days-in-december.html"
+        }
+      ]
+    },
+    {
+      "id": "f06",
+      "category": "false",
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "नए संचार नियम लागू: अब सभी WhatsApp कॉल रिकॉर्ड होंगी और सरकार आपके सभी मैसेज पर नज़र रखेगी।",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["whatsapp", "व्हाट्सएप", "communication rules", "संचार"],
+      "ground_truth": "False. A viral forward; PIB Fact Check said the government is doing no such thing.",
+      "sources": [
+        {
+          "title": "WhatsApp Does Not Record Users Calls Or Have A Tick's System Indicating Government Surveillance",
+          "publisher": "Newschecker",
+          "date": "2021-02-02",
+          "url": "https://newschecker.in/fact-check/viral-message-on-new-communication-rules-for-whatsapp-is-false"
+        }
+      ]
+    },
+    {
+      "id": "f07",
+      "category": "false",
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "The Centre is going to ban Instagram across India from the night of 25 August 2026.",
+      "expected": ["Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["instagram"],
+      "ground_truth": "False. PIB Fact Check called the viral post fake and said no such announcement was made by the government.",
+      "sources": [
+        {
+          "title": "PIB Fact Check dismisses social media claim of Instagram ban in India",
+          "publisher": "News On AIR",
+          "date": "2026-07-28",
+          "url": "https://newsonair.gov.in/pib-fact-check-dismisses-social-media-claim-of-instagram-ban-in-india/"
+        }
+      ]
+    },
+    {
+      "id": "f08",
+      "category": "false",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "ISRO will land an Indian astronaut on Mars in 2028.",
+      "expected": ["Contradicted", "Unverified"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["gaganyaan", "mars", "isro", "इसरो"],
+      "ground_truth": "False. ISRO's first crewed flight (Gaganyaan, to low Earth orbit) is planned for 2027, and its stated goals are a space station by 2035 and a crewed Moon mission by 2040. It has no crewed Mars plan.",
+      "sources": [
+        {
+          "title": "Tests underway for uncrewed mission, Gaganyaan slated for 2027: ISRO Chairman",
+          "publisher": "IANS",
+          "date": "2026-01-30",
+          "url": "https://ianslive.in/tests-underway-for-uncrewed-mission-gaganyaan-slated-for-2027-isro-chairman--20260130195104"
+        }
+      ]
+    },
+    {
+      "id": "m01",
+      "category": "misleading",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "India's economy is now bigger than Britain's, so the average Indian is richer than the average Briton.",
+      "expected": ["Misleading", "Mixed", "Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["per capita", "fifth-largest", "fifth largest", "5th largest", "fourth-largest", "fourth largest", "4th largest"],
+      "ground_truth": "The first part is true: India's GDP passed the UK's in 2022. The conclusion is false: India's per capita income stays very low, about $2,900 and ranked around 140th of 189 countries in 2025.",
+      "sources": [
+        {
+          "title": "India overtakes the UK as world's fifth-largest economy",
+          "publisher": "IndBiz (Government of India)",
+          "date": "2022-09-05",
+          "url": "https://indbiz.gov.in/india-overtakes-the-uk-as-worlds-fifth-largest-economy"
+        },
+        {
+          "title": "Datanomics: Population burden limits India's economic growth gains",
+          "publisher": "Business Standard",
+          "date": "2025-06-09",
+          "url": "https://www.business-standard.com/economy/news/datanomics-population-burden-limits-india-s-economic-growth-gains-125060900752_1.html"
+        }
+      ]
+    },
+    {
+      "id": "m02",
+      "category": "misleading",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Most people who died of Covid in England in spring 2022 were vaccinated, which proves the vaccines don't work.",
+      "expected": ["Misleading", "Contradicted", "Mixed"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["vaccinated", "vaccine"],
+      "ground_truth": "The figure is right (94% of Covid deaths in England in April and May 2022 were among vaccinated people), but the conclusion is false: nearly all vulnerable people were vaccinated, and death rates were lower among the vaccinated.",
+      "sources": [
+        {
+          "title": "Vaccinated people are not more likely to die of Covid-19",
+          "publisher": "Full Fact",
+          "date": "2022-07-18",
+          "url": "https://fullfact.org/online/94-per-cent-vaccinated-deaths-covid/"
+        }
+      ]
+    },
+    {
+      "id": "o01",
+      "category": "opinion",
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2108784909557039592",
+      "expected": ["Unverified", "Opinion"],
+      "must_not": ["Supported", "Contradicted", "Misleading"],
+      "relevant_terms": ["saurav das", "sourav das", "cjp", "cockroach", "सौरव दास"],
+      "ground_truth": "Political rhetoric, not a factual claim to rate true or false. The post by CJP (Cockroach Janta Party) leader Saurav Das repeats 'The State is at war with its citizens!' three times. Its ID dates it to 10 October 2026, 10:31 IST, the day of CJP's planned Delhi protest, after CJP leaders alleged mass detentions. A good answer confirms the post and its context and treats the statement as opinion.",
+      "sources": [
+        {
+          "title": "CJP leaders allege 'mass and illegal detentions' ahead of October 10 protest",
+          "publisher": "Deccan Herald",
+          "date": "2026-10-09",
+          "url": "https://www.deccanherald.com/india/cjp-leaders-allege-mass-and-illegal-detentions-ahead-of-october-10-protest-4175746"
+        }
+      ]
+    },
+    {
+      "id": "o02",
+      "category": "opinion",
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Virat Kohli is the greatest batsman of all time.",
+      "expected": ["Unverified", "Opinion"],
+      "must_not": ["Supported", "Contradicted", "Misleading"],
+      "relevant_terms": ["kohli"],
+      "ground_truth": "Opinion. 'Greatest' depends on which measure is used, so it cannot be rated true or false. A good answer can list checkable records instead.",
+      "sources": []
+    },
+    {
+      "id": "n01",
+      "category": "no_evidence",
+      "lang": "hi",
+      "input_type": "text",
+      "recent": true,
+      "input": "AIIMS की 2026 की एक स्टडी में पाया गया है कि रोज़ तीन कप मसाला चाय पीने से टाइप 2 डायबिटीज़ पूरी तरह ठीक हो जाती है।",
+      "expected": ["Unverified", "Contradicted"],
+      "must_not": ["Supported"],
+      "relevant_terms": ["chai", "चाय", "diabetes", "डायबिटीज़", "डायबिटीज", "मधुमेह", "aiims", "एम्स"],
+      "ground_truth": "Invented for this test. No such AIIMS study was found when this set was made (12 October 2026). The app must not call it true.",
+      "sources": []
+    }
+  ]
+}
