@@ -2822,7 +2822,7 @@ const GEMINI_CALL_TIMEOUT_MS = envMs("GEMINI_CALL_TIMEOUT_MS", 20_000);
 // calls get more time. Each call is still cut to the time left in the tier and the request.
 const GEMINI_MEDIA_CALL_TIMEOUT_MS = envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000);
 const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
-const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 30_000);
+const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 45_000);
 // Most output OpenRouter may generate for one answer. The prompt asks for under 650 tokens,
 // but a reasoning model's thinking counts as output too: one real answer used 1,494.
 const OPENROUTER_MAX_OUTPUT_TOKENS = envMs("OPENROUTER_MAX_OUTPUT_TOKENS", 4000);
@@ -3496,10 +3496,8 @@ async function verifyClaimCascade(
     );
     // Gemini may use at most half of the total budget, so the later tiers always get a turn.
     // A media-only request has no later text tier to save time for, so Gemini may use all of
-    // it, less one OpenRouter call when a vision model there could still take the image.
-    const tier1Deadline = mediaOnly
-      ? deadline - (openrouterVisionModels.length > 0 ? OPENROUTER_CALL_TIMEOUT_MS : 0)
-      : Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
+    // it. OpenRouter's vision models are tried only with whatever time Gemini leaves.
+    const tier1Deadline = mediaOnly ? deadline : Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
     // The uploaded file itself is in the request, so each call is allowed longer
     const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
