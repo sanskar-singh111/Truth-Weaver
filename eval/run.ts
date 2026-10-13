@@ -32,6 +32,9 @@ const LOG_LINE = /^\[(Cascade|Search|FactCheck|Evidence|Unfurl|Tier [^\]]*)\]/;
 
 interface ClaimItem {
   id: string;
+  // "core" or "hard" from version 2 of the claims file on; absent in version 1
+  set?: string;
+  tags?: string[];
   category: string;
   lang: string;
   input_type: "text" | "url";
@@ -56,8 +59,12 @@ interface ScoredSource {
   matched_terms: string[];
 }
 
+type Script = "Devanagari" | "Latin";
+
 interface ItemResult {
   id: string;
+  set: string;
+  tags: string[];
   category: string;
   lang: string;
   recent: boolean;
@@ -80,6 +87,10 @@ interface ItemResult {
   grounding: unknown;
   fact_check_lookup_status: string | null;
   takeaway: string | null;
+  // Report only, never part of pass/fail: the script most of the takeaway's letters are in,
+  // and whether that is the claim's script. null when there is no takeaway to look at.
+  takeaway_script: Script | "other" | null;
+  script_match: boolean | null;
   result: Outcome;
   retrieval_hit: boolean;
   relevant_sources: number;
@@ -88,8 +99,11 @@ interface ItemResult {
   sources: ScoredSource[];
   // The Fact Check API's own list. Recorded, but not part of the retrieval scores above.
   published_fact_checks: (ScoredSource & { textual_rating: string | null; addresses_claim: boolean | null })[];
-  // From the server log; null when the log was not available or held no such line
+  // The query the server searched with. null with search_query_source "no search was run"
+  // means the server had no claim or post text to search for; null with a null source means
+  // the query could not be read from the log or the response.
   search_query: string | null;
+  search_query_source: "server log" | "response (fact_check_lookup.query)" | "no search was run" | null;
   server_log: string[] | null;
 }
 
@@ -187,6 +201,23 @@ function scoreSource(terms: string[], s: any, extraFields: unknown[] = []): Scor
   };
 }
 
+// The script the claim is written in, by its lang: a reply is expected in the same one
+const CLAIM_SCRIPT: Record<string, Script> = { hi: "Devanagari", en: "Latin", hinglish: "Latin" };
+
+// The script most of the text's letters are in. A Hindi reply still carries some Latin
+// (names, "T20", "RBI"), so this goes by the majority, not by any single letter.
+function dominantScript(text: string): Script | "other" | null {
+  const devanagari = (text.match(/\p{Script=Devanagari}/gu) ?? []).length;
+  const latin = (text.match(/\p{Script=Latin}/gu) ?? []).length;
+  if (devanagari + latin === 0) return text.trim() ? "other" : null;
+  return devanagari > latin ? "Devanagari" : "Latin";
+}
+
+// The search query, read from what the server logged for this request. A post's text can
+// span several lines, so the query runs up to the quote that is followed by the next log line.
+const QUERY_IN_LOG = /\[Cascade\] Looking up evidence for: "([\s\S]*?)"\r?\n(?=\[[A-Z][^\]\n]*\]|$)/;
+const NO_SEARCH_IN_LOG = "skipping web search and fact-check lookup";
+
 function logSize(): number | null {
   try {
     return fs.statSync(SERVER_LOG_FILE).size;
@@ -209,6 +240,8 @@ function logTextSince(offset: number | null): string | null {
 async function runItem(item: ClaimItem): Promise<ItemResult> {
   const result: ItemResult = {
     id: item.id,
+    set: item.set ?? "-",
+    tags: item.tags ?? [],
     category: item.category,
     lang: item.lang,
     recent: item.recent,
@@ -228,6 +261,8 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     grounding: null,
     fact_check_lookup_status: null,
     takeaway: null,
+    takeaway_script: null,
+    script_match: null,
     result: "error",
     retrieval_hit: false,
     relevant_sources: 0,
@@ -235,6 +270,7 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     sources: [],
     published_fact_checks: [],
     search_query: null,
+    search_query_source: null,
     server_log: null,
   };
 
@@ -274,8 +310,13 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
 
   const logText = logTextSince(logOffset);
   result.server_log = logText === null ? null : logText.split("\n").map((line) => line.trim()).filter((line) => LOG_LINE.test(line));
-  // A post's text can span several lines, so the query is read up to the quote that ends its log line
-  result.search_query = logText?.match(/\[Cascade\] Looking up evidence for: "([\s\S]*?)"\r?\n(?=\[|$)/)?.[1] ?? null;
+  const queryInLog = logText?.match(QUERY_IN_LOG)?.[1];
+  if (queryInLog !== undefined) {
+    result.search_query = queryInLog;
+    result.search_query_source = "server log";
+  } else if (logText?.includes(NO_SEARCH_IN_LOG)) {
+    result.search_query_source = "no search was run";
+  }
 
   if (!json) return result;
 
@@ -290,6 +331,15 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   result.grounding = json.grounding ?? null;
   result.fact_check_lookup_status = textOrNull(json.fact_check_lookup?.status);
   result.takeaway = textOrNull(verdict?.takeaway);
+  result.takeaway_script = result.takeaway ? dominantScript(result.takeaway) : null;
+  const claimScript = CLAIM_SCRIPT[item.lang];
+  result.script_match = result.takeaway_script && claimScript ? result.takeaway_script === claimScript : null;
+  // Without the server log, the Fact Check lookup's query is the same text (cut at 500
+  // characters, and without a trailing "fact check")
+  if (result.search_query_source === null && textOrNull(json.fact_check_lookup?.query)) {
+    result.search_query = json.fact_check_lookup.query;
+    result.search_query_source = "response (fact_check_lookup.query)";
+  }
 
   result.sources = (Array.isArray(json.sources) ? json.sources : []).map((s: any) => scoreSource(item.relevant_terms, s));
   result.relevant_sources = result.sources.filter((s) => s.relevant).length;
@@ -333,9 +383,10 @@ function isProviderFailure(r: ItemResult): boolean {
 const shareText = (r: ItemResult) => (r.sources.length > 0 ? `${r.relevant_sources}/${r.sources.length}` : "no sources");
 
 function printTable(results: ItemResult[]) {
-  const header = ["id", "category", "lang", "expected", "got", "result", "retrieval hit", "relevant share", "seconds", "engine"];
+  const header = ["id", "set", "category", "lang", "expected", "got", "result", "retrieval hit", "relevant share", "reply script", "seconds", "engine"];
   const rows = results.map((r) => [
     r.id,
+    r.set,
     r.category,
     r.lang,
     r.expected.join("/"),
@@ -343,6 +394,7 @@ function printTable(results: ItemResult[]) {
     r.result,
     r.retrieval_hit ? "yes" : "no",
     shareText(r),
+    r.script_match === null ? "-" : r.script_match ? "same" : `differs (${r.takeaway_script})`,
     r.client_seconds.toFixed(1),
     r.engine ?? "-",
   ]);
@@ -358,11 +410,15 @@ function summarize(results: ItemResult[]) {
     const passed = rows.filter((r) => r.result === "pass").length;
     return { passed, total: rows.length, percent: rows.length > 0 ? Math.round((passed / rows.length) * 100) : null };
   };
-  const groupBy = (key: "category" | "lang") => {
+  const groupBy = (key: "set" | "category" | "lang") => {
     const groups: Record<string, ReturnType<typeof rate>> = {};
     for (const value of new Set(results.map((r) => r[key]))) groups[value] = rate(results.filter((r) => r[key] === value));
     return groups;
   };
+  // An item counts under each of its tags; items with no tag are in none of these groups
+  const byTag: Record<string, ReturnType<typeof rate>> = {};
+  for (const tag of new Set(results.flatMap((r) => r.tags))) byTag[tag] = rate(results.filter((r) => r.tags.includes(tag)));
+  const scriptChecked = results.filter((r) => r.script_match !== null);
   const ids = (outcome: Outcome) => results.filter((r) => r.result === outcome).map((r) => r.id);
   const hits = results.filter((r) => r.retrieval_hit).length;
   const slowest = results.reduce<ItemResult | null>((a, b) => (!a || b.client_seconds > a.client_seconds ? b : a), null);
@@ -376,6 +432,8 @@ function summarize(results: ItemResult[]) {
   return {
     items: results.length,
     pass_rate: rate(results),
+    pass_rate_by_set: groupBy("set"),
+    pass_rate_by_tag: byTag,
     pass_rate_by_category: groupBy("category"),
     pass_rate_by_lang: groupBy("lang"),
     pass_rate_recent: rate(results.filter((r) => r.recent)),
@@ -387,6 +445,17 @@ function summarize(results: ItemResult[]) {
     published_fact_checks: {
       items_with_any: withFactChecks.length,
       items_with_a_relevant_one: withFactChecks.filter((r) => r.published_fact_checks.some((fc) => fc.relevant)).length,
+    },
+    // Report only: not part of any pass rate above
+    reply_script: {
+      same: scriptChecked.filter((r) => r.script_match).length,
+      checked: scriptChecked.length,
+      differs_ids: scriptChecked.filter((r) => !r.script_match).map((r) => r.id),
+    },
+    search_query: {
+      captured: results.filter((r) => r.search_query !== null).length,
+      no_search_run_ids: results.filter((r) => r.search_query_source === "no search was run").map((r) => r.id),
+      not_captured_ids: results.filter((r) => r.search_query_source === null).map((r) => r.id),
     },
     average_seconds: results.length > 0 ? Number((results.reduce((sum, r) => sum + r.client_seconds, 0) / results.length).toFixed(1)) : null,
     slowest: slowest ? { id: slowest.id, seconds: slowest.client_seconds } : null,
@@ -400,10 +469,14 @@ function printSummary(summary: ReturnType<typeof summarize>) {
   const idList = (ids: string[]) => (ids.length > 0 ? `${ids.length} (${ids.join(", ")})` : "0");
 
   console.log(`Pass rate overall:   ${rateText(summary.pass_rate)}`);
-  console.log("Pass rate by category:");
-  for (const [name, r] of Object.entries(summary.pass_rate_by_category)) console.log(`  ${name.padEnd(12)} ${rateText(r)}`);
-  console.log("Pass rate by language:");
-  for (const [name, r] of Object.entries(summary.pass_rate_by_lang)) console.log(`  ${name.padEnd(12)} ${rateText(r)}`);
+  const group = (title: string, groups: Record<string, { passed: number; total: number; percent: number | null }>) => {
+    console.log(title);
+    for (const [name, r] of Object.entries(groups)) console.log(`  ${name.padEnd(18)} ${rateText(r)}`);
+  };
+  group("Pass rate by set:", summary.pass_rate_by_set);
+  group("Pass rate by tag:", summary.pass_rate_by_tag);
+  group("Pass rate by category:", summary.pass_rate_by_category);
+  group("Pass rate by language:", summary.pass_rate_by_lang);
   console.log(`Pass rate, recent:   ${rateText(summary.pass_rate_recent)}`);
   console.log(`Harmful errors:      ${idList(summary.harmful_ids)}`);
   console.log(`Misses:              ${idList(summary.miss_ids)}`);
@@ -414,6 +487,17 @@ function printSummary(summary: ReturnType<typeof summarize>) {
   console.log(
     `Published fact-checks (not counted above): returned for ${summary.published_fact_checks.items_with_any} item(s), ` +
       `a relevant one for ${summary.published_fact_checks.items_with_a_relevant_one}`
+  );
+  const script = summary.reply_script;
+  console.log(
+    `Reply in the claim's script (report only): ${script.checked > 0 ? `${script.same}/${script.checked}` : "none checked"}` +
+      (script.differs_ids.length > 0 ? `; differs for ${script.differs_ids.join(", ")}` : "")
+  );
+  const query = summary.search_query;
+  console.log(
+    `Search query captured: ${query.captured}/${summary.items}` +
+      (query.no_search_run_ids.length > 0 ? `; no search was run for ${query.no_search_run_ids.join(", ")}` : "") +
+      (query.not_captured_ids.length > 0 ? `; NOT captured for ${query.not_captured_ids.join(", ")}` : "")
   );
   console.log(`Average time:        ${summary.average_seconds !== null ? `${summary.average_seconds}s` : "no items"}`);
   console.log(`Slowest:             ${summary.slowest ? `${summary.slowest.seconds}s (${summary.slowest.id})` : "no items"}`);

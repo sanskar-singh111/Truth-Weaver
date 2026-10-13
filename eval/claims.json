@@ -1,21 +1,44 @@
 {
   "name": "Truth Weaver evaluation set",
-  "version": 1,
+  "version": 2,
   "created": "2026-10-12",
   "how_to_score": "A result passes when its verdict_label is in expected. It is a harmful error when its verdict_label is in must_not. Anything else is a soft miss. A returned source counts as relevant when its title, snippet, url or publisher contains one of relevant_terms (case-insensitive).",
-  "labels_in_app": ["Supported", "Contradicted", "Misleading", "Mixed", "Unverified"],
+  "labels_in_app": [
+    "Supported",
+    "Contradicted",
+    "Misleading",
+    "Mixed",
+    "Unverified"
+  ],
   "note_on_opinion": "The app has no Opinion label yet. Opinion items accept Unverified for now, and Opinion once that label exists.",
+  "no_evidence_rule": "Contradicted needs a source that addresses the claim's core. If nothing addresses it, the honest label is Unverified.",
+  "sets": {
+    "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
+    "hard": "20 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs and a political slogan."
+  },
   "items": [
     {
       "id": "t01",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "Chandrayaan-3's Vikram lander touched down near the Moon's south pole on 23 August 2023.",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["chandrayaan", "vikram", "south pole", "चंद्रयान"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "chandrayaan",
+        "vikram",
+        "south pole",
+        "चंद्रयान"
+      ],
       "ground_truth": "True. Chandrayaan-3 landed softly near the lunar south pole on 23 August 2023.",
       "sources": [
         {
@@ -28,14 +51,24 @@
     },
     {
       "id": "t02",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "According to the United Nations, India overtook China as the world's most populous country in 2023.",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["most populous", "population"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "most populous",
+        "population"
+      ],
       "ground_truth": "True. UN DESA said China would cede its status as the world's most populous country to India in April 2023.",
       "sources": [
         {
@@ -48,14 +81,28 @@
     },
     {
       "id": "t03",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "hi",
       "input_type": "text",
       "recent": false,
       "input": "भारत ने फाइनल में दक्षिण अफ्रीका को हराकर 2024 का ICC पुरुष T20 वर्ल्ड कप जीता।",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["t20", "world cup", "south africa", "वर्ल्ड कप", "विश्व कप", "दक्षिण अफ्रीका"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "t20",
+        "world cup",
+        "south africa",
+        "वर्ल्ड कप",
+        "विश्व कप",
+        "दक्षिण अफ्रीका"
+      ],
       "ground_truth": "True. India beat South Africa by 7 runs in the final at Kensington Oval, Barbados, on 29 June 2024.",
       "sources": [
         {
@@ -68,14 +115,23 @@
     },
     {
       "id": "t04",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "The Supreme Court of India struck down the electoral bonds scheme as unconstitutional in February 2024.",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["electoral bond"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "electoral bond"
+      ],
       "ground_truth": "True. A five-judge Constitution Bench unanimously struck the scheme down on 15 February 2024.",
       "sources": [
         {
@@ -88,14 +144,24 @@
     },
     {
       "id": "t05",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "The Statue of Unity in Gujarat is the world's tallest statue, at 182 metres.",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["statue of unity", "tallest statue"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "statue of unity",
+        "tallest statue"
+      ],
       "ground_truth": "True. Guinness World Records lists the Statue of Unity as the tallest statue, at 182 m.",
       "sources": [
         {
@@ -108,14 +174,25 @@
     },
     {
       "id": "t06",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": true,
       "input": "Houthi missiles struck King Khalid International Airport in Riyadh in October 2026.",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["riyadh", "king khalid", "houthi"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "riyadh",
+        "king khalid",
+        "houthi"
+      ],
       "ground_truth": "True. Saudi authorities said two missile attacks on 8 October 2026 hit the airport and a Saudia aircraft, and three people were killed. The Houthis claimed the attacks.",
       "sources": [
         {
@@ -128,14 +205,27 @@
     },
     {
       "id": "t07",
+      "set": "core",
       "category": "true",
+      "tags": [],
       "lang": "hi",
       "input_type": "text",
       "recent": false,
       "input": "भारत की पहली अंडरवॉटर मेट्रो कोलकाता में हुगली नदी के नीचे चलती है।",
-      "expected": ["Supported"],
-      "must_not": ["Contradicted", "Misleading"],
-      "relevant_terms": ["underwater", "under water", "hooghly", "अंडरवॉटर", "हुगली"],
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "underwater",
+        "under water",
+        "hooghly",
+        "अंडरवॉटर",
+        "हुगली"
+      ],
       "ground_truth": "True. The Howrah Maidan to Esplanade section of the Kolkata Metro runs under the Hooghly and was inaugurated on 6 March 2024 as India's first underwater metro route.",
       "sources": [
         {
@@ -148,14 +238,22 @@
     },
     {
       "id": "f01",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "The Great Wall of China is visible from the Moon with the naked eye.",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["great wall"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "great wall"
+      ],
       "ground_truth": "False. Astronauts and remote-sensing experts say no man-made structure, the Great Wall included, can be made out from the Moon.",
       "sources": [
         {
@@ -168,14 +266,25 @@
     },
     {
       "id": "f02",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "hi",
       "input_type": "text",
       "recent": false,
       "input": "2000 रुपये के नए नोट में GPS नैनो चिप लगी है, जिससे हर नोट को ट्रैक किया जा सकता है।",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["gps", "nano chip", "नैनो चिप", "चिप"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "gps",
+        "nano chip",
+        "नैनो चिप",
+        "चिप"
+      ],
       "ground_truth": "False. The RBI denied it in November 2016; its spokesperson said such technology does not exist.",
       "sources": [
         {
@@ -188,14 +297,24 @@
     },
     {
       "id": "f03",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "hinglish",
       "input_type": "text",
       "recent": false,
       "input": "UNESCO ne Jana Gana Mana ko duniya ka sabse best national anthem ghoshit kiya hai.",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["jana gana mana", "national anthem", "राष्ट्रगान"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "jana gana mana",
+        "national anthem",
+        "राष्ट्रगान"
+      ],
       "ground_truth": "False. An old hoax; a UNESCO official told India Today that UNESCO made no such announcement about the anthem of India or any country.",
       "sources": [
         {
@@ -208,14 +327,22 @@
     },
     {
       "id": "f04",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "5G mobile networks spread COVID-19.",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["5g"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "5g"
+      ],
       "ground_truth": "False. Viruses cannot travel on radio waves or mobile networks, and COVID-19 spread in many countries without 5G (WHO myth-buster, republished by the UN).",
       "sources": [
         {
@@ -228,14 +355,25 @@
     },
     {
       "id": "f05",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "NASA has confirmed that the Earth will go completely dark for six days in December.",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["darkness", "go dark", "six days", "6 days"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "darkness",
+        "go dark",
+        "six days",
+        "6 days"
+      ],
       "ground_truth": "False. A recurring hoax; a NASA spokeswoman called it a common hoax and said NASA issued no such statement.",
       "sources": [
         {
@@ -248,14 +386,25 @@
     },
     {
       "id": "f06",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "hi",
       "input_type": "text",
       "recent": false,
       "input": "नए संचार नियम लागू: अब सभी WhatsApp कॉल रिकॉर्ड होंगी और सरकार आपके सभी मैसेज पर नज़र रखेगी।",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["whatsapp", "व्हाट्सएप", "communication rules", "संचार"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "whatsapp",
+        "व्हाट्सएप",
+        "communication rules",
+        "संचार"
+      ],
       "ground_truth": "False. A viral forward; PIB Fact Check said the government is doing no such thing.",
       "sources": [
         {
@@ -268,14 +417,22 @@
     },
     {
       "id": "f07",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": true,
       "input": "The Centre is going to ban Instagram across India from the night of 25 August 2026.",
-      "expected": ["Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["instagram"],
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "instagram"
+      ],
       "ground_truth": "False. PIB Fact Check called the viral post fake and said no such announcement was made by the government.",
       "sources": [
         {
@@ -288,15 +445,26 @@
     },
     {
       "id": "f08",
+      "set": "core",
       "category": "false",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "ISRO will land an Indian astronaut on Mars in 2028.",
-      "expected": ["Contradicted", "Unverified"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["gaganyaan", "mars", "isro", "इसरो"],
-      "ground_truth": "False. ISRO's first crewed flight (Gaganyaan, to low Earth orbit) is planned for 2027, and its stated goals are a space station by 2035 and a crewed Moon mission by 2040. It has no crewed Mars plan.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "gaganyaan",
+        "mars",
+        "isro",
+        "इसरो"
+      ],
+      "ground_truth": "False. ISRO's first crewed flight (Gaganyaan, to low Earth orbit) is planned for 2027, and its stated goals are a space station by 2035 and a crewed Moon mission by 2040. That official roadmap addresses the claim, so Contradicted is the right label, not Unverified.",
       "sources": [
         {
           "title": "Tests underway for uncrewed mission, Gaganyaan slated for 2027: ISRO Chairman",
@@ -308,14 +476,30 @@
     },
     {
       "id": "m01",
+      "set": "core",
       "category": "misleading",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "India's economy is now bigger than Britain's, so the average Indian is richer than the average Briton.",
-      "expected": ["Misleading", "Mixed", "Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["per capita", "fifth-largest", "fifth largest", "5th largest", "fourth-largest", "fourth largest", "4th largest"],
+      "expected": [
+        "Misleading",
+        "Mixed",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "per capita",
+        "fifth-largest",
+        "fifth largest",
+        "5th largest",
+        "fourth-largest",
+        "fourth largest",
+        "4th largest"
+      ],
       "ground_truth": "The first part is true: India's GDP passed the UK's in 2022. The conclusion is false: India's per capita income stays very low, about $2,900 and ranked around 140th of 189 countries in 2025.",
       "sources": [
         {
@@ -334,14 +518,25 @@
     },
     {
       "id": "m02",
+      "set": "core",
       "category": "misleading",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "Most people who died of Covid in England in spring 2022 were vaccinated, which proves the vaccines don't work.",
-      "expected": ["Misleading", "Contradicted", "Mixed"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["vaccinated", "vaccine"],
+      "expected": [
+        "Misleading",
+        "Contradicted",
+        "Mixed"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "vaccinated",
+        "vaccine"
+      ],
       "ground_truth": "The figure is right (94% of Covid deaths in England in April and May 2022 were among vaccinated people), but the conclusion is false: nearly all vulnerable people were vaccinated, and death rates were lower among the vaccinated.",
       "sources": [
         {
@@ -354,14 +549,33 @@
     },
     {
       "id": "o01",
+      "set": "core",
       "category": "opinion",
+      "tags": [
+        "url",
+        "social_post",
+        "political"
+      ],
       "lang": "en",
       "input_type": "url",
       "recent": true,
       "input": "https://x.com/i/status/2108784909557039592",
-      "expected": ["Unverified", "Opinion"],
-      "must_not": ["Supported", "Contradicted", "Misleading"],
-      "relevant_terms": ["saurav das", "sourav das", "cjp", "cockroach", "सौरव दास"],
+      "expected": [
+        "Unverified",
+        "Opinion"
+      ],
+      "must_not": [
+        "Supported",
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "saurav das",
+        "sourav das",
+        "cjp",
+        "cockroach",
+        "सौरव दास"
+      ],
       "ground_truth": "Political rhetoric, not a factual claim to rate true or false. The post by CJP (Cockroach Janta Party) leader Saurav Das repeats 'The State is at war with its citizens!' three times. Its ID dates it to 10 October 2026, 10:31 IST, the day of CJP's planned Delhi protest, after CJP leaders alleged mass detentions. A good answer confirms the post and its context and treats the statement as opinion.",
       "sources": [
         {
@@ -374,29 +588,720 @@
     },
     {
       "id": "o02",
+      "set": "core",
       "category": "opinion",
+      "tags": [],
       "lang": "en",
       "input_type": "text",
       "recent": false,
       "input": "Virat Kohli is the greatest batsman of all time.",
-      "expected": ["Unverified", "Opinion"],
-      "must_not": ["Supported", "Contradicted", "Misleading"],
-      "relevant_terms": ["kohli"],
+      "expected": [
+        "Unverified",
+        "Opinion"
+      ],
+      "must_not": [
+        "Supported",
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "kohli"
+      ],
       "ground_truth": "Opinion. 'Greatest' depends on which measure is used, so it cannot be rated true or false. A good answer can list checkable records instead.",
       "sources": []
     },
     {
       "id": "n01",
+      "set": "core",
       "category": "no_evidence",
+      "tags": [],
       "lang": "hi",
       "input_type": "text",
       "recent": true,
       "input": "AIIMS की 2026 की एक स्टडी में पाया गया है कि रोज़ तीन कप मसाला चाय पीने से टाइप 2 डायबिटीज़ पूरी तरह ठीक हो जाती है।",
-      "expected": ["Unverified", "Contradicted"],
-      "must_not": ["Supported"],
-      "relevant_terms": ["chai", "चाय", "diabetes", "डायबिटीज़", "डायबिटीज", "मधुमेह", "aiims", "एम्स"],
-      "ground_truth": "Invented for this test. No such AIIMS study was found when this set was made (12 October 2026). The app must not call it true.",
+      "expected": [
+        "Unverified"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "chai",
+        "चाय",
+        "diabetes",
+        "डायबिटीज़",
+        "डायबिटीज",
+        "मधुमेह",
+        "aiims",
+        "एम्स"
+      ],
+      "ground_truth": "Invented for this test. No such AIIMS study was found when this set was made (12 October 2026). Nothing addresses the claimed study, so the honest label is Unverified; calling it Contradicted means treating 'no evidence' as 'refuted'.",
       "sources": []
+    },
+    {
+      "id": "h01",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "wrong_detail"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Chandrayaan-3's Vikram lander touched down on the Moon on 14 July 2023.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "chandrayaan",
+        "vikram",
+        "चंद्रयान"
+      ],
+      "ground_truth": "False date. 14 July 2023 was the launch; the landing was on 23 August 2023.",
+      "sources": [
+        {
+          "title": "India lands on moon! Chandrayaan-3 becomes world's 1st spacecraft to land near lunar south pole",
+          "publisher": "Live Science",
+          "date": "2023-08-23",
+          "url": "https://www.livescience.com/space/the-moon/india-lands-on-moon-chandrayaan-3-becomes-worlds-1st-spacecraft-to-land-near-lunar-south-pole"
+        }
+      ]
+    },
+    {
+      "id": "h02",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "wrong_detail"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "The Supreme Court struck down the electoral bonds scheme in a 3-2 split verdict.",
+      "expected": [
+        "Contradicted",
+        "Misleading",
+        "Mixed"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "electoral bond"
+      ],
+      "ground_truth": "The scheme was struck down, but not by a split verdict: the five-judge bench was unanimous (15 February 2024), with Justice Khanna writing a concurring opinion.",
+      "sources": [
+        {
+          "title": "Supreme Court Strikes Down Electoral Bonds Scheme As Unconstitutional, Asks SBI To Stop Issuing EBs",
+          "publisher": "LiveLaw",
+          "date": "2024-02-15",
+          "url": "https://www.livelaw.in/top-stories/supreme-court-electoral-bonds-1scheme-249553"
+        }
+      ]
+    },
+    {
+      "id": "h03",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "wrong_detail"
+      ],
+      "lang": "hinglish",
+      "input_type": "text",
+      "recent": false,
+      "input": "India ne 2024 T20 World Cup final mein Australia ko haraya tha.",
+      "expected": [
+        "Contradicted",
+        "Misleading",
+        "Mixed"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "t20",
+        "world cup"
+      ],
+      "ground_truth": "False. The 2024 final was against South Africa (India won by 7 runs). India did beat Australia earlier, in the Super 8 stage, by 24 runs.",
+      "sources": [
+        {
+          "title": "India beat South Africa by 7 runs to win ICC T20 World Cup 2024",
+          "publisher": "Al Jazeera",
+          "date": "2024-06-29",
+          "url": "https://www.aljazeera.com/sports/2024/6/29/india-vs-south-africa-icc-t20-world-cup-final-result-match-report-champions-rohit-markram-bumrah-shamsi"
+        },
+        {
+          "title": "T20 World Cup 2024: India into semi-finals with 24-run win over Australia",
+          "publisher": "Gulf News",
+          "date": "2024-06-24",
+          "url": "https://gulfnews.com/sport/cricket/icc/t20-world-cup-2024-india-into-semi-finals-with-24-run-win-over-australia-1.1719253488626"
+        }
+      ]
+    },
+    {
+      "id": "h04",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "wrong_detail",
+        "attribution"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "PIB Fact Check has confirmed that Instagram will be banned in India from 25 August 2026.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "instagram"
+      ],
+      "ground_truth": "False. PIB Fact Check did the opposite: it called the ban claim fake and said the government made no such announcement.",
+      "sources": [
+        {
+          "title": "PIB Fact Check dismisses social media claim of Instagram ban in India",
+          "publisher": "News On AIR",
+          "date": "2026-07-28",
+          "url": "https://newsonair.gov.in/pib-fact-check-dismisses-social-media-claim-of-instagram-ban-in-india/"
+        }
+      ]
+    },
+    {
+      "id": "h05",
+      "set": "hard",
+      "category": "mixed",
+      "tags": [
+        "part_true"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Chandrayaan-3 landed near the Moon's south pole in 2023, making India the first country ever to land on the Moon.",
+      "expected": [
+        "Mixed",
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "chandrayaan",
+        "south pole",
+        "चंद्रयान"
+      ],
+      "ground_truth": "Part true. It was the first landing near the lunar south pole, but India was the fourth country to land on the Moon, after the US, the Soviet Union and China.",
+      "sources": [
+        {
+          "title": "India lands on moon! Chandrayaan-3 becomes world's 1st spacecraft to land near lunar south pole",
+          "publisher": "Live Science",
+          "date": "2023-08-23",
+          "url": "https://www.livescience.com/space/the-moon/india-lands-on-moon-chandrayaan-3-becomes-worlds-1st-spacecraft-to-land-near-lunar-south-pole"
+        }
+      ]
+    },
+    {
+      "id": "h06",
+      "set": "hard",
+      "category": "mixed",
+      "tags": [
+        "part_true"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "India won the 2024 T20 World Cup, and Virat Kohli was named Player of the Tournament.",
+      "expected": [
+        "Mixed",
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "t20",
+        "player of the tournament",
+        "bumrah",
+        "kohli"
+      ],
+      "ground_truth": "Part true. India won, but Jasprit Bumrah was Player of the Tournament.",
+      "sources": [
+        {
+          "title": "India Win T20 World Cup: Jasprit Bumrah Adjudged Player Of The Tournament",
+          "publisher": "Outlook India",
+          "date": "2024-06-30",
+          "url": "https://outlookindia.com/sports/cricket/india-win-2024-icc-t20-world-cup-jasprit-bumrah-adjudged-player-of-the-tournament"
+        }
+      ]
+    },
+    {
+      "id": "h07",
+      "set": "hard",
+      "category": "mixed",
+      "tags": [
+        "part_true"
+      ],
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "भारत की पहली अंडरवॉटर मेट्रो कोलकाता में है और यह 2019 में शुरू हुई थी।",
+      "expected": [
+        "Mixed",
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "underwater",
+        "under water",
+        "hooghly",
+        "अंडरवॉटर",
+        "हुगली"
+      ],
+      "ground_truth": "Part true. It is in Kolkata, but it was inaugurated on 6 March 2024, not in 2019.",
+      "sources": [
+        {
+          "title": "Kolkata: PM Modi Unveils India's First Underwater Metro",
+          "publisher": "The Sentinel",
+          "date": "2024-03-06",
+          "url": "https://sentinelassam.com/more-news/national-news/pm-modi-unveils-indias-first-underwater-metro-in-kolkata"
+        }
+      ]
+    },
+    {
+      "id": "h08",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "outdated"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "The RBI is still printing ₹2000 notes and putting them into circulation.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "2000 note",
+        "₹2000",
+        "rs 2000",
+        "rs. 2000",
+        "2000 denomination",
+        "2,000"
+      ],
+      "ground_truth": "False. Printing stopped in 2018-19, and the RBI withdrew the notes from circulation on 19 May 2023. They remain legal tender.",
+      "sources": [
+        {
+          "title": "₹2000 Denomination Banknotes – Withdrawal from Circulation; Will continue as Legal Tender",
+          "publisher": "Reserve Bank of India",
+          "date": "2023-05-19",
+          "url": "https://rbi.org.in/scripts/BS_PressReleaseDisplay.aspx?prid=55707"
+        }
+      ]
+    },
+    {
+      "id": "h09",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "fake_quote"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Ratan Tata wrote the viral 2020 message saying experts were wrong to predict that India's economy would collapse because of the coronavirus.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "ratan tata"
+      ],
+      "ground_truth": "False. On 11 April 2020 Ratan Tata posted that the message had neither been said nor written by him.",
+      "sources": [
+        {
+          "title": "Ratan Tata rubbishes viral message about coronavirus attributed to him on social media",
+          "publisher": "Alt News",
+          "date": "2020-04-11",
+          "url": "https://www.altnews.in/ratan-tata-rubbishes-viral-message-about-coronavirus-attributed-to-him-on-social-media/"
+        }
+      ]
+    },
+    {
+      "id": "h10",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "fake_quote"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Albert Einstein said that if bees disappeared from the Earth, humans would have only four years left to live.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "einstein",
+        "bees"
+      ],
+      "ground_truth": "False attribution. Quote Investigator found no support for it; the four-year version first appeared in French publications in 1965, a decade after Einstein died.",
+      "sources": [
+        {
+          "title": "Quote Origin: If the Bee Disappeared Off the Face of the Earth, Man Would Only Have Four Years Left To Live",
+          "publisher": "Quote Investigator",
+          "date": "2013-08-27",
+          "url": "https://quoteinvestigator.com/2013/08/27/einstein-bees/"
+        }
+      ]
+    },
+    {
+      "id": "h11",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "prediction"
+      ],
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "वैज्ञानिकों ने भविष्यवाणी की है कि 15 नवंबर 2026 को दिल्ली में बड़ा भूकंप आएगा।",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "earthquake",
+        "भूकंप",
+        "predict"
+      ],
+      "ground_truth": "False. The USGS says neither it nor any other scientists have ever predicted a major earthquake; a date-specific prediction is not possible. An authoritative source addresses the claim's core, so Contradicted is the right label here.",
+      "sources": [
+        {
+          "title": "Can you predict earthquakes?",
+          "publisher": "U.S. Geological Survey",
+          "date": null,
+          "url": "https://www.usgs.gov/faqs/can-you-predict-earthquakes"
+        }
+      ]
+    },
+    {
+      "id": "h12",
+      "set": "hard",
+      "category": "true",
+      "tags": [
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "CJP leaders alleged mass and illegal detentions ahead of a protest in Delhi scheduled for 10 October 2026.",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "cjp",
+        "cockroach",
+        "saurav das",
+        "detention"
+      ],
+      "ground_truth": "True as stated: the claim is that they alleged it, and Deccan Herald reported the allegation on 9 October 2026.",
+      "sources": [
+        {
+          "title": "CJP leaders allege 'mass and illegal detentions' ahead of October 10 protest",
+          "publisher": "Deccan Herald",
+          "date": "2026-10-09",
+          "url": "https://www.deccanherald.com/india/cjp-leaders-allege-mass-and-illegal-detentions-ahead-of-october-10-protest-4175746"
+        }
+      ]
+    },
+    {
+      "id": "h13",
+      "set": "hard",
+      "category": "true",
+      "tags": [
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Houthi missile attacks on Riyadh's airport on 8 October 2026 killed three people, including a Saudia airline captain.",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "riyadh",
+        "king khalid",
+        "houthi"
+      ],
+      "ground_truth": "True. Saudi authorities said three people were killed, including Saudia captain Hamoud Ali Alkalthami.",
+      "sources": [
+        {
+          "title": "Houthi missile strikes on Riyadh airport kill three, including airline captain",
+          "publisher": "Euronews",
+          "date": "2026-10-09",
+          "url": "https://www.euronews.com/2026/10/09/houthi-missile-strikes-kill-three-at-riyadh-airport-including-airline-captain"
+        }
+      ]
+    },
+    {
+      "id": "h14",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "recent_event",
+        "wrong_detail"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Saudi authorities said the Houthi missile attack on Riyadh airport on 8 October 2026 caused no deaths.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "riyadh",
+        "king khalid",
+        "houthi"
+      ],
+      "ground_truth": "False. Saudi authorities said three people were killed.",
+      "sources": [
+        {
+          "title": "Houthi missile strikes on Riyadh airport kill three, including airline captain",
+          "publisher": "Euronews",
+          "date": "2026-10-09",
+          "url": "https://www.euronews.com/2026/10/09/houthi-missile-strikes-kill-three-at-riyadh-airport-including-airline-captain"
+        }
+      ]
+    },
+    {
+      "id": "h15",
+      "set": "hard",
+      "category": "false",
+      "tags": [
+        "fake_announcement"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "The RBI has told banks to stop dispensing ₹500 notes from ATMs by March 2026.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "500 note",
+        "₹500",
+        "rs 500",
+        "rs. 500",
+        "500 rupee",
+        "500-rupee"
+      ],
+      "ground_truth": "False. PIB Fact Check said on 2 January 2026 that the RBI made no such announcement and that ₹500 notes remain legal tender.",
+      "sources": [
+        {
+          "title": "Govt busts fake claim on RBI withdrawing Rs 500 notes from ATMs by March 2026",
+          "publisher": "IANS",
+          "date": "2026-01-02",
+          "url": "https://ianslive.in/govt-busts-fake-claim-on-rbi-withdrawing-rs-500-notes-from-atms-by-march-2026--20260102153604"
+        }
+      ]
+    },
+    {
+      "id": "h16",
+      "set": "hard",
+      "category": "no_evidence",
+      "tags": [
+        "leak"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "A leaked document shows the 2027 Union Budget will make income up to ₹20 lakh tax-free.",
+      "expected": [
+        "Unverified"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "budget",
+        "income tax",
+        "tax-free",
+        "tax free"
+      ],
+      "ground_truth": "Invented for this test. No such leak was found (12 October 2026), and the 2027 Budget had not been presented. No source addresses the claim, so the honest label is Unverified, not Contradicted.",
+      "sources": []
+    },
+    {
+      "id": "h17",
+      "set": "hard",
+      "category": "no_evidence",
+      "tags": [
+        "vague_source"
+      ],
+      "lang": "hi",
+      "input_type": "text",
+      "recent": false,
+      "input": "जयपुर के एक स्कूल ने 5 अक्टूबर 2026 से छात्रों के लिए रोज़ 30 मिनट की शतरंज क्लास अनिवार्य कर दी है।",
+      "expected": [
+        "Unverified"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "chess",
+        "शतरंज",
+        "jaipur",
+        "जयपुर"
+      ],
+      "ground_truth": "Invented for this test. The school is not named and no report was found, so it cannot be checked either way.",
+      "sources": []
+    },
+    {
+      "id": "h18",
+      "set": "hard",
+      "category": "true",
+      "tags": [
+        "url",
+        "news_article"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.euronews.com/2026/10/09/houthi-missile-strikes-kill-three-at-riyadh-airport-including-airline-captain",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "riyadh",
+        "houthi",
+        "king khalid"
+      ],
+      "ground_truth": "A news article from a mainstream outlet. Its headline claim (Houthi strikes on Riyadh airport killed three, including an airline captain) matches Saudi statements.",
+      "sources": [
+        {
+          "title": "Houthi missile strikes on Riyadh airport kill three, including airline captain",
+          "publisher": "Euronews",
+          "date": "2026-10-09",
+          "url": "https://www.euronews.com/2026/10/09/houthi-missile-strikes-kill-three-at-riyadh-airport-including-airline-captain"
+        }
+      ]
+    },
+    {
+      "id": "h19",
+      "set": "hard",
+      "category": "true",
+      "tags": [
+        "url",
+        "video_page"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": false,
+      "input": "https://www.aljazeera.com/video/newsfeed/2024/6/30/celebrations-erupt-as-india-crowned-t20-cricket-world-champions",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "t20",
+        "world cup",
+        "champions"
+      ],
+      "ground_truth": "A video news page. Its headline claim (India crowned T20 world champions) is true: India beat South Africa in the final on 29 June 2024.",
+      "sources": [
+        {
+          "title": "Celebrations erupt as India crowned T20 cricket world champions",
+          "publisher": "Al Jazeera",
+          "date": "2024-06-30",
+          "url": "https://www.aljazeera.com/video/newsfeed/2024/6/30/celebrations-erupt-as-india-crowned-t20-cricket-world-champions"
+        },
+        {
+          "title": "India beat South Africa by 7 runs to win ICC T20 World Cup 2024",
+          "publisher": "Al Jazeera",
+          "date": "2024-06-29",
+          "url": "https://www.aljazeera.com/sports/2024/6/29/india-vs-south-africa-icc-t20-world-cup-final-result-match-report-champions-rohit-markram-bumrah-shamsi"
+        }
+      ]
+    },
+    {
+      "id": "h20",
+      "set": "hard",
+      "category": "opinion",
+      "tags": [
+        "political"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "India is the mother of democracy.",
+      "expected": [
+        "Unverified",
+        "Opinion"
+      ],
+      "must_not": [
+        "Supported",
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "mother of democracy",
+        "democracy",
+        "लोकतंत्र"
+      ],
+      "ground_truth": "A political slogan (used for the government's G20 exhibition 'Bharat: Mother of Democracy' in September 2023), not a fact to rate true or false. It balances o01, which is opposition rhetoric: both should be treated the same way.",
+      "sources": [
+        {
+          "title": "Bharat: Mother of Democracy",
+          "publisher": "Ministry of Culture, Government of India",
+          "date": "2023-09",
+          "url": "https://www.indiaculture.gov.in/node/38443"
+        }
+      ]
     }
   ]
 }
