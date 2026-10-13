@@ -2256,6 +2256,8 @@ SOURCES AND CITATIONS (MANDATORY):
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
+REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line. Write every text field in that language. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
+
 OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
 
 JSON SCHEMA:
@@ -3739,6 +3741,14 @@ async function verifyClaimCascade(
       `How to use them: detectors make mistakes in both directions. A high score is a signal that the media may be AI-generated or manipulated, not proof of it, and a low score does not show the media is authentic. EXIF metadata is stored in the file and can be edited or removed, so missing tags prove nothing. A reading that is "Not measured" or "Not checked" is not evidence of anything. When a detector score was measured, say what it was in one of your "key_points", calling it an automated signal and not proof. Do not add sensor or metadata fields to your JSON (the server attaches the readings itself).\n`
     : "\n\nAUTOMATED SIGNALS: none. This request has no media, so no detector or file check was run.\n";
 
+  // The reply is written in the claim's language: Hindi for a claim in Devanagari, English for
+  // everything else (Hinglish in Latin letters included). Sources in another language do not
+  // change it. The line goes last in the prompt, where it is least likely to be overlooked.
+  const replyInHindi = !claimIsPlaceholder && isMostlyDevanagari(cleanClaim);
+  const replyLanguageLine = replyInHindi
+    ? `\nREPLY LANGUAGE: Hindi. The claim is written in Devanagari, so write every text field of your JSON in Hindi, in Devanagari script, whatever language the sources are in. Keep the verdict labels ("Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"), the "stance" values and the JSON keys in English. "segment_text" is copied from the claim unchanged. Hindi uses more tokens than English, so keep each text field to one short sentence.\n`
+    : `\nREPLY LANGUAGE: English. Write every text field of your JSON in English, whatever language the sources are in.\n`;
+
   // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
   // receives, so a model that was sent no media is never asked to "analyze the attached media".
   const postHasMedia = Boolean(unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0));
@@ -3795,7 +3805,7 @@ async function verifyClaimCascade(
     const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits);
     // Said outright, so a model with nothing to cite does not fall back on its memory
     const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
-    return prompt + evidence + noSources + automatedSignalsBlock;
+    return prompt + evidence + noSources + automatedSignalsBlock + replyLanguageLine;
   };
 
   // What every response for this request reports, whichever tier answers
