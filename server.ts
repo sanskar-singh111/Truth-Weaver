@@ -776,6 +776,14 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 // 3. TAVILY LIVE SEARCH RUNNER
 // ==============================================================================
 
+// Sites Tavily is told to leave out: social and Q&A platforms whose pages can show that a
+// claim is circulating but cannot confirm or refute it, and which otherwise crowd out
+// reporting. youtube.com and x.com are still returned (a broadcaster's or an agency's own
+// upload can matter), but they count as social media for the citation rule all the same.
+const TAVILY_EXCLUDED_DOMAINS = [
+  "facebook.com", "instagram.com", "threads.net", "tiktok.com", "pinterest.com", "quora.com", "linkedin.com", "sharechat.com",
+];
+
 interface SearchOutcome {
   results: any[];
   // Why there are no results, when a call failed; null when the provider answered
@@ -818,6 +826,7 @@ async function runTavilySearch(
           search_depth: "basic",
           include_answer: false,
           max_results: maxResults,
+          exclude_domains: TAVILY_EXCLUDED_DOMAINS,
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
@@ -2335,6 +2344,8 @@ interface ResponseExtras {
   factCheckLookup?: FactCheckLookup;
   // Outcome of the live web search for this request
   searchStatus?: WebSearchStatus;
+  // Every query the web search was run with: one, or two when a second search was needed
+  searchQueries?: string[];
   // How much of the retrieved evidence was actually put into the answering model's prompt
   // (a tier with a small token limit may be given less than was retrieved)
   evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[] };
@@ -3016,6 +3027,7 @@ function formatVerificationResponse(
     duration_seconds: duration,
     grounding: {
       status: extras.searchStatus ?? null,
+      queries: extras.searchQueries ?? [],
       retrieved_count: searchSources.length,
       providers: Array.from(new Set(searchSources.map((s) => s.retrieved_via))),
     },
@@ -3406,6 +3418,87 @@ const OPENROUTER_MODELS = [
   { id: "nvidia/nemotron-3-super-120b-a12b:free", vision: false },
 ];
 
+// True when most of the text's letters are Devanagari (Hindi, and the other languages written
+// in that script). Names and abbreviations in Latin letters ("ICC", "T20") do not change it.
+function isMostlyDevanagari(text: string): boolean {
+  const devanagari = (text.match(/\p{Script=Devanagari}/gu) ?? []).length;
+  const latin = (text.match(/\p{Script=Latin}/gu) ?? []).length;
+  return devanagari > 0 && devanagari >= latin;
+}
+
+// A search is followed by one more when it returned fewer sources than this that are not
+// social media: with fewer, a model has almost nothing it is allowed to rest a verdict on.
+const SEARCH_MIN_NON_SOCIAL = 2;
+const TRANSLATE_TIMEOUT_MS = 5_000;
+const TRANSLATE_MAX_CHARS = 300;
+const TRANSLATE_INSTRUCTION =
+  "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
+
+/**
+ * An English rendering of a Hindi claim, for the second search. One call, to the quickest
+ * model configured here that does not draw on the top Gemini model's quota: Groq's smallest
+ * model, or Gemini's lite model when there is no usable Groq key. null when no such model is
+ * available, the call fails or takes longer than TRANSLATE_TIMEOUT_MS, or the answer is not
+ * English. The caller then goes without the second search.
+ */
+async function translateClaimToEnglish(text: string): Promise<string | null> {
+  const startedAt = Date.now();
+  const groqModel = GROQ_MODELS[GROQ_MODELS.length - 1];
+  const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
+  const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
+    pool.keys.findIndex((_key, i) => !activeCooldown(provider, model, i));
+  const groqKey = usableKey(groqPool, "groq", groqModel);
+  const geminiKey = usableKey(geminiPool, "gemini", geminiModel);
+
+  let who = "";
+  let raw = "";
+  try {
+    if (groqKey !== -1) {
+      who = `Groq (${groqModel})`;
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${groqPool.keys[groqKey]}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [
+            { role: "system", content: TRANSLATE_INSTRUCTION },
+            { role: "user", content: text },
+          ],
+          temperature: 0,
+          max_completion_tokens: 400,
+          ...groqReasoningParams(groqModel),
+        }),
+        signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
+      });
+      if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
+      raw = (await resp.json()).choices?.[0]?.message?.content || "";
+    } else if (geminiKey !== -1) {
+      who = `Gemini (${geminiModel})`;
+      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: TRANSLATE_TIMEOUT_MS } });
+      const response = await ai.models.generateContent({
+        model: geminiModel,
+        contents: [text],
+        config: { systemInstruction: TRANSLATE_INSTRUCTION, temperature: 0 },
+      });
+      raw = response.text || "";
+    } else {
+      console.warn("[Search] No English rendering: no Groq or Gemini lite key is available for it.");
+      return null;
+    }
+  } catch (err: any) {
+    console.warn(`[Search] No English rendering: ${who} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s (${describeLlmError(err, TRANSLATE_TIMEOUT_MS)}).`);
+    return null;
+  }
+
+  const english = raw.replace(/\s+/g, " ").trim().replace(/^["'\u201c]+|["'\u201d]+$/g, "").slice(0, TRANSLATE_MAX_CHARS).trim();
+  if (english.length < 4 || isMostlyDevanagari(english)) {
+    console.warn(`[Search] No English rendering: ${who} did not return English text.`);
+    return null;
+  }
+  console.log(`[Search] English rendering by ${who} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s: "${english}"`);
+  return english;
+}
+
 async function verifyClaimCascade(
   claimText: string,
   url?: string,
@@ -3465,7 +3558,7 @@ async function verifyClaimCascade(
   }
 
   // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together
-  const [searchResults, factCheckLookup] = await Promise.all([
+  const [firstSearchResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
@@ -3474,6 +3567,31 @@ async function verifyClaimCascade(
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),
   ]);
+
+  // One more search when the first found fewer than SEARCH_MIN_NON_SOCIAL sources that are not
+  // social media: an English rendering of a Hindi claim (English-language reporting and
+  // official pages are then within reach), otherwise the same words plus "fact check".
+  const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
+  let searchResults = firstSearchResults;
+  const searchQueries = hasEvidenceQuery && searchConfigured ? [evidenceQuery] : [];
+  if (searchQueries.length > 0 && firstSearchResults.filter(isNotSocial).length < SEARCH_MIN_NON_SOCIAL) {
+    const usable = firstSearchResults.filter(isNotSocial).length;
+    const secondQuery = isMostlyDevanagari(evidenceQuery)
+      ? await translateClaimToEnglish(evidenceQuery)
+      : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+    if (!secondQuery) {
+      console.log(`[Search] The first search returned ${usable} source(s) that are not social media. No second search: there is no English rendering to search with.`);
+    } else {
+      console.log(`[Search] The first search returned ${usable} source(s) that are not social media. Searching once more for: "${secondQuery}"`);
+      searchQueries.push(secondQuery);
+      const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
+      // Both result lists without duplicates, sources that are not social media first, since
+      // only those can carry a verdict
+      const combined = mergeSearchResults(firstSearchResults, more, firstSearchResults.length + more.length);
+      searchResults = [...combined.filter(isNotSocial), ...combined.filter((r) => !isNotSocial(r))].slice(0, DEFAULT_EVIDENCE_LIMITS.maxSources);
+      console.log(`[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media.`);
+    }
+  }
 
   // A search result that is one of the published fact-checks is listed once, as the fact-check
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
@@ -3681,7 +3799,7 @@ async function verifyClaimCascade(
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus };
+  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {

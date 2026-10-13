@@ -223,6 +223,8 @@ export interface MediaInspection {
 export interface SearchGrounding {
   // ok: results came back. no_results: the search ran and returned nothing (or failed).
   status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | null;
+  // Every query the search was run with: one, or two when a second search was needed
+  queries?: string[];
   retrieved_count: number;
   providers: string[];
 }
