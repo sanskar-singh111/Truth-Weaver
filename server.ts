@@ -4249,17 +4249,20 @@ async function verifyClaimCascade(
           const usage = body.usage || {};
           const usageNote =
             typeof usage.prompt_tokens === "number"
-              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens${shorter ? ", shorter output spec" : ""})`
+              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"${shorter ? ", shorter output spec" : ""})`
               : "";
           const content: string = body.choices?.[0]?.message?.content || "";
-          const parsed = cleanLlmJson(content);
-          if (parsed && parsed.overall_verdict) return { kind: "ok", parsed, note: usageNote };
+          // Checked before the answer is parsed: Groq's JSON mode can hand back a cut-off
+          // answer as JSON that still parses, with whatever came after the cut missing
+          // (seen with finish_reason "length" at a 400-token cap)
           if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) {
             return {
               kind: "truncated",
-              detail: `the answer stopped before its JSON was complete (finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}", max_completion_tokens ${groqMaxCompletionTokens}) ${usageNote}`.trim(),
+              detail: `the answer stopped before it was complete (max_completion_tokens ${groqMaxCompletionTokens}) ${usageNote}`.trim(),
             };
           }
+          const parsed = cleanLlmJson(content);
+          if (parsed && parsed.overall_verdict) return { kind: "ok", parsed, note: usageNote };
           return { kind: "bad_json", detail: `no usable verdict JSON ${usageNote}`.trim() };
         } catch (err: any) {
           return isTimeoutError(err)
