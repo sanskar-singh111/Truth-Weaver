@@ -6,6 +6,7 @@
 //   npm run eval
 //   npm run eval -- --only=t01,o01 --delay=5
 //   npm run eval -- --limit=3
+//   npm run eval -- --compare=eval/results/2026-10-13_11-42.json   (also lists what changed since that run)
 
 import fs from "fs";
 import path from "path";
@@ -113,12 +114,14 @@ function fail(message: string): never {
 }
 
 function readArgs(argv: string[]) {
-  const args = { only: null as string[] | null, limit: null as number | null, delaySeconds: DEFAULT_DELAY_SECONDS };
+  const args = { only: null as string[] | null, limit: null as number | null, delaySeconds: DEFAULT_DELAY_SECONDS, compare: null as string | null };
   for (const arg of argv) {
-    const match = arg.match(/^--(only|limit|delay)=(.+)$/);
-    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01, --limit=<n> or --delay=<seconds>.`);
+    const match = arg.match(/^--(only|limit|delay|compare)=(.+)$/);
+    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01, --limit=<n>, --delay=<seconds> or --compare=<results file>.`);
     const [, name, value] = match;
-    if (name === "only") {
+    if (name === "compare") {
+      args.compare = value.trim();
+    } else if (name === "only") {
       args.only = value.split(",").map((id) => id.trim()).filter(Boolean);
     } else if (name === "limit") {
       const n = Number(value);
@@ -149,6 +152,86 @@ function loadItems(only: string[] | null, limit: number | null): ClaimItem[] {
     items = all.filter((item) => only.includes(item.id));
   }
   return limit ? items.slice(0, limit) : items;
+}
+
+// What an earlier run recorded for each item, by id
+interface EarlierItem {
+  result: string | null;
+  verdict_label: string | null;
+  engine: string | null;
+}
+
+function loadEarlierRun(file: string): Map<string, EarlierItem> {
+  let items: any;
+  try {
+    items = JSON.parse(fs.readFileSync(file, "utf8")).items;
+  } catch (e: any) {
+    fail(`Could not read the results file given to --compare (${file}): ${e.message}`);
+  }
+  if (!Array.isArray(items)) fail(`The results file given to --compare (${file}) has no "items" list.`);
+  const byId = new Map<string, EarlierItem>();
+  for (const item of items) {
+    if (typeof item?.id !== "string") continue;
+    byId.set(item.id, { result: textOrNull(item.result), verdict_label: textOrNull(item.verdict_label), engine: textOrNull(item.engine) });
+  }
+  return byId;
+}
+
+interface Change {
+  id: string;
+  before: EarlierItem;
+  after: { result: Outcome; verdict_label: string | null; engine: string | null };
+  // "better": now passes, or a harmful error became a miss. "worse": the reverse.
+  // "changed": anything else (a different label with the same outcome, or an error either side).
+  direction: "better" | "worse" | "changed";
+}
+
+// The items of this run whose outcome or verdict label differs from the earlier run's
+function compareWithEarlier(results: ItemResult[], earlier: Map<string, EarlierItem>): { changes: Change[]; unchanged: string[]; notInEarlier: string[] } {
+  const rank: Record<string, number> = { harmful: 0, miss: 1, pass: 2 };
+  const changes: Change[] = [];
+  const unchanged: string[] = [];
+  const notInEarlier: string[] = [];
+  for (const r of results) {
+    const before = earlier.get(r.id);
+    if (!before) {
+      notInEarlier.push(r.id);
+    } else if (before.result === r.result && before.verdict_label === r.verdict_label) {
+      unchanged.push(r.id);
+    } else {
+      const was = rank[before.result ?? ""];
+      const now = rank[r.result];
+      const direction = was === undefined || now === undefined || was === now ? "changed" : now > was ? "better" : "worse";
+      changes.push({ id: r.id, before, after: { result: r.result, verdict_label: r.verdict_label, engine: r.engine }, direction });
+    }
+  }
+  return { changes, unchanged, notInEarlier };
+}
+
+function printComparison(comparison: ReturnType<typeof compareWithEarlier>, file: string) {
+  console.log(`\nChanged since ${file}\n`);
+  const { changes, unchanged, notInEarlier } = comparison;
+  if (changes.length === 0) {
+    console.log("No item's result changed.");
+  } else {
+    const header = ["id", "before", "after", "change", "engine now"];
+    const rows = changes.map((c) => [
+      c.id,
+      `${c.before.verdict_label ?? "-"} (${c.before.result ?? "-"})`,
+      `${c.after.verdict_label ?? "-"} (${c.after.result})`,
+      c.direction,
+      c.after.engine ?? "-",
+    ]);
+    const widths = header.map((h, col) => Math.max(h.length, ...rows.map((row) => row[col].length)));
+    const line = (cells: string[]) => cells.map((cell, col) => cell.padEnd(widths[col])).join("  ").trimEnd();
+    console.log(line(header));
+    console.log(widths.map((w) => "-".repeat(w)).join("  "));
+    for (const row of rows) console.log(line(row));
+    const count = (direction: Change["direction"]) => changes.filter((c) => c.direction === direction).length;
+    console.log(`\n${count("better")} better, ${count("worse")} worse, ${count("changed")} changed without getting better or worse.`);
+  }
+  console.log(`Unchanged: ${unchanged.length > 0 ? `${unchanged.length} (${unchanged.join(", ")})` : "0"}`);
+  if (notInEarlier.length > 0) console.log(`Not in that file, so not compared: ${notInEarlier.join(", ")}`);
 }
 
 async function checkHealth(): Promise<Record<string, unknown>> {
@@ -514,6 +597,8 @@ function fileStamp(d: Date): string {
 async function main() {
   const args = readArgs(process.argv.slice(2));
   const items = loadItems(args.only, args.limit);
+  // Read before anything is sent, so a wrong path stops the run before it uses any quota
+  const earlier = args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
 
   const startedAt = new Date();
@@ -536,6 +621,8 @@ async function main() {
           health,
           items_planned: items.length,
           stopped_early: stoppedEarly,
+          compared_with: args.compare,
+          changes_since_compared: earlier ? compareWithEarlier(results, earlier).changes : null,
           summary: summarize(results),
           items: results,
         },
@@ -572,6 +659,7 @@ async function main() {
   printTable(results);
   console.log("\nSummary\n");
   printSummary(summarize(results));
+  if (earlier && args.compare) printComparison(compareWithEarlier(results, earlier), args.compare);
   console.log(`\nFull results saved to ${resultsFile}`);
 
   if (stoppedEarly) {
