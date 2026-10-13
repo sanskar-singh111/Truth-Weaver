@@ -58,9 +58,10 @@ export function verdictDisplayLabel(result: VerificationResult): string {
 // Shown wherever an Opinion verdict is shown
 export const OPINION_NOTE = "This is a view, not a factual claim, so it is not rated true or false.";
 
-// Verdicts that the model's confidence score is not shown beside. Next to "Opinion" a
-// percentage reads as how true the statement is, which is exactly what was not rated.
-const NO_HEADLINE_CONFIDENCE = ["Opinion"];
+// Verdicts that the model's confidence score is not shown beside. Next to "Opinion" or
+// "Unverified" a percentage reads as how true the claim is, which is exactly what was not
+// rated. The score itself is still listed with the model's other scores.
+const NO_HEADLINE_CONFIDENCE = ["Opinion", "Unverified"];
 
 // The model's confidence as shown beside the verdict, or null when it is not shown there:
 // no model answered, there was no claim, the server changed the verdict (the score was for

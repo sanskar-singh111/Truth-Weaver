@@ -390,9 +390,10 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const hasConfidence = typeof confidence === "number";
   // After a downgrade the confidence belongs to the model's original verdict, not to
   // "Unverified", so it is shown only in the downgrade notice. It is not shown beside an
-  // Opinion either (see headlineConfidence).
+  // Opinion or an Unverified verdict either (see headlineConfidence).
   const showConfidence = headlineConfidence(result) !== null;
   const isOpinion = !isFallback && !mediaCheck && ov.verdict_label === "Opinion";
+  const isUnverified = !isFallback && !mediaCheck && !adjustment && ov.verdict_label === "Unverified";
 
   const social = result.data.social_context || result.social_context;
   const inspection = result.media_inspection;
@@ -617,6 +618,8 @@ Takeaway: ${ov.takeaway}`;
                 ? "Shown as Unverified by the evidence rule. See the notice below."
                 : isOpinion
                 ? OPINION_NOTE
+                : isUnverified
+                ? `Not rated true or false.${hasConfidence ? ` The model's confidence in this label: ${confidence}%.` : ""}`
                 : hasConfidence
                 ? `${confidence}% confidence, as reported by the model`
                 : "The model did not report a confidence score"}

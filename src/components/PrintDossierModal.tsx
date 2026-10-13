@@ -44,6 +44,8 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     ? "downgraded, see notice"
     : isOpinion
     ? "a view, not a factual claim, so it is not rated true or false"
+    : ov.verdict_label === "Unverified"
+    ? "not rated true or false"
     : confidenceScore !== null
     ? `${confidenceScore}% model confidence`
     : "confidence not provided";
