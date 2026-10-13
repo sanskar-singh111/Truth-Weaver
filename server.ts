@@ -2704,9 +2704,18 @@ function formatVerificationResponse(
           : citations.length > 0
           ? "it did not cite any of the sources it was given"
           : "it was given no sources to cite";
+      // The notice is written in Hindi for a claim in Devanagari, like the rest of the reply
+      const whyInHindi =
+        citedSources.length > 0
+          ? `उसने केवल सोशल मीडिया पोस्ट का हवाला दिया (${citedSources.map((c) => `[${c.number}]`).join(", ")}), जो यह तो दिखा सकती हैं कि दावा फैल रहा है, पर उसकी पुष्टि या खंडन नहीं कर सकतीं`
+          : citations.length > 0
+          ? "उसने दिए गए किसी भी स्रोत का हवाला नहीं दिया"
+          : "उसे हवाला देने के लिए कोई स्रोत नहीं दिया गया था";
       verdictAdjustment = {
         original_verdict: original,
-        reason: `The model answered "${original}", but ${why}. A verdict needs at least one cited source that is not social media, so this result is shown as Unverified.`,
+        reason: isMostlyDevanagari(extras.claimText ?? "")
+          ? `मॉडल ने "${original}" जवाब दिया था, लेकिन ${whyInHindi}। किसी भी निष्कर्ष के लिए कम से कम एक ऐसे स्रोत का हवाला ज़रूरी है जो सोशल मीडिया न हो, इसलिए यह नतीजा Unverified दिखाया गया है।`
+          : `The model answered "${original}", but ${why}. A verdict needs at least one cited source that is not social media, so this result is shown as Unverified.`,
       };
       reportedVerdict.verdict_label = "Unverified";
       // Statements the model flagged as false rested on the same unsupported verdict
@@ -3986,27 +3995,61 @@ async function verifyClaimCascade(
     const why = `Web search ${describeSearch[searchStatus]}. The Fact Check API ${describeFactCheck[factCheckLookup.status]}.`;
     console.warn(`[Evidence] No evidence retrieved; skipping every model tier. ${why}`);
     logOutcome("no evidence retrieved, no model called");
+
+    // The same message in Hindi, for a claim written in Devanagari
+    const searchInHindi: Record<WebSearchStatus, string> = {
+      ok: "वेब खोज में नतीजे मिले।",
+      no_results: "वेब खोज की गई, पर कोई नतीजा नहीं मिला।",
+      not_configured: "वेब खोज सेट नहीं है (Tavily या SerpAPI की कोई कुंजी नहीं है)।",
+      skipped_no_claim_text: "वेब खोज नहीं की गई, क्योंकि अनुरोध में दावे या पोस्ट का कोई पाठ नहीं था।",
+    };
+    const factCheckInHindi: Record<FactCheckLookup["status"], string> = {
+      found: "Fact Check API में प्रविष्टियाँ मिलीं।",
+      none_found: "Fact Check API में कोई प्रकाशित फ़ैक्ट-चेक नहीं मिला।",
+      not_configured: "Fact Check API सेट नहीं है।",
+      skipped_no_claim_text: "Fact Check API में खोज नहीं की गई, क्योंकि अनुरोध में दावे या पोस्ट का कोई पाठ नहीं था।",
+      error: `Fact Check API में खोज विफल रही${factCheckLookup.error ? ` (${factCheckLookup.error})` : ""}।`,
+      not_run: "Fact Check API में खोज नहीं की गई।",
+    };
+    const text = replyInHindi
+      ? {
+          confirmed: "कुछ भी पुष्ट नहीं हुआ। कोई साक्ष्य नहीं मिला, इसलिए किसी मॉडल से पूछा नहीं गया।",
+          why: `${searchInHindi[searchStatus]} ${factCheckInHindi[factCheckLookup.status]}`,
+          unknown: "दावा सच है या नहीं, यह पता नहीं। इसकी जाँच नहीं हुई।",
+          takeaway: "इस दावे के लिए कोई साक्ष्य नहीं मिल सका।",
+          rationale: "स्कोर नहीं दिया गया: कोई साक्ष्य नहीं मिला, इसलिए किसी मॉडल से पूछा नहीं गया।",
+          limitations:
+            "यह ऐप केवल वही निष्कर्ष देता है जो खोजकर मिले स्रोतों पर टिका हो। स्रोत न मिलने पर यह किसी मॉडल से उसकी याददाश्त के आधार पर जवाब नहीं माँगता।",
+        }
+      : {
+          confirmed: "Nothing was confirmed. No evidence was retrieved, so no model was asked.",
+          why,
+          unknown: "Whether the claim is true. It was not assessed.",
+          takeaway: "No evidence could be retrieved for this claim.",
+          rationale: "Not scored: no evidence was retrieved, so no model was asked.",
+          limitations: "This app only gives a verdict that rests on retrieved sources. With none, it does not ask a model to answer from memory.",
+        };
     return formatVerificationResponse(
       fingerprint,
       {
         overall_verdict: {
           verdict_label: "Unverified",
           scope: cleanClaim.slice(0, 160),
-          what_is_confirmed: "Nothing was confirmed. No evidence was retrieved, so no model was asked.",
-          what_is_disputed_or_needs_context: why,
-          what_remains_unknown: "Whether the claim is true. It was not assessed.",
-          takeaway: "No evidence could be retrieved for this claim.",
+          what_is_confirmed: text.confirmed,
+          what_is_disputed_or_needs_context: text.why,
+          what_remains_unknown: text.unknown,
+          takeaway: text.takeaway,
         },
         scores: {
           claim_support_percent: null,
           evidence_quality_percent: null,
           source_independence_percent: null,
           overall_confidence_percent: null,
-          confidence_rationale: "Not scored: no evidence was retrieved, so no model was asked.",
+          confidence_rationale: text.rationale,
         },
-        key_points: ["No evidence could be retrieved for this claim.", why],
+        key_points: [text.takeaway, text.why],
         context_limitations_significance: {
-          limitations: "This app only gives a verdict that rests on retrieved sources. With none, it does not ask a model to answer from memory.",
+          limitations: text.limitations,
         },
         atomic_claims: [],
       },
