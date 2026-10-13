@@ -26,6 +26,7 @@ import {
   EyeOff,
   Link2,
   BadgeCheck,
+  MessageSquareQuote,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
@@ -35,7 +36,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 
 // The server's marker for a verdict field the model left empty
@@ -326,6 +327,13 @@ const HERO_VERDICT_THEMES: Record<
     bannerBorder: "border-[#4A443F] dark:border-[#38332E]",
     icon: HelpCircle,
   },
+  // Neutral on purpose: neither the green of Supported nor the red of Contradicted
+  Opinion: {
+    label: "OPINION",
+    bannerBg: "bg-[#3D4650] dark:bg-[#252B32]",
+    bannerBorder: "border-[#525D69] dark:border-[#38414B]",
+    icon: MessageSquareQuote,
+  },
 };
 
 function parseEditorialContent(raw: unknown): Array<{ label: string; text: string }> {
@@ -381,8 +389,10 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const confidence = scores.overall_confidence_percent;
   const hasConfidence = typeof confidence === "number";
   // After a downgrade the confidence belongs to the model's original verdict, not to
-  // "Unverified", so it is shown only in the downgrade notice
-  const showConfidence = hasConfidence && !adjustment && !mediaCheck;
+  // "Unverified", so it is shown only in the downgrade notice. It is not shown beside an
+  // Opinion either (see headlineConfidence).
+  const showConfidence = headlineConfidence(result) !== null;
+  const isOpinion = !isFallback && !mediaCheck && ov.verdict_label === "Opinion";
 
   const social = result.data.social_context || result.social_context;
   const inspection = result.media_inspection;
@@ -534,6 +544,8 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
       ? "NOT CHECKED (no model answered)"
       : adjustment
       ? `UNVERIFIED (downgraded: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})`
+      : isOpinion
+      ? "OPINION (a view, not a factual claim, so it is not rated true or false)"
       : `${ov.verdict_label.toUpperCase()} (${hasConfidence ? `${confidence}% model confidence` : "confidence not provided"})`;
     const textToCopy = `VERIFICATION RESULT
 Request ID: ${result.fingerprint}
@@ -603,6 +615,8 @@ Takeaway: ${ov.takeaway}`;
                 ? "No model answered. This is not a fact-check result."
                 : adjustment
                 ? "Shown as Unverified by the evidence rule. See the notice below."
+                : isOpinion
+                ? OPINION_NOTE
                 : hasConfidence
                 ? `${confidence}% confidence, as reported by the model`
                 : "The model did not report a confidence score"}
@@ -1136,6 +1150,7 @@ Takeaway: ${ov.takeaway}`;
               const claimLabel = claim.verdict || "Unverified";
               const isSupported = claimLabel === "Supported";
               const isContradicted = claimLabel === "Contradicted";
+              const isOpinionClaim = claimLabel === "Opinion";
 
               return (
                 <div
@@ -1152,6 +1167,8 @@ Takeaway: ${ov.takeaway}`;
                           ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800"
                           : isContradicted
                           ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800"
+                          : isOpinionClaim
+                          ? "bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-400 border-neutral-300 dark:border-neutral-700"
                           : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800"
                       }`}
                     >

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { VerificationResult, IncorrectTextSegment } from "../types/verification";
 import { CitedText } from "./CitedText";
+import { OPINION_NOTE } from "../lib/mediaFacts";
 
 interface PostTextHighlighterProps {
   postText?: string;
@@ -47,6 +48,10 @@ export function extractIncorrectSegments(
   }
 
   const ov = result.data.overall_verdict;
+  // An opinion is not rated true or false, so no part of it is marked as false
+  if (ov.verdict_label === "Opinion") {
+    return { hasInaccuracies: false, segments: [] };
+  }
   const isOverallSupported = ov.verdict_label === "Supported";
   const explicitAudit = result.data.text_audit;
 
@@ -276,15 +281,20 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
   // means the text was found accurate.
   const verdictLabel = result.data.overall_verdict.verdict_label;
   const isSupported = !result.is_fallback && verdictLabel === "Supported";
+  const isOpinion = !result.is_fallback && verdictLabel === "Opinion";
   const noFlagBadge = result.is_fallback
     ? "Not checked"
     : isSupported
     ? "Accurate"
+    : isOpinion
+    ? "Opinion"
     : "No specific false statement identified";
   const noFlagSummary = result.is_fallback
     ? "No model checked this text, so nothing is highlighted."
     : isSupported
     ? "Rated Supported. No statement was flagged as false."
+    : isOpinion
+    ? `${OPINION_NOTE} Nothing is highlighted.`
     : `Rated ${verdictLabel} overall. No specific statement was flagged as false, so nothing is highlighted.`;
 
   return (

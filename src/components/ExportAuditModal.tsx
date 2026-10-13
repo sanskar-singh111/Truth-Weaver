@@ -12,6 +12,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
+import { OPINION_NOTE, headlineConfidence } from "../lib/mediaFacts";
 
 interface ExportAuditModalProps {
   isOpen: boolean;
@@ -57,16 +58,21 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
     itemReviewed,
     "reviewRating": {
       "@type": "Rating",
-      "ratingValue":
-        ov.verdict_label === "Supported"
-          ? 5
-          : ov.verdict_label === "Contradicted"
-          ? 1
-          : ov.verdict_label === "Misleading"
-          ? 2
-          : 3,
-      "bestRating": 5,
-      "worstRating": 1,
+      // An opinion is not rated true or false, so it gets no number on the 1 to 5 scale
+      ...(ov.verdict_label === "Opinion"
+        ? {}
+        : {
+            "ratingValue":
+              ov.verdict_label === "Supported"
+                ? 5
+                : ov.verdict_label === "Contradicted"
+                ? 1
+                : ov.verdict_label === "Misleading"
+                ? 2
+                : 3,
+            "bestRating": 5,
+            "worstRating": 1,
+          }),
       "alternateName": ov.verdict_label,
     },
     "author": {
@@ -236,10 +242,13 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
                       <span className="text-sm font-bold text-[#2D2A26] dark:text-white">
                         {result.media_check_only ? "None: media check, no claim was submitted" : isFallback ? "Not checked (no model answered)" : ov.verdict_label}
                       </span>
-                      {!isFallback && !result.media_check_only && !result.verdict_adjustment && typeof scores.overall_confidence_percent === "number" && (
+                      {headlineConfidence(result) !== null && (
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
-                          {scores.overall_confidence_percent}% model confidence
+                          {headlineConfidence(result)}% model confidence
                         </span>
+                      )}
+                      {!isFallback && !result.media_check_only && ov.verdict_label === "Opinion" && (
+                        <span className="text-[10px] text-[#7D756D] dark:text-neutral-400">{OPINION_NOTE}</span>
                       )}
                     </div>
                   </div>

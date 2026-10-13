@@ -1,6 +1,7 @@
 import React from "react";
 import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
+import { OPINION_NOTE } from "../lib/mediaFacts";
 
 export type NodeId =
   | "claim_core"
@@ -114,7 +115,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
     claim_core: {
       title: claimId ? `Claim #${claimId}` : "Claim",
       statusBadge: mediaCheck ? "MEDIA CHECK" : isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase(),
-      statusColor: isFallback || mediaCheck
+      statusColor: isFallback || mediaCheck || ov.verdict_label === "Opinion"
         ? NEUTRAL_BADGE
         : ov.verdict_label === "Supported"
         ? GREEN_BADGE
@@ -125,6 +126,8 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
         ? "No claim was submitted with this media, so there was nothing to verify and there is no verdict."
         : isFallback
         ? "No model answered this request, so there is no verdict to show."
+        : ov.verdict_label === "Opinion"
+        ? `The claim and the verdict the answering model returned for it. ${OPINION_NOTE}`
         : "The claim and the verdict the answering model returned for it.",
       telemetry: [
         { label: "Request ID", value: result.fingerprint ? result.fingerprint.slice(0, 16) + "..." : "Not provided" },

@@ -35,12 +35,15 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
         confidenceScore !== null ? `, with ${confidenceScore}% confidence (the model's own estimate)` : ", with no confidence score reported"
       }.`
     : "";
+  const isOpinion = !mediaCheck && !isFallback && ov.verdict_label === "Opinion";
   const confidenceText = mediaCheck
     ? "no claim was submitted, so there was nothing to verify"
     : isFallback
     ? "no model answered"
     : downgraded
     ? "downgraded, see notice"
+    : isOpinion
+    ? "a view, not a factual claim, so it is not rated true or false"
     : confidenceScore !== null
     ? `${confidenceScore}% model confidence`
     : "confidence not provided";
@@ -241,6 +244,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     .badge-contradicted { background: #ffebee; color: #b71c1c; border-color: #c62828; }
     .badge-misleading { background: #fff8e1; color: #e65100; border-color: #f57f17; }
     .badge-unverified { background: #eceff1; color: #37474f; border-color: #546e7a; }
+    .badge-opinion { background: #eef1f4; color: #3d4650; border-color: #525d69; }
     
     .meta-grid {
       display: grid;

@@ -55,6 +55,23 @@ export function verdictDisplayLabel(result: VerificationResult): string {
   return result.data?.overall_verdict?.verdict_label || "Unverified";
 }
 
+// Shown wherever an Opinion verdict is shown
+export const OPINION_NOTE = "This is a view, not a factual claim, so it is not rated true or false.";
+
+// Verdicts that the model's confidence score is not shown beside. Next to "Opinion" a
+// percentage reads as how true the statement is, which is exactly what was not rated.
+const NO_HEADLINE_CONFIDENCE = ["Opinion"];
+
+// The model's confidence as shown beside the verdict, or null when it is not shown there:
+// no model answered, there was no claim, the server changed the verdict (the score was for
+// the model's original answer), or the verdict is one of NO_HEADLINE_CONFIDENCE.
+export function headlineConfidence(result: VerificationResult): number | null {
+  if (result.is_fallback || isMediaCheck(result) || result.verdict_adjustment) return null;
+  if (NO_HEADLINE_CONFIDENCE.includes(result.data?.overall_verdict?.verdict_label)) return null;
+  const confidence = result.data?.scores?.overall_confidence_percent;
+  return typeof confidence === "number" ? confidence : null;
+}
+
 // "40 (4 checks)", or null when no Sightengine call was counted for this request
 export function sightengineUsageText(sensors?: VideoForensics | null): string | null {
   const usage = sensors?.sightengine_usage;

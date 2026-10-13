@@ -153,7 +153,7 @@ flowchart TD
   "video_url": "https://video.twimg.com/amplify_video/.../vid.mp4",
   "data": {
     "overall_verdict": {
-      "verdict_label": "Supported | Refuted | Misleading | Unverified",
+      "verdict_label": "Supported | Contradicted | Misleading | Mixed | Unverified | Opinion",
       "scope": "Comprehensive scope of claim under scrutiny",
       "takeaway": "Direct summary of findings",
       "what_is_confirmed": "Explicit points substantiated by evidence",

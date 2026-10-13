@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { getEngineHealth, EngineHealthInfo } from "../lib/verifier";
-import { verdictDisplayLabel } from "../lib/mediaFacts";
+import { headlineConfidence, verdictDisplayLabel } from "../lib/mediaFacts";
 
 export type SidebarTab = "batch" | "reputation" | "archive" | "engine";
 
@@ -601,7 +601,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-1">
-                  {["All", "Supported", "Contradicted", "Misleading", "Unverified"].map((filter) => (
+                  {["All", "Supported", "Contradicted", "Misleading", "Unverified", "Opinion"].map((filter) => (
                     <button
                       key={filter}
                       type="button"
@@ -629,8 +629,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const ov = item.data?.overall_verdict;
                     const verdict = verdictDisplayLabel(item);
                     const scope = ov?.scope || "(no claim text)";
-                    // Not shown for a downgraded verdict: the score was for the model's original answer
-                    const confidence = item.verdict_adjustment || item.media_check_only ? null : item.data?.scores?.overall_confidence_percent;
+                    // Not shown for a downgraded verdict (the score was for the model's original
+                    // answer) or beside an Opinion
+                    const confidence = headlineConfidence(item);
                     const fingerprint = item.fingerprint || "unrecorded";
 
                     return (

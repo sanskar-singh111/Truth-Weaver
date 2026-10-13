@@ -3,7 +3,9 @@ export type VerdictType =
   | "Contradicted"
   | "Misleading"
   | "Unverified"
-  | "Mixed";
+  | "Mixed"
+  // A view, not a factual claim: it is not rated true or false
+  | "Opinion";
 
 export interface AtomicClaim {
   claim_id?: string;

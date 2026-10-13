@@ -96,7 +96,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto text-[11px] pb-1">
-            {["All", "Supported", "Contradicted", "Misleading", "Mixed", "Unverified"].map((vf) => (
+            {["All", "Supported", "Contradicted", "Misleading", "Mixed", "Unverified", "Opinion"].map((vf) => (
               <button
                 key={vf}
                 type="button"

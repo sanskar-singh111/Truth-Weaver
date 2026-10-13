@@ -1992,6 +1992,14 @@ Assign EXACTLY one verdict label:
 - "Contradicted": The core proposition is demonstrably false, fabricated, or reversed (e.g., claimed deceased when alive, claimed convicted when acquitted).
 - "Mixed": A verified factual core bundled with significant false or debunked assertions.
 - "Unverified": Inconclusive or conflicting primary intelligence with no verifiable consensus.
+- "Opinion": The main assertion is a value judgement, rhetoric, hyperbole, a slogan or a matter of taste, so it cannot be true or false. Do not rate it as any of the labels above.
+
+WHAT TO RATE:
+- A person's own post or quote: rate what they assert, not whether they said it. That the post exists, who posted it and when belong in "what_is_confirmed". An authentic post is never "Supported" for that reason alone.
+- A report about what someone said ("X alleged that...", "Y said that...") is different: there the claim is that they said it, so rate whether they did.
+- For "Opinion", still confirm the checkable parts in "what_is_confirmed", each with its source number: that the post or statement exists, who made it and when, and the events it refers to. Say in "takeaway" that it is a view and not a factual claim.
+- If the input mixes opinion with checkable facts, rate the checkable facts and mention the opinion part in "what_is_disputed_or_needs_context".
+- Apply the same standard to every political statement, whichever side it comes from.
 
 ---
 
@@ -2018,7 +2026,8 @@ SOURCES AND CITATIONS (MANDATORY):
 - Do not state any fact that none of the numbered sources supports. Names, dates, numbers, places and events must come from a source: if you remember a detail but no source gives it, leave it out. Do not describe what a source says in stronger or more specific terms than the source uses.
 - If the sources do not settle the claim, say so and use "Unverified" or "Mixed".
 - If the user message says no sources were retrieved, and no media is attached, do not assess the claim from memory: set "verdict_label" to "Unverified", say in "takeaway" that no sources were retrieved so the claim could not be checked, and leave "atomic_claims", "incorrect_segments", "relevant_fact_checks" and "sources" empty.
-- Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified".
+- Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified" (or "Opinion", when that is what the input is).
+- The details listed under PRIMARY SOURCE (platform, author, date posted, post text) were read from the platform for this request. Stating them needs no number; say that they come from the post itself.
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
@@ -2027,7 +2036,7 @@ OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 
 JSON SCHEMA:
 {
   "overall_verdict": {
-    "verdict_label": "Supported" | "Contradicted" | "Misleading" | "Unverified" | "Mixed",
+    "verdict_label": "Supported" | "Contradicted" | "Misleading" | "Unverified" | "Mixed" | "Opinion",
     "scope": "<the specific claim, post, or media asset being verified, in one sentence>",
     "what_is_confirmed": "<1-2 sentences: facts the sources establish, each ending with its source number like [2]>",
     "what_is_disputed_or_needs_context": "<1-2 sentences: what is wrong, disputed, or missing context, each with its source number>",
@@ -2051,7 +2060,7 @@ JSON SCHEMA:
     {
       "claim_id": "c1",
       "claim_text": "<one sub-claim the input actually makes, in a few words>",
-      "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
+      "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified" | "Opinion",
       "reasoning": "<1 sentence with its source number>"
     }
   ],
@@ -2077,7 +2086,7 @@ JSON SCHEMA:
 
 "relevant_fact_checks": a fact-check found by keyword can be about a different claim on the same topic. List an entry's number only if its "Claim reviewed" makes the same assertion as the claim under verification. A fact-check of the same claim written in another language, or worded differently, counts: judge by what is asserted, not by the language or the wording. Never mention a published fact-check that is not in the list.
 
-Use an empty "incorrect_segments" array if you cannot point to a specific false statement.`;
+Use an empty "incorrect_segments" array if you cannot point to a specific false statement, and always when the verdict is "Opinion".`;
 
 // ==============================================================================
 // 5. RESPONSE FORMATTER
@@ -2086,7 +2095,7 @@ Use an empty "incorrect_segments" array if you cannot point to a specific false 
 // ==============================================================================
 
 const NOT_PROVIDED = "Not provided by the model.";
-const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed"];
+const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
 const SOURCE_STANCES = ["supports", "refutes", "neutral", "unclear"];
 
 type ModelMediaInput = "uploaded_file" | "sampled_frame" | "none";
@@ -2125,6 +2134,8 @@ interface Citation {
   source_type: SourceType;
 }
 
+// Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
+// nothing, so the citation rule below must never turn it into "Unverified".
 const DECISIVE_VERDICTS = ["Supported", "Contradicted", "Misleading", "Mixed"];
 
 // Every source number the model's answer cites, like [2] or [1, 4], in any text field
@@ -2474,8 +2485,10 @@ function formatVerificationResponse(
   // Text audit for factual highlighting: segments the model flagged, or (when the model sent
   // no audit) its own Contradicted / Misleading atomic claims. Nothing is flagged by default.
   const isOverallSupported = reportedVerdict.verdict_label === "Supported";
+  // An opinion is not rated true or false, so no part of it is flagged as false
+  const isOpinion = reportedVerdict.verdict_label === "Opinion";
   const incorrectSegments: any[] = [];
-  if (!isOverallSupported) {
+  if (!isOverallSupported && !isOpinion) {
     if (data.text_audit && typeof data.text_audit === "object") {
       const modelSegments = Array.isArray(data.text_audit.incorrect_segments) ? data.text_audit.incorrect_segments : [];
       for (const seg of modelSegments) {
@@ -2507,6 +2520,8 @@ function formatVerificationResponse(
         ? `${incorrectSegments.length} statement(s) flagged as inaccurate.`
         : isOverallSupported
         ? "No inaccurate statement was flagged."
+        : isOpinion
+        ? "Rated Opinion: a view, not a factual claim, so no statement is flagged."
         : "No specific false statement was identified.",
   };
 
@@ -3396,10 +3411,11 @@ async function verifyClaimCascade(
         `- Platform: ${unfurled.platform}\n` +
         `- URL: ${unfurled.canonicalUrl}\n` +
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
+        (unfurled.publishedDate ? `- Date posted: ${unfurled.publishedDate}\n` : "") +
         `- Verbatim Post Text: "${unfurled.verbatimContent}"\n` +
         (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
         (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
-        `\nTask: Verify if this post is authentic, whether the event reported actually occurred, and explain the factual context.`;
+        `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`;
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
       prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
