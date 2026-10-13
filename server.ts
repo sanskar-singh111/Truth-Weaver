@@ -3469,8 +3469,9 @@ function isMostlyDevanagari(text: string): boolean {
   return devanagari > 0 && devanagari >= latin;
 }
 
-// A search is followed by one more when it returned fewer sources than this that are not
-// social media: with fewer, a model has almost nothing it is allowed to rest a verdict on.
+// A search for a claim that is not in Devanagari is followed by one more when it returned
+// fewer sources than this that are not social media: with fewer, a model has almost nothing
+// it is allowed to rest a verdict on. (A Devanagari claim always gets an English search.)
 const SEARCH_MIN_NON_SOCIAL = 2;
 const TRANSLATE_TIMEOUT_MS = 5_000;
 const TRANSLATE_MAX_CHARS = 300;
@@ -3478,11 +3479,11 @@ const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
 
 /**
- * An English rendering of a Hindi claim, for the second search. One call, to the quickest
+ * An English rendering of a Hindi claim, for the English search. One call, to the quickest
  * model configured here that does not draw on the top Gemini model's quota: Groq's smallest
  * model, or Gemini's lite model when there is no usable Groq key. null when no such model is
  * available, the call fails or takes longer than TRANSLATE_TIMEOUT_MS, or the answer is not
- * English. The caller then goes without the second search.
+ * English. The caller then goes without the English search.
  */
 async function translateClaimToEnglish(text: string): Promise<string | null> {
   const startedAt = Date.now();
@@ -3600,41 +3601,60 @@ async function verifyClaimCascade(
     console.log("[Cascade] No claim text or post text; skipping web search and fact-check lookup.");
   }
 
-  // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together
-  const [firstSearchResults, factCheckLookup] = await Promise.all([
+  // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together.
+  // A claim written in Devanagari is searched twice, at the same time: as written, and in
+  // English (reporting and official pages in English are then within reach). The English
+  // search waits only for its own translation, never for the Hindi search.
+  const runSearch = hasEvidenceQuery && searchConfigured;
+  const searchQueries = runSearch ? [evidenceQuery] : [];
+  const hindiClaim = runSearch && isMostlyDevanagari(evidenceQuery);
+  const searchInEnglish = async (): Promise<any[]> => {
+    if (!hindiClaim) return [];
+    const english = await translateClaimToEnglish(evidenceQuery);
+    if (!english) {
+      console.log("[Search] No English search: there is no English rendering of the claim to search with.");
+      return [];
+    }
+    searchQueries.push(english);
+    const results = await runLiveWebSearch(english, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now());
+    return results.map((r) => ({ ...r, id: `${r.id}-en` }));
+  };
+  const [firstSearchResults, englishSearchResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
+    searchInEnglish(),
     lookupPublishedFactChecks(
       hasEvidenceQuery ? evidenceQuery.replace(/\s+fact check$/i, "") : "",
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),
   ]);
 
-  // One more search when the first found fewer than SEARCH_MIN_NON_SOCIAL sources that are not
-  // social media: an English rendering of a Hindi claim (English-language reporting and
-  // official pages are then within reach), otherwise the same words plus "fact check".
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
+  // Two result lists as one: alternated, duplicates dropped by URL, and social media kept
+  // only if neither list has anything else
+  const mergeSearches = (first: any[], second: any[]) =>
+    selectSearchSources(mergeSearchResults(first, second, first.length + second.length), DEFAULT_EVIDENCE_LIMITS.maxSources);
   let searchResults = firstSearchResults;
-  const searchQueries = hasEvidenceQuery && searchConfigured ? [evidenceQuery] : [];
-  if (searchQueries.length > 0 && firstSearchResults.filter(isNotSocial).length < SEARCH_MIN_NON_SOCIAL) {
-    const usable = firstSearchResults.filter(isNotSocial).length;
-    const secondQuery = isMostlyDevanagari(evidenceQuery)
-      ? await translateClaimToEnglish(evidenceQuery)
-      : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
-    if (!secondQuery) {
-      console.log(`[Search] The first search returned ${usable} source(s) that are not social media. No second search: there is no English rendering to search with.`);
-    } else {
-      console.log(`[Search] The first search returned ${usable} source(s) that are not social media. Searching once more for: "${secondQuery}"`);
-      searchQueries.push(secondQuery);
-      const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
-      // Both result lists without duplicates; social media only if neither search found anything else
-      searchResults = selectSearchSources(
-        mergeSearchResults(firstSearchResults, more, firstSearchResults.length + more.length),
-        DEFAULT_EVIDENCE_LIMITS.maxSources
+  if (hindiClaim) {
+    if (englishSearchResults.length > 0) {
+      searchResults = mergeSearches(firstSearchResults, englishSearchResults);
+      console.log(
+        `[Search] Hindi and English searches merged: ${searchResults.length} source(s) kept, ` +
+          `${searchResults.filter((r) => !String(r.id).endsWith("-en")).length} from the Hindi search and ` +
+          `${searchResults.filter((r) => String(r.id).endsWith("-en")).length} from the English one.`
       );
-      console.log(`[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media.`);
     }
+  } else if (runSearch && firstSearchResults.filter(isNotSocial).length < SEARCH_MIN_NON_SOCIAL) {
+    // Any other claim: one more search, for the same words plus "fact check", when the first
+    // found fewer than SEARCH_MIN_NON_SOCIAL sources that are not social media
+    const usable = firstSearchResults.filter(isNotSocial).length;
+    const secondQuery = `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+    console.log(`[Search] The first search returned ${usable} source(s) that are not social media. Searching once more for: "${secondQuery}"`);
+    searchQueries.push(secondQuery);
+    const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
+    searchResults = mergeSearches(firstSearchResults, more);
+    console.log(`[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media.`);
   }
 
   // A search result that is one of the published fact-checks is listed once, as the fact-check
