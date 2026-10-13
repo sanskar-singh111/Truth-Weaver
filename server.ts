@@ -737,7 +737,9 @@ const SEARCH_RESULTS_PER_PROVIDER = 5;
 // SerpAPI is the backup: it is only called when Tavily fails, returns fewer than this many
 // results, or has not answered after the hedge delay. Its free quota is small.
 const SEARCH_MIN_RESULTS = 3;
-const SEARCH_HEDGE_DELAY_MS = 3_000;
+// How long Tavily may stay silent before SerpAPI is started alongside it. Tavily usually
+// answers in 2 to 4 seconds, so a shorter delay starts SerpAPI searches that are then dropped.
+const SEARCH_HEDGE_DELAY_MS = 5_000;
 // Once one provider has results, how long to wait for the other if it is already running
 const SEARCH_GRACE_MS = 1_000;
 
@@ -2865,9 +2867,19 @@ function describeLlmError(err: any, timeoutMs: number): string {
 // A 429 uses the retry delay the API returns; these are the fallbacks when it returns none.
 const GEMINI_QUOTA_COOLDOWN_MS = envMs("GEMINI_QUOTA_COOLDOWN_MS", 60 * 60_000);
 const RATE_LIMIT_COOLDOWN_MS = envMs("RATE_LIMIT_COOLDOWN_MS", 60_000);
-// After a 5xx or a timeout the model is treated as overloaded on every key
+// After a 5xx or a timeout the model is treated as overloaded on every key. Groq and
+// OpenRouter models are cooled down for this long; for Gemini it is the longest cooldown.
 const MODEL_OVERLOAD_COOLDOWN_MS = envMs("MODEL_OVERLOAD_COOLDOWN_MS", 10 * 60_000);
+// Gemini: a 5xx is usually a short spike in demand, so the same model is tried once more
+// after this delay before it is cooled down at all.
+const GEMINI_OVERLOAD_RETRY_DELAY_MS = envMs("GEMINI_OVERLOAD_RETRY_DELAY_MS", 1_500);
+// Gemini: the first cooldown of a model. Each further failure of that model doubles it
+// (60s, 120s, 240s, 480s), up to MODEL_OVERLOAD_COOLDOWN_MS; an answer from the model resets it.
+const GEMINI_OVERLOAD_FIRST_COOLDOWN_MS = envMs("GEMINI_OVERLOAD_FIRST_COOLDOWN_MS", 60_000);
 const providerCooldowns = new Map<string, { until: number; reason: string }>();
+// Overload cooldowns a model has been given in a row, per provider and model, for tiers whose
+// cooldown grows with each one. Cleared when the model answers.
+const overloadCooldownsInARow = new Map<string, number>();
 
 function setCooldown(provider: string, model: string, keyIdx: number, ms: number, reason: string) {
   providerCooldowns.set(`${provider}|${model}|${keyIdx}`, { until: Date.now() + ms, reason });
@@ -2907,6 +2919,11 @@ interface TierSpec<M> {
   timeLeft: () => number;
   // Cooldown after a 429 that carries no retry delay
   rateLimitCooldownMs: number;
+  // How this tier treats an overloaded model. When set, a 5xx is retried once after
+  // retryDelayMs, and the cooldown that follows a failed retry or a timeout starts at
+  // firstCooldownMs and doubles each time. When not set, nothing is retried and every
+  // overload cooldown is MODEL_OVERLOAD_COOLDOWN_MS.
+  overload?: { retryDelayMs: number; firstCooldownMs: number };
   attempt: (model: M, key: string, timeoutMs: number) => Promise<AttemptOutcome>;
 }
 
@@ -2938,7 +2955,10 @@ function geminiRetryDelayMs(err: any): number | null {
  * model. Every failure is routed by what it says about the key or the model:
  *   429            this key is out of quota for this model: cool that pair down, try the next key
  *   401 / 402 / 403  the key is bad: skip it for every model in this request
- *   5xx / timeout  the model is overloaded: cool it down on all keys, go to the next model
+ *   5xx / timeout  the model is overloaded: cool it down on all keys, go to the next model.
+ *                  A tier with `overload` set first retries a 5xx once, on the next usable key
+ *                  (the same key when there is no other), and cools the model down only if
+ *                  that fails too. A timeout is never retried.
  *   404, or a 400 about the model: the model is unavailable: go to the next model
  *   200 without usable JSON, or any other rejection of the request: go to the next model
  * One line is logged per attempt with the status and what happens next.
@@ -2951,6 +2971,8 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
     const model = spec.models[m];
     const id = spec.modelId(model);
     const nextModel = m < spec.models.length - 1 ? `next model (${spec.modelId(spec.models[m + 1])})` : "no models left in this tier";
+    // A 5xx is retried at most once per model in a request
+    let retriedAfter5xx = false;
 
     keys: for (let k = 0; k < numKeys; k++) {
       const nextKey = k < numKeys - 1 ? `same model on key #${k + 2}` : `no keys left for this model; ${nextModel}`;
@@ -2974,12 +2996,26 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
 
       const outcome = await spec.attempt(model, spec.keys[k], timeoutMs);
       const coolAllKeys = (reason: string) => {
-        for (let i = 0; i < numKeys; i++) setCooldown(spec.provider, id, i, MODEL_OVERLOAD_COOLDOWN_MS, reason);
-        return `cooling this model down on all ${numKeys} key(s) for ${Math.round(MODEL_OVERLOAD_COOLDOWN_MS / 1000)}s`;
+        let ms = MODEL_OVERLOAD_COOLDOWN_MS;
+        let step = "";
+        if (spec.overload) {
+          const earlier = overloadCooldownsInARow.get(`${spec.provider}|${id}`) ?? 0;
+          ms = Math.min(MODEL_OVERLOAD_COOLDOWN_MS, spec.overload.firstCooldownMs * 2 ** earlier);
+          overloadCooldownsInARow.set(`${spec.provider}|${id}`, earlier + 1);
+          step = ` (cooldown ${earlier + 1} in a row for this model)`;
+        }
+        for (let i = 0; i < numKeys; i++) {
+          // A key that is already cooling down for longer (a 429 with a long retry delay)
+          // keeps that cooldown, so it is not tried again as soon as this one ends
+          const current = providerCooldowns.get(`${spec.provider}|${id}|${i}`);
+          if (!current || current.until < Date.now() + ms) setCooldown(spec.provider, id, i, ms, reason);
+        }
+        return `cooling ${id} down on all ${numKeys} key(s) for ${Math.round(ms / 1000)}s after ${reason}${step}`;
       };
 
       switch (outcome.kind) {
         case "ok":
+          overloadCooldownsInARow.delete(`${spec.provider}|${id}`);
           log(`200 OK${outcome.note ? ` ${outcome.note}` : ""}`, "answered");
           return { model, keyIdx: k, parsed: outcome.parsed, meta: outcome.meta };
 
@@ -3023,6 +3059,22 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
             continue;
           }
           if (status >= 500 || status === 408) {
+            // One more try on the next key that is usable, or on this key when no other is.
+            // Skipped when the tier has no time left for the wait and a call after it.
+            if (spec.overload && status >= 500 && !retriedAfter5xx && spec.timeLeft() > spec.overload.retryDelayMs) {
+              retriedAfter5xx = true;
+              let retryKey = k;
+              for (let i = k + 1; i < numKeys; i++) {
+                if (!rejectedKeys.has(i) && !activeCooldown(spec.provider, id, i)) {
+                  retryKey = i;
+                  break;
+                }
+              }
+              log(detail, `retrying ${id} once in ${spec.overload.retryDelayMs / 1000}s on ${retryKey === k ? "the same key" : `key #${retryKey + 1}`}`);
+              await new Promise((resolve) => setTimeout(resolve, spec.overload!.retryDelayMs));
+              k = retryKey - 1;
+              continue;
+            }
             log(detail, `${coolAllKeys(`HTTP ${status}`)}; ${nextModel}`);
             break keys;
           }
@@ -3523,6 +3575,7 @@ async function verifyClaimCascade(
       callTimeoutMs: geminiCallTimeoutMs,
       timeLeft: () => callTimeout(geminiCallTimeoutMs, tier1Deadline),
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
+      overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS },
       attempt: async (model, key, timeoutMs) => {
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
