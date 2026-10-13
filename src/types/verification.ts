@@ -134,6 +134,8 @@ export interface SocialContext {
   author?: string;
   handle?: string;
   original_post_content?: string;
+  // Set when original_post_content is the words in the URL and not text read from the page
+  content_note?: string;
   post_url?: string;
   media_preview_url?: string;
   video_url?: string;

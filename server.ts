@@ -143,12 +143,143 @@ export interface UnfurledPost {
   // true when verbatimContent is a description written here (no text could be read from the
   // post itself). Such content is not searched for evidence.
   contentIsPlaceholder?: boolean;
+  // Set when verbatimContent is the words of the URL's slug and not text from the page:
+  // says why (the page could not be fetched, or it gave no usable headline)
+  urlOnlyReason?: string;
 }
 
 function extractUrlFromString(text: string): string | null {
   if (!text) return null;
   const match = text.match(/https?:\/\/[^\s"'<>]+/i);
   return match ? match[0] : null;
+}
+
+// Named and numeric character references, as they turn up in page titles
+const HTML_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "\u2013", mdash: "\u2014",
+  lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d", hellip: "\u2026",
+};
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref: string) => {
+    if (ref[0] !== "#") return HTML_ENTITIES[ref.toLowerCase()] ?? whole;
+    const code = /^#x/i.test(ref) ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+    return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+// Text from a page as one clean line: tags removed, entities decoded, whitespace collapsed
+function cleanPageText(raw: string | undefined): string {
+  return decodeHtmlEntities((raw ?? "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+// A page's <meta> tags by their property or name (lower-cased), whichever order the
+// attributes are written in. The first tag with a given key wins.
+function readMetaTags(html: string): Map<string, string> {
+  const tags = new Map<string, string>();
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs: Record<string, string> = {};
+    for (const attr of tag[0].matchAll(/([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+      attrs[attr[1].toLowerCase()] = attr[2] ?? attr[3] ?? attr[4] ?? "";
+    }
+    const key = (attrs.property || attrs.name || "").toLowerCase();
+    const content = cleanPageText(attrs.content);
+    if (key && content && !tags.has(key)) tags.set(key, content);
+  }
+  return tags;
+}
+
+// A headline needs at least this many words: "play", "Home" or "Watch live" is a label
+const HEADLINE_MIN_WORDS = 3;
+function isUsableHeadline(text: string): boolean {
+  if (text.split(/\s+/).filter(Boolean).length >= HEADLINE_MIN_WORDS) return true;
+  // Scripts written without spaces between words: go by length instead
+  return text.length >= 8 && /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(text);
+}
+
+// The page's headline: og:title, then twitter:title, then the <title> in <head>, then the
+// first <h1>. An inline <svg> icon carries a <title> of its own ("play", "search"), so SVGs
+// are removed before looking. Candidates of one or two words are skipped.
+function extractPageHeadline(html: string, meta: Map<string, string>): string | null {
+  const withoutSvg = html.replace(/<svg\b[\s\S]*?<\/svg>/gi, " ");
+  const headEnd = withoutSvg.search(/<\/head>/i);
+  const head = headEnd === -1 ? withoutSvg : withoutSvg.slice(0, headEnd);
+  const candidates = [
+    meta.get("og:title"),
+    meta.get("twitter:title"),
+    cleanPageText(head.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]),
+    cleanPageText(withoutSvg.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]),
+  ];
+  return candidates.find((c): c is string => Boolean(c) && isUsableHeadline(c as string)) ?? null;
+}
+
+// The words of a URL's slug ("/2026/10/09/houthi-missile-strikes-kill-three" gives
+// "houthi missile strikes kill three"), for when the page itself gave no headline. The path
+// segment with the most words is used; ids, hashes and file extensions are dropped.
+// null when no segment has enough words to search for.
+function slugWordsFromUrl(rawUrl: string): string | null {
+  let pathName: string;
+  try {
+    pathName = new URL(rawUrl).pathname;
+  } catch {
+    return null;
+  }
+  try {
+    pathName = decodeURIComponent(pathName);
+  } catch {}
+  let best: string[] = [];
+  for (const segment of pathName.split("/")) {
+    const words = segment
+      .replace(/\.(html?|php|aspx?|jsp|cms|ece|amp)$/i, "")
+      .split(/[-_+.\s]+/)
+      // Kept: words, and short numbers such as a year. Dropped: long numeric ids and
+      // letter-and-digit hashes. \p{M} covers the vowel signs of Devanagari and similar scripts.
+      .filter((w) => /^[\p{L}\p{M}]+$/u.test(w) || /^\d{1,4}$/.test(w) || /^\p{L}{1,3}\d{1,3}$/u.test(w));
+    if (words.filter((w) => /\p{L}/u.test(w)).length > best.filter((w) => /\p{L}/u.test(w)).length) best = words;
+  }
+  return best.filter((w) => /\p{L}/u.test(w)).length >= HEADLINE_MIN_WORDS ? best.join(" ") : null;
+}
+
+const PAGE_FETCH_TIMEOUT_MS = 6_000;
+// Tries before giving up. A site's CDN can answer the first request for a page it has not
+// cached with an error (seen: HTTP 406 from one news site) and the next one normally.
+const PAGE_FETCH_ATTEMPTS = 2;
+const PAGE_FETCH_RETRY_DELAY_MS = 800;
+
+// Fetches a web page's HTML. Every failed attempt is logged with its HTTP status or error.
+async function fetchPageHtml(url: string): Promise<{ html: string | null; error: string | null }> {
+  let lastError = "no attempt was made";
+  for (let attempt = 1; attempt <= PAGE_FETCH_ATTEMPTS; attempt++) {
+    const startedAt = Date.now();
+    // "Not found" and "gone" will not change on a second try
+    let final = false;
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        signal: AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS),
+      });
+      if (resp.ok) return { html: await resp.text(), error: null };
+      lastError = `HTTP ${resp.status}`;
+      final = resp.status === 404 || resp.status === 410;
+      await resp.body?.cancel().catch(() => {});
+    } catch (e: any) {
+      lastError =
+        e?.name === "TimeoutError"
+          ? `timed out after ${PAGE_FETCH_TIMEOUT_MS / 1000}s`
+          : [e?.cause?.code, e?.cause?.message || e?.message].filter(Boolean).join(": ") || "fetch error";
+    }
+    const retrying = !final && attempt < PAGE_FETCH_ATTEMPTS;
+    console.warn(
+      `[Unfurl] Page fetch failed for ${url}: ${lastError} after ${((Date.now() - startedAt) / 1000).toFixed(2)}s ` +
+        `(attempt ${attempt} of ${PAGE_FETCH_ATTEMPTS})${retrying ? `; retrying in ${PAGE_FETCH_RETRY_DELAY_MS / 1000}s` : ""}`
+    );
+    if (!retrying) break;
+    await new Promise((resolve) => setTimeout(resolve, PAGE_FETCH_RETRY_DELAY_MS));
+  }
+  return { html: null, error: lastError };
 }
 
 async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
@@ -275,8 +406,12 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
               };
             }
+          } else {
+            console.warn(`[Unfurl] FxTwitter ${ep} answered HTTP ${resp.status}`);
           }
-        } catch {}
+        } catch (e: any) {
+          console.warn(`[Unfurl] FxTwitter ${ep} failed: ${e?.message}`);
+        }
       }
     } catch (e: any) {
       console.warn(`[Unfurl] FxTwitter failed: ${e.message}`);
@@ -495,8 +630,12 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             extractedSearchQuery: `${title.slice(0, 140)}`,
           };
         }
+      } else {
+        console.warn(`[Unfurl] Reddit answered HTTP ${rResp.status} for ${jsonUrl}`);
       }
-    } catch {}
+    } catch (e: any) {
+      console.warn(`[Unfurl] Reddit fetch failed: ${e?.message}`);
+    }
   }
 
   // 4. TikTok Video
@@ -519,47 +658,69 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           extractedSearchQuery: `${title.slice(0, 140)}`,
         };
       }
-    } catch {}
+      console.warn(`[Unfurl] TikTok oEmbed answered HTTP ${ttResp.status}`);
+    } catch (e: any) {
+      console.warn(`[Unfurl] TikTok oEmbed failed: ${e?.message}`);
+    }
   }
 
   // 5. General Web Articles / News Releases
+  let host = cleanUrl;
   try {
-    const pageResp = await fetch(cleanUrl, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (pageResp.ok) {
-      const html = await pageResp.text();
-      const titleMatch =
-        html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i) ||
-        html.match(/<title>([^<]+)<\/title>/i);
-      const descMatch =
-        html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']+)["']/i) ||
-        html.match(/<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i);
-      const siteMatch =
-        html.match(/<meta\s+property=["']og:site_name["']\s+content=["']([^"']+)["']/i);
-      const imageMatch =
-        html.match(/<meta\s+property=["']og:image["']\s+content=["']([^"']+)["']/i);
-
-      const title = titleMatch?.[1]?.trim();
-      const desc = descMatch?.[1]?.trim();
-      if (title || desc) {
-        const combined = [title, desc].filter(Boolean).join(" - ");
-        return {
-          isSocialOrWeb: true,
-          platform: siteMatch?.[1]?.trim() || new URL(cleanUrl).hostname.replace(/^www\./, ""),
-          verbatimContent: combined,
-          mediaUrls: imageMatch?.[1] ? [imageMatch[1]] : [],
-          canonicalUrl: cleanUrl,
-          extractedSearchQuery: `${(title || desc || "").slice(0, 140)}`,
-        };
-      }
-    }
+    host = new URL(cleanUrl).hostname.replace(/^www\./, "");
   } catch {}
+  const page = await fetchPageHtml(cleanUrl);
+  let desc = "";
+  let platform = host;
+  let image: string | undefined;
+  if (page.html) {
+    const meta = readMetaTags(page.html);
+    const title = extractPageHeadline(page.html, meta);
+    desc = meta.get("og:description") || meta.get("description") || meta.get("twitter:description") || "";
+    platform = meta.get("og:site_name") || host;
+    image = meta.get("og:image");
+    if (title) {
+      return {
+        isSocialOrWeb: true,
+        platform,
+        verbatimContent: [title, desc].filter(Boolean).join(" - "),
+        mediaUrls: image ? [image] : [],
+        canonicalUrl: cleanUrl,
+        extractedSearchQuery: title.slice(0, 140),
+      };
+    }
+    console.warn(`[Unfurl] No usable headline on ${cleanUrl}: og:title, twitter:title, <title> and <h1> are missing or only one or two words.`);
+  }
 
+  // No headline from the page: the claim and the search query are the words in the URL
+  const slug = slugWordsFromUrl(cleanUrl);
+  if (slug) {
+    const urlOnlyReason = page.html
+      ? "The page was fetched but no headline could be read from it."
+      : `The page could not be fetched (${page.error}).`;
+    console.log(`[Unfurl] ${urlOnlyReason} Using the words in the URL as the claim: "${slug}"`);
+    return {
+      isSocialOrWeb: true,
+      platform,
+      verbatimContent: slug,
+      urlOnlyReason,
+      mediaUrls: image ? [image] : [],
+      canonicalUrl: cleanUrl,
+      extractedSearchQuery: slug.slice(0, 140),
+    };
+  }
+  if (desc) {
+    return {
+      isSocialOrWeb: true,
+      platform,
+      verbatimContent: desc,
+      mediaUrls: image ? [image] : [],
+      canonicalUrl: cleanUrl,
+      extractedSearchQuery: desc.slice(0, 140),
+    };
+  }
+
+  console.warn(`[Unfurl] Nothing to verify could be read from ${cleanUrl}: no page text and no words in the URL.`);
   return null;
 }
 
@@ -2635,6 +2796,10 @@ function formatVerificationResponse(
       author: unfurled.authorName,
       handle: unfurled.authorHandle,
       original_post_content: unfurled.verbatimContent,
+      // Set when that text is the words in the URL, not text read from the page
+      content_note: unfurled.urlOnlyReason
+        ? `${unfurled.urlOnlyReason} The text shown is the words in its URL, not the page's own text.`
+        : undefined,
       post_url: unfurled.canonicalUrl,
       media_preview_url: isVideo ? (videoThumbnail || videoUrl) : (unfurled.mediaUrls?.[0] || mediaPreviewUri),
       video_url: videoUrl,
@@ -3419,10 +3584,15 @@ async function verifyClaimCascade(
         `- URL: ${unfurled.canonicalUrl}\n` +
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
         (unfurled.publishedDate ? `- Date posted: ${unfurled.publishedDate}\n` : "") +
-        `- Verbatim Post Text: "${unfurled.verbatimContent}"\n` +
+        (unfurled.urlOnlyReason
+          ? `- Page text: NOT READ. ${unfurled.urlOnlyReason} Only the URL could be read.\n` +
+            `- Claim, taken from the words in the URL: "${unfurled.verbatimContent}"\n`
+          : `- Verbatim Post Text: "${unfurled.verbatimContent}"\n`) +
         (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
         (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
-        `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`;
+        (unfurled.urlOnlyReason
+          ? `\nTask: Check the claim taken from the URL against the numbered sources. You have not seen the page: do not state or imply what it says beyond those words, and say in "limitations" that only the URL could be read.`
+          : `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`);
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
       prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +

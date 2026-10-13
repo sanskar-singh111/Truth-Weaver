@@ -277,6 +277,9 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
 
   if (!text) return null;
 
+  // Set by the server when the text shown is the words in a URL, not text read from the page
+  const contentNote = result.data.social_context?.content_note || result.social_context?.content_note;
+
   // What can honestly be said when nothing is highlighted: only a Supported verdict
   // means the text was found accurate.
   const verdictLabel = result.data.overall_verdict.verdict_label;
@@ -410,6 +413,13 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
           );
         })}
       </div>
+
+      {contentNote && (
+        <p id="post-text-content-note" className="flex items-start gap-1.5 text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
+          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{contentNote}</span>
+        </p>
+      )}
 
       {/* Interactive Debunk Inspector Drawer for Clicked/Active Highlight */}
       {activeHighlight && (

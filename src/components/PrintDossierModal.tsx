@@ -334,7 +334,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   </div>
 
   <div class="meta-grid">
-    <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}</div>
+    <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}${social?.content_note ? `<br><em>${esc(social.content_note)}</em>` : ""}</div>
     <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
     <div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
   </div>
