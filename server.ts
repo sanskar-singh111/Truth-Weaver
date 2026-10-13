@@ -783,6 +783,20 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 const TAVILY_EXCLUDED_DOMAINS = [
   "facebook.com", "instagram.com", "threads.net", "tiktok.com", "pinterest.com", "quora.com", "linkedin.com", "sharechat.com",
 ];
+// For some queries Tavily answers a request that carries exclude_domains with pages that
+// have nothing to do with the query (measured: a best relevance score of 0.06 and 0.24,
+// against 0.6 to 0.95 for the same queries without the list). When the best score is under
+// this floor the query is sent once more without the list, twice as many results are asked
+// for, and the excluded sites are dropped here instead.
+const TAVILY_UNRELATED_SCORE = 0.3;
+const onExcludedDomain = (rawUrl: string): boolean => {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return TAVILY_EXCLUDED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+};
 
 interface SearchOutcome {
   results: any[];
@@ -803,6 +817,8 @@ async function runTavilySearch(
   let lastError = "no attempt was made";
   const maxAttempts = tavilyPool.count();
   let attempts = 0;
+  // false once a request with the exclusion list has come back with unrelated pages
+  let useExcludeList = true;
 
   while (attempts < maxAttempts) {
     const key = tavilyPool.getKey();
@@ -825,15 +841,23 @@ async function runTavilySearch(
           // The LLM-written answer is not requested because nothing here reads it.
           search_depth: "basic",
           include_answer: false,
-          max_results: maxResults,
-          exclude_domains: TAVILY_EXCLUDED_DOMAINS,
+          max_results: useExcludeList ? maxResults : maxResults * 2,
+          ...(useExcludeList ? { exclude_domains: TAVILY_EXCLUDED_DOMAINS } : {}),
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
 
       if (resp.status === 200) {
         const data = await resp.json();
-        const results = data.results || [];
+        const results = (data.results || []).filter((r: any) => useExcludeList || !onExcludedDomain(String(r?.url ?? ""))).slice(0, maxResults);
+        const scores = results.map((r: any) => r?.score).filter((n: unknown): n is number => typeof n === "number");
+        if (useExcludeList && scores.length > 0 && Math.max(...scores) < TAVILY_UNRELATED_SCORE) {
+          console.warn(
+            `[Search] Tavily's results with the exclusion list look unrelated to the query (best relevance score ${Math.max(...scores).toFixed(2)}). Asking again without the list; excluded sites are dropped here instead.`
+          );
+          useExcludeList = false;
+          continue;
+        }
         const mapped = results.map((r: any, idx: number) => {
           let domain = "web-source";
           try {
@@ -3761,13 +3785,13 @@ async function verifyClaimCascade(
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
         (unfurled.publishedDate ? `- Date posted: ${unfurled.publishedDate}\n` : "") +
         (unfurled.urlOnlyReason
-          ? `- Page text: NOT READ. ${unfurled.urlOnlyReason} Only the URL could be read.\n` +
+          ? `- Page text: NOT READ. ${unfurled.urlOnlyReason}\n` +
             `- Claim, taken from the words in the URL: "${unfurled.verbatimContent}"\n`
           : `- Verbatim Post Text: "${unfurled.verbatimContent}"\n`) +
         (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
         (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
         (unfurled.urlOnlyReason
-          ? `\nTask: Check the claim taken from the URL against the numbered sources. You have not seen the page: do not state or imply what it says beyond those words, and say in "limitations" that only the URL could be read.`
+          ? `\nTask: Check the claim taken from the URL against the numbered sources. You have not seen the page: do not state or imply what it says beyond those words, and say in "limitations" that the claim was read from the URL, not from the page.`
           : `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`);
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
