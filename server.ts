@@ -239,6 +239,42 @@ function slugWordsFromUrl(rawUrl: string): string | null {
   return best.filter((w) => /\p{L}/u.test(w)).length >= HEADLINE_MIN_WORDS ? best.join(" ") : null;
 }
 
+// When an X post was made, read from its id. The id is a "snowflake": its top bits are the
+// milliseconds since 2010-11-04T01:42:54.657Z. null for an id that carries no date (the short
+// sequential ids used before then) or gives one in the future.
+const X_ID_EPOCH_MS = 1288834974657n;
+function xPostDateFromId(id: string): Date | null {
+  try {
+    const sinceEpochMs = Number(BigInt(id) >> 22n);
+    const date = new Date(sinceEpochMs + Number(X_ID_EPOCH_MS));
+    return sinceEpochMs >= 24 * 60 * 60_000 && date.getTime() <= Date.now() + 24 * 60 * 60_000 ? date : null;
+  } catch {
+    return null;
+  }
+}
+
+const POST_QUERY_SENTENCE_MAX_CHARS = 140;
+
+// Search query for a social post: the author's name, the post's first distinct sentence and
+// the month and year it was posted. The raw text makes a poor query: a slogan repeated three
+// times finds other uses of the slogan, not reporting about this post.
+function buildPostSearchQuery(text: string, authorName?: string | null, postedAt?: Date | null): string {
+  const seen = new Set<string>();
+  const sentences: string[] = [];
+  for (const raw of text.replace(/https?:\/\/\S+/g, " ").split(/\n+|(?<=[.!?\u0964])\s+/)) {
+    const sentence = raw.replace(/\s+/g, " ").trim();
+    // Repeated lines are compared without case, spacing or punctuation
+    const key = sentence.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    sentences.push(sentence);
+  }
+  // A short opener ("BREAKING: Big news.", "Wow.") says little, so the first fuller sentence is preferred
+  const first = sentences.find((sentence) => sentence.split(" ").length >= 4) ?? sentences[0] ?? "";
+  const when = postedAt ? postedAt.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }) : "";
+  return [authorName?.trim(), first.slice(0, POST_QUERY_SENTENCE_MAX_CHARS).trim(), when].filter(Boolean).join(" ");
+}
+
 const PAGE_FETCH_TIMEOUT_MS = 6_000;
 // Tries before giving up. A site's CDN can answer the first request for a page it has not
 // cached with an error (seen: HTTP 406 from one news site) and the next one normally.
@@ -326,6 +362,15 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
     const id = twMatch[2];
     console.log(`[Unfurl] Detected Twitter/X status URL: user=${user}, id=${id}`);
     const twitterEmbedUrl = `https://platform.twitter.com/embed/Tweet.html?id=${id}`;
+    // The post's date: what the API reports when it reports one, else read from the id
+    const idDate = xPostDateFromId(id);
+    const postedAt = (reported: unknown): Date | null => {
+      const parsed = typeof reported === "string" ? Date.parse(reported) : NaN;
+      return Number.isFinite(parsed) ? new Date(parsed) : idDate;
+    };
+    const dateText = (date: Date | null) => (date ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined);
+    // The name to search with; the handle when the API gave no display name
+    const authorForQuery = (name: unknown) => (typeof name === "string" && name.trim() ? name : user !== "i" ? user : null);
 
     // Helper for Twitter Syndication API token
     const getSyndicationToken = (tweetId: string) => {
@@ -400,8 +445,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 videoDurationSeconds: isVideo ? videoDurationSeconds : undefined,
                 videoResolution: isVideo ? videoResolution : undefined,
                 canonicalUrl: tweet.url || cleanUrl,
-                publishedDate: tweet.created_at,
-                extractedSearchQuery: tweet.text.slice(0, 140).replace(/https?:\/\/\S+/g, "").trim(),
+                publishedDate: dateText(postedAt(tweet.created_at)),
+                extractedSearchQuery: buildPostSearchQuery(tweet.text, authorForQuery(tweet.author?.name), postedAt(tweet.created_at)),
                 tweetId: id,
                 videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
               };
@@ -444,7 +489,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             rawVideoUrl: directVid,
             rawMediaUrl: directVid || mediaList[0],
             canonicalUrl: cleanUrl,
-            extractedSearchQuery: vxData.text.slice(0, 140).replace(/https?:\/\/\S+/g, "").trim(),
+            publishedDate: dateText(postedAt(vxData.date)),
+            extractedSearchQuery: buildPostSearchQuery(vxData.text, authorForQuery(vxData.user_name), postedAt(vxData.date)),
             tweetId: id,
             videoEmbedUrl: hasDirectVid ? twitterEmbedUrl : undefined,
           };
@@ -506,7 +552,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             rawMediaUrl: rawVideoUrl || mediaList[0],
             videoThumbnail,
             canonicalUrl: cleanUrl,
-            extractedSearchQuery: synData.text.slice(0, 140).replace(/https?:\/\/\S+/g, "").trim(),
+            publishedDate: dateText(postedAt(synData.created_at)),
+            extractedSearchQuery: buildPostSearchQuery(synData.text, authorForQuery(synData.user?.name), postedAt(synData.created_at)),
             tweetId: id,
             videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
           };
@@ -537,7 +584,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             isVideo: false,
             videoUrl: undefined,
             canonicalUrl: cleanUrl,
-            extractedSearchQuery: cleanText.slice(0, 140).replace(/https?:\/\/\S+/g, "").trim(),
+            publishedDate: dateText(idDate),
+            extractedSearchQuery: buildPostSearchQuery(cleanText, authorForQuery(oData.author_name), idDate),
             tweetId: id,
             videoEmbedUrl: undefined,
           };
