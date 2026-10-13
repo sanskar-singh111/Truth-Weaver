@@ -776,27 +776,40 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 // 3. TAVILY LIVE SEARCH RUNNER
 // ==============================================================================
 
-// Sites Tavily is told to leave out: social and Q&A platforms whose pages can show that a
-// claim is circulating but cannot confirm or refute it, and which otherwise crowd out
-// reporting. youtube.com and x.com are still returned (a broadcaster's or an agency's own
-// upload can matter), but they count as social media for the citation rule all the same.
-const TAVILY_EXCLUDED_DOMAINS = [
+// Social and Q&A platforms whose pages are dropped from search results here, in our own code:
+// they can show that a claim is circulating but cannot confirm or refute it, and they
+// otherwise crowd out reporting. youtube.com and x.com are not on the list, but they still
+// count as social media (see selectSearchSources and the citation rule).
+// Tavily's own exclude_domains parameter is not used: with it, some queries came back with
+// pages that had nothing to do with the query.
+const DROPPED_SOCIAL_DOMAINS = [
   "facebook.com", "instagram.com", "threads.net", "tiktok.com", "pinterest.com", "quora.com", "linkedin.com", "sharechat.com",
 ];
-// For some queries Tavily answers a request that carries exclude_domains with pages that
-// have nothing to do with the query (measured: a best relevance score of 0.06 and 0.24,
-// against 0.6 to 0.95 for the same queries without the list). When the best score is under
-// this floor the query is sent once more without the list, twice as many results are asked
-// for, and the excluded sites are dropped here instead.
-const TAVILY_UNRELATED_SCORE = 0.3;
-const onExcludedDomain = (rawUrl: string): boolean => {
+const onDroppedDomain = (rawUrl: unknown): boolean => {
   try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    return TAVILY_EXCLUDED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+    const host = new URL(String(rawUrl)).hostname.toLowerCase();
+    return DROPPED_SOCIAL_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
   } catch {
     return false;
   }
 };
+// Tavily is asked for more results than are kept, so that enough are left once social media
+// is dropped. A basic search costs one credit per request, whatever this number is.
+const TAVILY_RESULTS_REQUESTED = 10;
+// Successful Tavily requests since the server started: one credit each
+let tavilyRequestCount = 0;
+
+/**
+ * The sources to keep from search results, which arrive best first: those that are not
+ * social media, up to maxResults. Social media is used only when nothing else came back,
+ * and then posts on the dropped domains only when there is no other social result either.
+ */
+function selectSearchSources(results: any[], maxResults: number): any[] {
+  const notSocial = results.filter((r) => classifySourceType(r.url) !== "social media");
+  if (notSocial.length > 0) return notSocial.slice(0, maxResults);
+  const otherSocial = results.filter((r) => !onDroppedDomain(r.url));
+  return (otherSocial.length > 0 ? otherSocial : results).slice(0, maxResults);
+}
 
 interface SearchOutcome {
   results: any[];
@@ -817,8 +830,6 @@ async function runTavilySearch(
   let lastError = "no attempt was made";
   const maxAttempts = tavilyPool.count();
   let attempts = 0;
-  // false once a request with the exclusion list has come back with unrelated pages
-  let useExcludeList = true;
 
   while (attempts < maxAttempts) {
     const key = tavilyPool.getKey();
@@ -841,23 +852,16 @@ async function runTavilySearch(
           // The LLM-written answer is not requested because nothing here reads it.
           search_depth: "basic",
           include_answer: false,
-          max_results: useExcludeList ? maxResults : maxResults * 2,
-          ...(useExcludeList ? { exclude_domains: TAVILY_EXCLUDED_DOMAINS } : {}),
+          max_results: maxResults,
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
 
       if (resp.status === 200) {
         const data = await resp.json();
-        const results = (data.results || []).filter((r: any) => useExcludeList || !onExcludedDomain(String(r?.url ?? ""))).slice(0, maxResults);
-        const scores = results.map((r: any) => r?.score).filter((n: unknown): n is number => typeof n === "number");
-        if (useExcludeList && scores.length > 0 && Math.max(...scores) < TAVILY_UNRELATED_SCORE) {
-          console.warn(
-            `[Search] Tavily's results with the exclusion list look unrelated to the query (best relevance score ${Math.max(...scores).toFixed(2)}). Asking again without the list; excluded sites are dropped here instead.`
-          );
-          useExcludeList = false;
-          continue;
-        }
+        const results = data.results || [];
+        tavilyRequestCount++;
+        console.log(`[Search] Tavily request ${tavilyRequestCount} since the server started returned ${results.length} result(s) for "${clipText(query, 80)}".`);
         const mapped = results.map((r: any, idx: number) => {
           let domain = "web-source";
           try {
@@ -975,9 +979,11 @@ async function runSerpApiSearch(
 // Longest the whole web-search step may take. Each provider gets this once, shared across
 // its keys, so a slow key cannot stack timeouts.
 const SEARCH_TIMEOUT_MS = 12_000;
+// Results asked of SerpAPI. Tavily is asked for TAVILY_RESULTS_REQUESTED.
 const SEARCH_RESULTS_PER_PROVIDER = 5;
 // SerpAPI is the backup: it is only called when Tavily fails, returns fewer than this many
-// results, or has not answered after the hedge delay. Its free quota is small.
+// results (counted before social media is dropped), or has not answered after the hedge
+// delay. Its free quota is small.
 const SEARCH_MIN_RESULTS = 3;
 // How long Tavily may stay silent before SerpAPI is started alongside it. Tavily usually
 // answers in 2 to 4 seconds, so a shorter delay starts SerpAPI searches that are then dropped.
@@ -1033,16 +1039,27 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
   const cancelTavily = new AbortController();
   const cancelSerp = new AbortController();
   const startTavily = (): Promise<Settled> =>
-    runTavilySearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancelTavily.signal).then((o) => ({ ...o, provider: "Tavily", took: elapsed() }));
+    runTavilySearch(query, TAVILY_RESULTS_REQUESTED, deadlineAt, cancelTavily.signal).then((o) => ({ ...o, provider: "Tavily", took: elapsed() }));
   const startSerp = (): Promise<Settled> =>
     runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancelSerp.signal).then((o) => ({ ...o, provider: "SerpAPI", took: elapsed() }));
   const describe = (r: Settled) =>
     r.error && r.results.length === 0 ? `${r.provider} failed (${r.error}) at ${r.took}` : `${r.provider} returned ${r.results.length} result(s) in ${r.took}`;
+  // Duplicates out, then the sources to keep (see selectSearchSources). The kept list is logged.
+  const keep = (first: any[], second: any[]): any[] => {
+    const all = mergeSearchResults(first, second, first.length + second.length);
+    const kept = selectSearchSources(all, maxResults);
+    const social = kept.filter((r) => classifySourceType(r.url) === "social media").length;
+    console.log(
+      `[Search] Kept ${kept.length} of ${all.length} result(s) for "${clipText(query, 80)}"` +
+        `${kept.length > 0 && social === kept.length ? " (all social media: nothing else came back)" : ""}: ${kept.map((r) => r.url).join(" | ") || "none"}`
+    );
+    return kept;
+  };
 
   if (!hasTavily) {
     const serp = await startSerp();
     console.log(`[Search] Used SerpAPI because no Tavily key is configured. ${describe(serp)}.`);
-    return mergeSearchResults(serp.results, [], maxResults);
+    return keep(serp.results, []);
   }
 
   const tavilyCall = startTavily();
@@ -1052,20 +1069,20 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     // Tavily settled within the hedge delay
     if (early.results.length >= SEARCH_MIN_RESULTS || !hasSerp) {
       console.log(`[Search] Used Tavily only. ${describe(early)}; SerpAPI ${hasSerp ? "was not called" : "has no key"}.`);
-      return mergeSearchResults(early.results, [], maxResults);
+      return keep(early.results, []);
     }
     const why = early.error && early.results.length === 0 ? `Tavily failed (${early.error})` : `Tavily returned only ${early.results.length} result(s)`;
     console.log(`[Search] Starting SerpAPI at ${elapsed()} because ${why}.`);
     const serp = await startSerp();
     console.log(`[Search] Used ${early.results.length > 0 ? "Tavily + SerpAPI" : "SerpAPI"}. ${describe(serp)}.`);
-    return mergeSearchResults(early.results, serp.results, maxResults);
+    return keep(early.results, serp.results);
   }
 
   // Tavily is still silent after the hedge delay
   if (!hasSerp) {
     const tavily = await tavilyCall;
     console.log(`[Search] Used Tavily only (no SerpAPI key to hedge with). ${describe(tavily)}.`);
-    return mergeSearchResults(tavily.results, [], maxResults);
+    return keep(tavily.results, []);
   }
   console.log(`[Search] Starting SerpAPI at ${elapsed()} because Tavily has not answered yet.`);
   const serpCall = startSerp();
@@ -1078,17 +1095,17 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     // The first to settle had nothing, so the other one is the only hope
     const second = await otherCall;
     console.log(`[Search] ${describe(first)}. Used ${second.provider}. ${describe(second)}.`);
-    return mergeSearchResults(second.results, [], maxResults);
+    return keep(second.results, []);
   }
 
   const second = await Promise.race([otherCall, sleep(SEARCH_GRACE_MS)]);
   if (!second) {
     cancelOther.abort();
     console.log(`[Search] Used ${first.provider} only. ${describe(first)}; ${otherName} did not finish within the ${SEARCH_GRACE_MS / 1000}s grace period and was dropped.`);
-    return mergeSearchResults(first.results, [], maxResults);
+    return keep(first.results, []);
   }
   console.log(`[Search] Used ${first.provider}${second.results.length > 0 ? ` + ${second.provider}` : " only"}. ${describe(first)}; ${describe(second)} (within the grace period).`);
-  return mergeSearchResults(first.results, second.results, maxResults);
+  return keep(first.results, second.results);
 }
 
 // ==============================================================================
@@ -3611,10 +3628,11 @@ async function verifyClaimCascade(
       console.log(`[Search] The first search returned ${usable} source(s) that are not social media. Searching once more for: "${secondQuery}"`);
       searchQueries.push(secondQuery);
       const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
-      // Both result lists without duplicates, sources that are not social media first, since
-      // only those can carry a verdict
-      const combined = mergeSearchResults(firstSearchResults, more, firstSearchResults.length + more.length);
-      searchResults = [...combined.filter(isNotSocial), ...combined.filter((r) => !isNotSocial(r))].slice(0, DEFAULT_EVIDENCE_LIMITS.maxSources);
+      // Both result lists without duplicates; social media only if neither search found anything else
+      searchResults = selectSearchSources(
+        mergeSearchResults(firstSearchResults, more, firstSearchResults.length + more.length),
+        DEFAULT_EVIDENCE_LIMITS.maxSources
+      );
       console.log(`[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media.`);
     }
   }
