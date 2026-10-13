@@ -603,7 +603,9 @@ async function main() {
 
   const startedAt = new Date();
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
-  const resultsFile = path.join(RESULTS_DIR, `${fileStamp(startedAt)}.json`);
+  let resultsFile = path.join(RESULTS_DIR, `${fileStamp(startedAt)}.json`);
+  // A second run started in the same minute gets its own file instead of replacing the first
+  for (let n = 2; fs.existsSync(resultsFile); n++) resultsFile = path.join(RESULTS_DIR, `${fileStamp(startedAt)}_${n}.json`);
   const results: ItemResult[] = [];
   let stoppedEarly: string | null = null;
 
