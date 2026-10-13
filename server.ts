@@ -2001,6 +2001,13 @@ WHAT TO RATE:
 - If the input mixes opinion with checkable facts, rate the checkable facts and mention the opinion part in "what_is_disputed_or_needs_context".
 - Apply the same standard to every political statement, whichever side it comes from.
 
+NO EVIDENCE IS NOT THE SAME AS FALSE:
+- "Contradicted" needs a cited source that addresses the core of the claim and shows it is false.
+- General background, current rules or past data do not contradict a claim about a specific study, document, leak, private event or future decision. Today's rules do not refute a claimed leak about a future decision, and general research on a topic does not refute a claimed new study.
+- If no source addresses the core, use "Unverified" and say in "what_remains_unknown" what is missing (for example: no source mentions the study, or the document has not been published).
+- A source does address the core when a competent authority says that the kind of thing claimed cannot be done or has never been done.
+- A claim about an organisation's plans is also different: its own published plans, roadmap or statements address the core. If they rule the claim out, use "Contradicted".
+
 ---
 
 ### PHASE 4: FINDINGS (MANDATORY)
