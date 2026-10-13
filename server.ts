@@ -2297,7 +2297,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
-REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line. Write every text field in that language. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
+REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line that says which language each text field is written in. Follow it. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
 
 OUTPUT LENGTH (HARD LIMIT): Your whole answer must stay under 650 tokens (about 2,400 characters). Write minified JSON on a single line, with no indentation or line breaks. Every text field is 1 to 2 short sentences. An answer that runs longer is cut off and discarded.
 
@@ -3193,6 +3193,8 @@ type AttemptOutcome =
   | { kind: "ok"; parsed: any; note?: string; meta?: any }
   | { kind: "http"; status: number; detail: string; retryAfterMs?: number | null }
   | { kind: "bad_json"; detail: string }
+  // The answer stopped before its JSON was complete (the output token cap was reached)
+  | { kind: "truncated"; detail: string }
   | { kind: "timeout"; detail: string }
   | { kind: "network"; detail: string };
 
@@ -3214,7 +3216,9 @@ interface TierSpec<M> {
   // firstCooldownMs and doubles each time. When not set, nothing is retried and every
   // overload cooldown is MODEL_OVERLOAD_COOLDOWN_MS.
   overload?: { retryDelayMs: number; firstCooldownMs: number };
-  attempt: (model: M, key: string, timeoutMs: number) => Promise<AttemptOutcome>;
+  // `shorter` is true once an answer in this tier was cut off: the tier then asks for a
+  // shorter answer. Only a tier that can return "truncated" needs to read it.
+  attempt: (model: M, key: string, timeoutMs: number, shorter: boolean) => Promise<AttemptOutcome>;
 }
 
 function isTimeoutError(err: any): boolean {
@@ -3250,12 +3254,18 @@ function geminiRetryDelayMs(err: any): number | null {
  *                  (the same key when there is no other), and cools the model down only if
  *                  that fails too. A timeout is never retried.
  *   404, or a 400 about the model: the model is unavailable: go to the next model
+ *   200 with an answer that was cut off: retry the same model once, asking for a shorter
+ *                  answer, on the next usable key (a provider can limit output tokens per
+ *                  minute and key). Every later attempt in the tier asks for the shorter
+ *                  answer too; a second cut-off answer goes to the next model.
  *   200 without usable JSON, or any other rejection of the request: go to the next model
  * One line is logged per attempt with the status and what happens next.
  */
 async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number; parsed: any; meta?: any } | null> {
   const rejectedKeys = new Set<number>();
   const numKeys = spec.keys.length;
+  // Set by the first cut-off answer, for the rest of the tier
+  let shorter = false;
 
   for (let m = 0; m < spec.models.length; m++) {
     const model = spec.models[m];
@@ -3284,7 +3294,7 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
         return null;
       }
 
-      const outcome = await spec.attempt(model, spec.keys[k], timeoutMs);
+      const outcome = await spec.attempt(model, spec.keys[k], timeoutMs, shorter);
       const coolAllKeys = (reason: string) => {
         let ms = MODEL_OVERLOAD_COOLDOWN_MS;
         let step = "";
@@ -3312,6 +3322,26 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
         case "bad_json":
           log(`200 but ${outcome.detail}`, nextModel);
           break keys;
+
+        case "truncated": {
+          if (shorter) {
+            log(`cut off again, with the shorter output spec: ${outcome.detail}`, nextModel);
+            break keys;
+          }
+          shorter = true;
+          // The next key that can be used, wrapping round; this key again when there is no other
+          let retryKey = k;
+          for (let step = 1; step < numKeys; step++) {
+            const i = (k + step) % numKeys;
+            if (!rejectedKeys.has(i) && !activeCooldown(spec.provider, id, i)) {
+              retryKey = i;
+              break;
+            }
+          }
+          log(`cut off: ${outcome.detail}`, `retrying ${id} once with the shorter output spec on ${retryKey === k ? "the same key (no other key is usable)" : `key #${retryKey + 1}`}`);
+          k = retryKey - 1;
+          continue;
+        }
 
         case "timeout": {
           // A call that only timed out because the request's budget was nearly spent says
@@ -3427,6 +3457,32 @@ function clipText(text: unknown, maxChars: number): string {
   const clean = String(text ?? "").replace(/\s+/g, " ").trim();
   return clean.length > maxChars ? `${clean.slice(0, maxChars).trimEnd()}...` : clean;
 }
+
+// True when text that should be one JSON object stops before the object is closed: a bracket
+// is still open, or the text ends inside a string. That is what a cut-off answer looks like.
+function jsonEndsEarly(text: string): boolean {
+  const start = text.indexOf("{");
+  if (start === -1) return false;
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) return false;
+    }
+  }
+  return true;
+}
+
+// Added to the prompt after an answer was cut off. It asks for the same JSON with less in it.
+const SHORTER_OUTPUT_SPEC =
+  `\n\nSHORTER ANSWER REQUIRED (this replaces OUTPUT LENGTH): your previous answer was cut off before its JSON was complete. Stay under 450 tokens. Use the same JSON schema and keys, but: every text field is one sentence of at most 15 words; "key_points" has exactly 1 entry; "atomic_claims" has at most 1 entry; "incorrect_segments" has at most 1 entry; "sources" has at most 3 entries; in "context_limitations_significance" write only "limitations". Close every bracket.\n`;
 
 // Reasoning settings per Groq model. Reasoning text is generated output, so it is turned off
 // (or to its lowest setting) to leave the completion budget for the JSON verdict.
@@ -3807,14 +3863,24 @@ async function verifyClaimCascade(
   // everything else (Hinglish in Latin letters included). Sources in another language do not
   // change it. The line goes last in the prompt, where it is least likely to be overlooked.
   const replyInHindi = !claimIsPlaceholder && isMostlyDevanagari(cleanClaim);
-  const replyLanguageLine = replyInHindi
-    ? `\nREPLY LANGUAGE: Hindi. The claim is written in Devanagari, so write every text field of your JSON in Hindi, in Devanagari script, whatever language the sources are in. Keep the verdict labels ("Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"), the "stance" values and the JSON keys in English. "segment_text" is copied from the claim unchanged. Hindi uses more tokens than English, so keep each text field to one short sentence.\n`
-    : `\nREPLY LANGUAGE: English. Write every text field of your JSON in English, whatever language the sources are in.\n`;
+  const hindiKeepInEnglish = `Keep the verdict labels ("Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"), the "stance" values and the JSON keys in English. "segment_text" is copied from the claim unchanged.`;
+  // takeawayOnly: for a tier with a hard output cap. Hindi takes several times the tokens of
+  // English, so there only the takeaway (the line a reader sees first) is written in Hindi.
+  const replyLanguageLine = (takeawayOnly: boolean): string =>
+    !replyInHindi
+      ? `\nREPLY LANGUAGE: English. Write every text field of your JSON in English, whatever language the sources are in.\n`
+      : takeawayOnly
+      ? `\nREPLY LANGUAGE: The claim is written in Hindi (Devanagari). Write "takeaway" in Hindi, in Devanagari script, as one short sentence. Write every other text field in English: your answer has a hard token limit and Hindi uses several times the tokens of English. ${hindiKeepInEnglish}\n`
+      : `\nREPLY LANGUAGE: Hindi. The claim is written in Devanagari, so write every text field of your JSON in Hindi, in Devanagari script, whatever language the sources are in. ${hindiKeepInEnglish} Hindi uses more tokens than English, so keep each text field to one short sentence.\n`;
 
   // 3.5 Assemble the structured User Prompt. Each model is told what media it actually
   // receives, so a model that was sent no media is never asked to "analyze the attached media".
   const postHasMedia = Boolean(unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0));
-  const buildUserPrompt = (mediaInput: ModelMediaInput, limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS): string => {
+  const buildUserPrompt = (
+    mediaInput: ModelMediaInput,
+    limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS,
+    output: { hindiTakeawayOnly?: boolean; shorter?: boolean } = {}
+  ): string => {
     let prompt = "";
     if (unfurled) {
       prompt += `PRIMARY SOURCE SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
@@ -3867,7 +3933,9 @@ async function verifyClaimCascade(
     const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits);
     // Said outright, so a model with nothing to cite does not fall back on its memory
     const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
-    return prompt + evidence + noSources + automatedSignalsBlock + replyLanguageLine;
+    return (
+      prompt + evidence + noSources + automatedSignalsBlock + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
+    );
   };
 
   // What every response for this request reports, whichever tier answers
@@ -4077,7 +4145,7 @@ async function verifyClaimCascade(
     let groqEvidence = GROQ_EVIDENCE_STEPS[0];
     for (const step of GROQ_EVIDENCE_STEPS) {
       groqEvidence = step;
-      groqPrompt = buildUserPrompt("none", step);
+      groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
       groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
       if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
     }
@@ -4101,8 +4169,10 @@ async function verifyClaimCascade(
       callTimeoutMs: GROQ_CALL_TIMEOUT_MS,
       timeLeft: () => callTimeout(GROQ_CALL_TIMEOUT_MS),
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
-      attempt: async (model, key, timeoutMs) => {
+      attempt: async (model, key, timeoutMs, shorter) => {
         try {
+          // After a cut-off answer: the same evidence, with the shorter output spec added
+          const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -4113,7 +4183,7 @@ async function verifyClaimCascade(
               model,
               messages: [
                 { role: "system", content: FACT_CHECK_SYSTEM_PROMPT },
-                { role: "user", content: groqPrompt },
+                { role: "user", content: prompt },
               ],
               temperature: 0.1,
               response_format: { type: "json_object" },
@@ -4124,23 +4194,30 @@ async function verifyClaimCascade(
           });
 
           if (resp.status !== 200) {
-            return { kind: "http", status: resp.status, detail: await describeLlmHttpError(resp), retryAfterMs: retryAfterHeaderMs(resp) };
+            const detail = await describeLlmHttpError(resp);
+            // In JSON mode Groq answers 400 when the output is not complete JSON, which is
+            // what reaching the output cap in the middle of an answer produces
+            if (resp.status === 400 && /failed to generate json|json_validate_failed/i.test(detail)) {
+              return { kind: "truncated", detail: `${detail} (max_completion_tokens ${groqMaxCompletionTokens})` };
+            }
+            return { kind: "http", status: resp.status, detail, retryAfterMs: retryAfterHeaderMs(resp) };
           }
           const body = await resp.json();
           const usage = body.usage || {};
           const usageNote =
             typeof usage.prompt_tokens === "number"
-              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens)`
+              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens${shorter ? ", shorter output spec" : ""})`
               : "";
-          const parsed = cleanLlmJson(body.choices?.[0]?.message?.content || "");
+          const content: string = body.choices?.[0]?.message?.content || "";
+          const parsed = cleanLlmJson(content);
           if (parsed && parsed.overall_verdict) return { kind: "ok", parsed, note: usageNote };
-          return {
-            kind: "bad_json",
-            detail:
-              body.choices?.[0]?.finish_reason === "length"
-                ? `the answer was cut off at max_completion_tokens ${groqMaxCompletionTokens} ${usageNote}`
-                : `no usable verdict JSON ${usageNote}`,
-          };
+          if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) {
+            return {
+              kind: "truncated",
+              detail: `the answer stopped before its JSON was complete (finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}", max_completion_tokens ${groqMaxCompletionTokens}) ${usageNote}`.trim(),
+            };
+          }
+          return { kind: "bad_json", detail: `no usable verdict JSON ${usageNote}`.trim() };
         } catch (err: any) {
           return isTimeoutError(err)
             ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
