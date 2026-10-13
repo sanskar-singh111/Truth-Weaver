@@ -1,7 +1,7 @@
 import React from "react";
 import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
-import { OPINION_NOTE } from "../lib/mediaFacts";
+import { OPINION_NOTE, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
 
 export type NodeId =
   | "claim_core"
@@ -91,6 +91,10 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
     scores.overall_confidence_percent,
   ];
   const anyScoreProvided = scoreValues.some((v) => typeof v === "number");
+  // The model's scores are not shown for an Opinion, and the claim card has no confidence
+  // field for an Opinion or an Unverified verdict
+  const isOpinion = isOpinionResult(result);
+  const showClaimConfidence = !hidesClaimConfidence(result);
 
   const modelMediaInput = !inspection
     ? "No media in this request"
@@ -132,10 +136,14 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       telemetry: [
         { label: "Request ID", value: result.fingerprint ? result.fingerprint.slice(0, 16) + "..." : "Not provided" },
         { label: "Verdict", value: mediaCheck ? "None (media check, no claim)" : isFallback ? "Not checked" : ov.verdict_label },
-        {
-          label: "Confidence (model)",
-          value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
-        },
+        ...(showClaimConfidence
+          ? [
+              {
+                label: "Confidence (model)",
+                value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
+              },
+            ]
+          : []),
         { label: "Claim", value: ov.scope },
       ],
       footnote: `Total request time: ${result.duration_seconds}s`,
@@ -162,23 +170,31 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       ],
       footnote: `Total request time: ${result.duration_seconds}s`,
     },
-    model_scores: {
-      title: "Model-Reported Scores",
-      statusBadge: anyScoreProvided ? "MODEL ESTIMATES" : "NOT PROVIDED",
-      statusColor: anyScoreProvided ? BLUE_BADGE : NEUTRAL_BADGE,
-      description:
-        "Scores the answering model assigned to its own verdict. They are the model's estimates, not measurements.",
-      telemetry: [
-        { label: "Claim Support", value: percent(scores.claim_support_percent) },
-        { label: "Evidence Quality", value: percent(scores.evidence_quality_percent) },
-        { label: "Source Independence", value: percent(scores.source_independence_percent) },
-        {
-          label: "Overall Confidence",
-          value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
+    model_scores: isOpinion
+      ? {
+          title: "Model-Reported Scores",
+          statusBadge: "NOT SHOWN",
+          statusColor: NEUTRAL_BADGE,
+          description: `${OPINION_NOTE} The model's scores are not shown for it.`,
+          telemetry: [],
+        }
+      : {
+          title: "Model-Reported Scores",
+          statusBadge: anyScoreProvided ? "MODEL ESTIMATES" : "NOT PROVIDED",
+          statusColor: anyScoreProvided ? BLUE_BADGE : NEUTRAL_BADGE,
+          description:
+            "Scores the answering model assigned to its own verdict. They are the model's estimates, not measurements.",
+          telemetry: [
+            { label: "Claim Support", value: percent(scores.claim_support_percent) },
+            { label: "Evidence Quality", value: percent(scores.evidence_quality_percent) },
+            { label: "Source Independence", value: percent(scores.source_independence_percent) },
+            {
+              label: "Overall Confidence",
+              value: result.verdict_adjustment ? "See downgrade notice" : percent(scores.overall_confidence_percent),
+            },
+          ],
+          targetSectionId: "section-model-scores",
         },
-      ],
-      targetSectionId: "section-model-scores",
-    },
     web_search: {
       title: "Live Web Search",
       statusBadge:
@@ -216,7 +232,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       telemetry: [
         { label: "Retrieved", value: String(retrievedCount) },
         { label: "Model-cited (unchecked)", value: String(modelCitedCount) },
-        { label: "Claim Support (model)", value: percent(scores.claim_support_percent) },
+        ...(isOpinion ? [] : [{ label: "Claim Support (model)", value: percent(scores.claim_support_percent) }]),
       ],
       targetSectionId: "section-sources",
     },

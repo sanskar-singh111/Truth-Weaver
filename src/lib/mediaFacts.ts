@@ -73,6 +73,19 @@ export function headlineConfidence(result: VerificationResult): number | null {
   return typeof confidence === "number" ? confidence : null;
 }
 
+// An Opinion verdict returned by a model. The model's scores are not shown for it at all:
+// "Claim Support 50%" beside an opinion reads as a rating of the opinion.
+export function isOpinionResult(result: VerificationResult): boolean {
+  return !result.is_fallback && !isMediaCheck(result) && result.data?.overall_verdict?.verdict_label === "Opinion";
+}
+
+// Whether the claim card leaves out its confidence field: for Opinion and Unverified, the
+// same verdicts the headline shows no confidence beside. A downgraded verdict keeps the
+// field, which then points to the downgrade notice.
+export function hidesClaimConfidence(result: VerificationResult): boolean {
+  return !result.verdict_adjustment && NO_HEADLINE_CONFIDENCE.includes(result.data?.overall_verdict?.verdict_label);
+}
+
 // "40 (4 checks)", or null when no Sightengine call was counted for this request
 export function sightengineUsageText(sensors?: VideoForensics | null): string | null {
   const usage = sensors?.sightengine_usage;

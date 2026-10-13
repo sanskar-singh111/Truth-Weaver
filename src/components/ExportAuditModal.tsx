@@ -12,7 +12,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
-import { OPINION_NOTE, headlineConfidence } from "../lib/mediaFacts";
+import { OPINION_NOTE, headlineConfidence, isOpinionResult } from "../lib/mediaFacts";
 
 interface ExportAuditModalProps {
   isOpen: boolean;
@@ -263,10 +263,13 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
                     <span className="text-[#7D756D] block">Request time</span>
                     <span>{result.duration_seconds}s</span>
                   </div>
-                  <div>
-                    <span className="text-[#7D756D] block">Independence (model)</span>
-                    <span>{percent(scores.source_independence_percent)}</span>
-                  </div>
+                  {/* A model score: not shown for an Opinion, like the scores block in the report */}
+                  {!isOpinionResult(result) && (
+                    <div>
+                      <span className="text-[#7D756D] block">Independence (model)</span>
+                      <span>{percent(scores.source_independence_percent)}</span>
+                    </div>
+                  )}
                   <div>
                     <span className="text-[#7D756D] block">Request ID</span>
                     <span className="truncate block">{fingerprint ? `${fingerprint.slice(0, 16)}...` : "Not provided"}</span>

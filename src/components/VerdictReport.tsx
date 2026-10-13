@@ -736,9 +736,10 @@ Takeaway: ${ov.takeaway}`;
         <VerificationNodeGraph result={result} />
       </div>
 
-      {/* 3. Model-reported scores (4-column score cards). Not shown for a media check: the
-          scores rate support for a claim, and there was none. */}
-      {!mediaCheck && (
+      {/* 3. Model-reported scores (4-column score cards). Not shown for a media check (the
+          scores rate support for a claim, and there was none) or for an Opinion (it is not
+          rated, so "Claim Support 50%" would read as a rating). */}
+      {!mediaCheck && !isOpinion && (
       <div
         id="section-model-scores"
         className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-4"

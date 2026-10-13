@@ -3,7 +3,7 @@ import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriang
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -338,7 +338,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}${social?.content_note ? `<br><em>${esc(social.content_note)}</em>` : ""}</div>
     <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
-    <div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>
+    ${!mediaCheck && !isFallback && hidesClaimConfidence(result) ? "" : `<div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>`}
   </div>
 
   ${adjustment ? `
