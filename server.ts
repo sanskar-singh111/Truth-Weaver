@@ -778,8 +778,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 
 // Social and Q&A platforms whose pages are dropped from search results here, in our own code:
 // they can show that a claim is circulating but cannot confirm or refute it, and they
-// otherwise crowd out reporting. youtube.com and x.com are not on the list, but they still
-// count as social media (see selectSearchSources and the citation rule).
+// otherwise crowd out reporting. youtube.com and x.com are not on the list: their results are
+// kept after the non-social ones (see selectSearchSources), and they still count as social
+// media for the citation rule.
 // Tavily's own exclude_domains parameter is not used: with it, some queries came back with
 // pages that had nothing to do with the query.
 const DROPPED_SOCIAL_DOMAINS = [
@@ -800,15 +801,16 @@ const TAVILY_RESULTS_REQUESTED = 10;
 let tavilyRequestCount = 0;
 
 /**
- * The sources to keep from search results, which arrive best first: those that are not
- * social media, up to maxResults. Social media is used only when nothing else came back,
- * and then posts on the dropped domains only when there is no other social result either.
+ * The sources to keep from search results, which arrive best first, up to maxResults:
+ * sources that are not social media fill the slots first, and social results that are not on
+ * DROPPED_SOCIAL_DOMAINS (YouTube and X uploads, for instance) take any slots that remain.
+ * Results on the dropped domains are used only when nothing else came back.
  */
 function selectSearchSources(results: any[], maxResults: number): any[] {
   const notSocial = results.filter((r) => classifySourceType(r.url) !== "social media");
-  if (notSocial.length > 0) return notSocial.slice(0, maxResults);
-  const otherSocial = results.filter((r) => !onDroppedDomain(r.url));
-  return (otherSocial.length > 0 ? otherSocial : results).slice(0, maxResults);
+  const keptSocial = results.filter((r) => classifySourceType(r.url) === "social media" && !onDroppedDomain(r.url));
+  const kept = [...notSocial, ...keptSocial].slice(0, maxResults);
+  return kept.length > 0 ? kept : results.filter((r) => onDroppedDomain(r.url)).slice(0, maxResults);
 }
 
 interface SearchOutcome {
