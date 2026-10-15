@@ -12,18 +12,29 @@ import exifr from "exifr";
 import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
+import { safeFetch, BlockedUrlError } from "./server/safeFetch";
+import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
+import { sniffMediaType } from "./server/mediaType";
+import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
+import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
 
 const execFileAsync = promisify(execFile);
 
 dotenv.config({ override: true });
 
+// Every log line from here on has API key values and key-shaped strings replaced
+const SECRET_VALUES = collectSecrets();
+installConsoleRedaction(SECRET_VALUES);
+
 import { GoogleGenAI } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 
-// Setup multer for memory storage of uploaded media
+// Uploaded media is kept in memory (no temp file is written for it). One file of at most
+// 25 MB, and a few short text fields; the file's real type is checked in the route.
+const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 }, // 25MB limit
+  limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 },
 });
 
 const PORT = 3000;
@@ -302,7 +313,7 @@ async function fetchPageHtml(url: string): Promise<{ html: string | null; error:
     // "Not found" and "gone" will not change on a second try
     let final = false;
     try {
-      const resp = await fetch(url, {
+      const resp = await safeFetch(url, {
         headers,
         signal: AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS),
       });
@@ -316,6 +327,8 @@ async function fetchPageHtml(url: string): Promise<{ html: string | null; error:
         e?.name === "TimeoutError"
           ? `timed out after ${PAGE_FETCH_TIMEOUT_MS / 1000}s`
           : [e?.cause?.code, e?.cause?.message || e?.message].filter(Boolean).join(": ") || "fetch error";
+      // A refused address will be refused again
+      final = e instanceof BlockedUrlError;
     }
     const retrying = !final && attempt < PAGE_FETCH_ATTEMPTS;
     console.warn(
@@ -662,7 +675,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
   if (/reddit\.com\/r\/[^\/]+\/comments\/[a-z0-9]+/i.test(cleanUrl)) {
     try {
       const jsonUrl = cleanUrl.split("?")[0].replace(/\/+$/, "") + ".json";
-      const rResp = await fetch(jsonUrl, {
+      const rResp = await safeFetch(jsonUrl, {
         headers: { "User-Agent": "TruthWeaver/2.5 OSINT Verifier Bot" },
         signal: AbortSignal.timeout(5000),
       });
@@ -1247,7 +1260,8 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
     if (!resp.ok) {
       const detail = (await describeLlmHttpError(resp)).split(GOOGLE_FACTCHECK_API_KEY).join("[key]");
       console.warn(`[FactCheck] Lookup failed: ${detail}`);
-      return { status: "error", query, error: detail, items: [] };
+      // The response carries the status only: the upstream message stays in the log
+      return { status: "error", query, error: `HTTP ${resp.status}`, items: [] };
     }
 
     const data = await resp.json();
@@ -1427,13 +1441,20 @@ function isLikelyVideoUrl(url?: string | null): boolean {
   );
 }
 
-// `videoUrl` is anything ffmpeg can open: a URL, or the path of an uploaded file on disk
+// ffmpeg input options for `input`: an http URL here is always the address of the media relay
+// (see withMediaRelay), never a URL from a user; anything else is a file on disk
+function ffmpegInputArgs(input: string): string[] {
+  return /^https?:\/\//i.test(input) ? FFMPEG_RELAY_INPUT_ARGS : FFMPEG_FILE_INPUT_ARGS;
+}
+
+// `videoUrl` is the media relay's URL for a linked video, or the path of an uploaded file on disk
 async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir: string = os.tmpdir()): Promise<Buffer | null> {
   if (!FFMPEG_BIN) return null;
   const tmpFile = path.join(outDir, `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
   try {
     await execFileAsync(FFMPEG_BIN, [
       "-ss", String(seconds),
+      ...ffmpegInputArgs(videoUrl),
       "-i", videoUrl,
       "-frames:v", "1",
       "-q:v", "2",
@@ -1474,7 +1495,7 @@ async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
   try {
     const { stdout } = await execFileAsync(
       FFPROBE_BIN,
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath],
+      ["-v", "error", ...ffmpegInputArgs(filePath), "-print_format", "json", "-show_format", "-show_streams", filePath],
       { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
     );
     const info = JSON.parse(stdout);
@@ -1709,6 +1730,20 @@ async function readImageMetadata(buffer: Buffer): Promise<ImageMetadata> {
   return meta;
 }
 
+// Removes temp directories and frames left by a run of the server that was killed mid-request
+// (each request removes its own; this catches a crash). Only entries over an hour old.
+async function removeStaleTempFiles() {
+  const cutoff = Date.now() - 60 * 60_000;
+  const tmp = os.tmpdir();
+  const names = await fs.promises.readdir(tmp).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!name.startsWith("truth_upload_") && !name.startsWith("truth_frame_")) continue;
+    const full = path.join(tmp, name);
+    const stat = await fs.promises.stat(full).catch(() => null);
+    if (stat && stat.mtimeMs < cutoff) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // Runs `fn` with a private temp directory and removes the directory and everything in it afterwards
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "truth_upload_"));
@@ -1759,7 +1794,7 @@ async function convertFirstFrameToJpeg(buffer: Buffer, expected: ImageMetadata["
     const target = path.join(dir, "converted.jpg");
     try {
       await fs.promises.writeFile(source, buffer);
-      await execFileAsync(ffmpeg, ["-v", "error", "-i", source, "-frames:v", "1", "-q:v", "2", "-y", target], { timeout: 10_000 });
+      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", "-i", source, "-frames:v", "1", "-q:v", "2", "-y", target], { timeout: 10_000 });
       const jpeg = await fs.promises.readFile(target);
       if (expected) {
         // Chroma subsampling can round an odd side down by one pixel
@@ -1927,7 +1962,9 @@ async function sightengineCheckImage(
         const why = body?.error
           ? `${body.error.type ?? "error"}: ${body.error.message ?? "no message"}`
           : "no error detail in the response";
-        return failed(`Sightengine HTTP ${resp.status} (${why})`);
+        console.warn(`[Sightengine] Check failed: HTTP ${resp.status} (${String(why).replace(/\s+/g, " ").slice(0, 300)})`);
+        // The response names the error type only: the upstream message stays in the log
+        return failed(`Sightengine HTTP ${resp.status} (${typeof body?.error?.type === "string" ? body.error.type.slice(0, 60) : "error"})`);
       }
       succeeded = true;
       const { ai, deepfake } = sightengineScores(body);
@@ -2026,12 +2063,11 @@ async function downloadLinkedImage(url: string, deadlineAt: number): Promise<{ b
   const timeoutMs = Math.min(LINKED_IMAGE_TIMEOUT_MS, deadlineAt - Date.now());
   if (timeoutMs <= 0) return { error: "Ran out of time before the linked image could be downloaded" };
   try {
-    const resp = await fetch(url, {
+    const resp = await safeFetch(url, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
         Accept: "image/*,*/*;q=0.5",
       },
-      redirect: "follow",
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok || !resp.body) return { error: `The linked image could not be downloaded (HTTP ${resp.status})` };
@@ -2186,12 +2222,16 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
         return { visual, probe, imageMetadata: null };
       });
     } else if (source.isVideo) {
-      analysis = await withTempDir(async (dir) => {
-        // The length decides which frames to sample: the post's own figure, else ffprobe on the URL
-        const duration = source.durationSeconds ?? (await probeVideoFile(source.url))?.duration_seconds ?? null;
-        const visual = await checkVideoFrames(source.url, duration, dir, deadlineAt, usage);
-        return { visual, probe: null, imageMetadata: null };
-      });
+      // ffprobe and ffmpeg read the linked video through the media relay, which fetches it
+      // with the same private-address checks as every other user-supplied URL
+      analysis = await withTempDir((dir) =>
+        withMediaRelay(source.url, async (relayUrl) => {
+          // The length decides which frames to sample: the post's own figure, else ffprobe on the URL
+          const duration = source.durationSeconds ?? (await probeVideoFile(relayUrl))?.duration_seconds ?? null;
+          const visual = await checkVideoFrames(relayUrl, duration, dir, deadlineAt, usage);
+          return { visual, probe: null, imageMetadata: null };
+        })
+      );
     } else {
       const image = !SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET ? null : await downloadLinkedImage(source.url, deadlineAt);
       if (!image) {
@@ -4542,29 +4582,95 @@ async function verifyClaimCascade(
 // 7. EXPRESS APP SETUP & VITE MIDDLEWARE
 // ==============================================================================
 
+// The media proxy fetches from X's media CDN only: video.twimg.com, pbs.twimg.com and the like
+function isStreamProxyHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "twimg.com" || host.endsWith(".twimg.com");
+}
+// Longest one proxied response may stream for; a player that needs more asks again with a Range
+const STREAM_PROXY_TIMEOUT_MS = envMs("STREAM_PROXY_TIMEOUT_MS", 120_000);
+// Largest one proxied response may be
+const STREAM_PROXY_MAX_BYTES = envMs("STREAM_PROXY_MAX_BYTES", 200 * 1024 * 1024);
+
+// The production build loads its own script and stylesheet, Google Fonts, remote images and
+// videos named by posts and pages, YouTube and X embeds, and calls this server's API only.
+// Inline styles are allowed because React and the motion library set style attributes.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https:",
+  "frame-src https://platform.twitter.com https://www.youtube.com https://www.youtube-nocookie.com",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+// TRUST_PROXY: unset, "false" or "0" = off (the default); a number = that many proxy hops;
+// "true" = trust every hop (only when the proxy strips client-sent X-Forwarded-For); anything
+// else is passed to Express as is (addresses, subnets or "loopback", comma-separated)
+function parseTrustProxy(raw: string | undefined): boolean | number | string {
+  const value = (raw ?? "").trim();
+  if (!value || /^(false|off|no)$/i.test(value)) return false;
+  if (/^(true|on|yes)$/i.test(value)) return true;
+  if (/^\d+$/.test(value)) return Number(value) || false;
+  return value;
+}
+
 async function startServer() {
   const app = express();
+  const isProduction = process.env.NODE_ENV === "production";
+  void removeStaleTempFiles();
+  app.disable("x-powered-by");
 
-  app.use(express.json({ limit: "25mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "25mb" }));
+  // Behind a hosting proxy, req.ip is the proxy's address unless Express is told to trust it.
+  // Off by default: a client could otherwise set X-Forwarded-For and pick its own IP.
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  app.set("trust proxy", trustProxy);
+  console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
 
-  // Health endpoint
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    // Older browsers read X-Frame-Options; newer ones the CSP's frame-ancestors
+    res.setHeader("X-Frame-Options", "DENY");
+    // Vite's dev server injects inline scripts, so the full policy applies to the production build only
+    res.setHeader("Content-Security-Policy", isProduction ? CONTENT_SECURITY_POLICY : "frame-ancestors 'none'");
+    next();
+  });
+
+  // No JSON response carries a key, whatever an upstream error message contained
+  app.use((_req: Request, res: Response, next) => {
+    const json = res.json.bind(res);
+    res.json = (body?: any) => json(redactJson(body, SECRET_VALUES));
+    next();
+  });
+
+  // Requests carry a claim and a URL at most (a file comes as multipart, read by multer)
+  app.use(express.json({ limit: "64kb" }));
+  app.use(express.urlencoded({ extended: false, limit: "64kb" }));
+
+  // Health endpoint: whether the server is up and which services it can use. No key counts,
+  // usage figures or other detail a visitor does not need.
   app.get(["/health", "/api/health"], (req: Request, res: Response) => {
     res.json({
       status: "online",
-      server_type: "express_vite_fullstack",
-      gemini_keys_available: geminiPool.count(),
-      groq_keys_available: groqPool.count(),
-      openrouter_keys_available: openrouterPool.count(),
-      tavily_keys_available: tavilyPool.count(),
-      serpapi_keys_available: serpApiPool.count(),
+      providers: {
+        gemini: geminiPool.hasKeys(),
+        groq: groqPool.hasKeys(),
+        openrouter: openrouterPool.hasKeys(),
+        tavily: tavilyPool.hasKeys(),
+        serpapi: serpApiPool.hasKeys(),
+      },
       factcheck_configured: Boolean(GOOGLE_FACTCHECK_API_KEY),
       // 0 when the cascade runs normally; 2 or 3 when FORCE_TIER is skipping earlier tiers
       force_tier: FORCE_TIER > 1 ? FORCE_TIER : 0,
       sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
-      // Counted since 00:00 UTC (05:30 in India); saved to .data/ so it survives a restart
-      sightengine_operations_today: sightengineToday().used,
-      sightengine_daily_operation_limit: SIGHTENGINE_DAILY_OPERATION_LIMIT,
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
@@ -4573,139 +4679,160 @@ async function startServer() {
         groq: GROQ_MODELS,
         openrouter: OPENROUTER_MODELS.map((m) => m.id),
       },
-      timestamp: Date.now(),
     });
   });
 
-  // Streaming media proxy to bypass CORS, Referer, and range restrictions for Twitter/X and remote MP4s
-  app.options(["/stream-proxy", "/api/stream-proxy"], (_req: Request, res: Response) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type, Authorization");
-    res.status(204).end();
-  });
-
+  // Media proxy for X (Twitter) videos, which play in the page only when requested with an X
+  // Referer. The app's video players send video.twimg.com URLs here (see
+  // ForensicMediaVisualizer and VerdictReport). It fetches from X's media CDN (*.twimg.com)
+  // only, checks every redirect against that list, streams only video, audio and image
+  // responses, and caps each response's size and time. It sends no CORS headers and refuses
+  // requests from other sites, so only this app's own pages can use it.
   app.get(["/stream-proxy", "/api/stream-proxy"], async (req: Request, res: Response) => {
-    const rawUrl = req.query.url as string;
-    if (!rawUrl || typeof rawUrl !== "string" || !/^https?:\/\//i.test(rawUrl)) {
-      return res.status(400).json({ error: "A valid http/https url query parameter is required." });
+    const rawUrl = req.query.url;
+    const site = req.get("sec-fetch-site");
+    if (site && site !== "same-origin" && site !== "none") {
+      return res.status(403).json({ error: "The media proxy only serves this app's own pages." });
     }
-
+    let parsed: URL | null = null;
     try {
-      // Twitter/X twimg videos often 403 when ?tag=\d+ is attached; sanitize if needed
-      let targetUrl = rawUrl;
-      if (rawUrl.includes("twimg.com") && /\?tag=\d+/i.test(rawUrl)) {
-        targetUrl = rawUrl.replace(/\?tag=\d+/gi, "");
-      }
+      parsed = typeof rawUrl === "string" ? new URL(rawUrl) : null;
+    } catch {}
+    if (!parsed || !/^https?:$/.test(parsed.protocol) || !isStreamProxyHost(parsed.hostname)) {
+      return res.status(400).json({ error: "The media proxy only fetches X (twimg.com) media URLs." });
+    }
+    // Other sites may not embed what this route returns either
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 
-      const headers: Record<string, string> = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-        "Accept": "*/*",
-      };
-
-      if (targetUrl.includes("twimg.com") || targetUrl.includes("twitter.com") || targetUrl.includes("x.com")) {
-        headers["Referer"] = "https://x.com/";
-        headers["Origin"] = "https://x.com";
-      }
-
-      if (req.headers.range) {
-        headers["Range"] = req.headers.range;
-      }
-
-      let upstream = await fetch(targetUrl, {
-        headers,
-        redirect: "follow",
+    const timeout = AbortSignal.timeout(STREAM_PROXY_TIMEOUT_MS);
+    const range = typeof req.headers.range === "string" ? { Range: req.headers.range } : {};
+    const get = (url: string, headers: Record<string, string>) =>
+      safeFetch(url, {
+        method: req.method === "HEAD" ? "HEAD" : "GET",
+        headers: { ...headers, ...range, "Accept-Encoding": "identity" },
+        signal: timeout,
+        maxBytes: STREAM_PROXY_MAX_BYTES,
+        allowHost: isStreamProxyHost,
       });
 
-      // If twimg.com returned 403 with Referer, retry without Referer headers
-      if (upstream.status === 403 && (targetUrl.includes("twimg.com") || targetUrl.includes("x.com"))) {
-        upstream = await fetch(targetUrl, {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "*/*",
-            ...(req.headers.range ? { Range: req.headers.range } : {}),
-          },
-          redirect: "follow",
-        });
+    try {
+      // X video URLs often answer 403 when ?tag=<n> is attached, so it is removed first
+      const sourceUrl = parsed.toString();
+      const targetUrl = /\?tag=\d+/i.test(sourceUrl) ? sourceUrl.replace(/\?tag=\d+/gi, "") : sourceUrl;
+      const plainHeaders = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", Accept: "*/*" };
+
+      let upstream = await get(targetUrl, {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+        Accept: "*/*",
+        Referer: "https://x.com/",
+        Origin: "https://x.com",
+      });
+      // A 403 with the X Referer is retried without it
+      if (upstream.status === 403) {
+        await upstream.body?.cancel().catch(() => {});
+        upstream = await get(targetUrl, plainHeaders);
+      }
+      // If removing ?tag= did not help, the original URL is tried
+      if (upstream.status >= 400 && targetUrl !== sourceUrl) {
+        await upstream.body?.cancel().catch(() => {});
+        upstream = await get(sourceUrl, plainHeaders);
       }
 
-      // If sanitizing ?tag= resulted in failure (>= 400), retry with original rawUrl
-      if (upstream.status >= 400 && targetUrl !== rawUrl) {
-        upstream = await fetch(rawUrl, {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-            "Accept": "*/*",
-            ...(req.headers.range ? { Range: req.headers.range } : {}),
-          },
-          redirect: "follow",
-        });
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
+        return res.status(upstream.status >= 400 ? upstream.status : 502).json({ error: `The media host answered HTTP ${upstream.status}.` });
       }
 
-      res.status(upstream.status);
-
-      let contentType = upstream.headers.get("content-type") || "";
-      // Ensure proper MIME types so browsers (Chrome, Safari, Firefox) don't reject video decoding
-      if (!contentType || contentType.includes("octet-stream") || contentType.includes("text/plain")) {
-        if (/\.mp4(\?.*)?$/i.test(rawUrl) || rawUrl.includes("video.twimg.com")) {
-          contentType = "video/mp4";
-        } else if (/\.webm(\?.*)?$/i.test(rawUrl)) {
-          contentType = "video/webm";
-        } else if (/\.mov(\?.*)?$/i.test(rawUrl)) {
-          contentType = "video/quicktime";
-        } else if (/\.m3u8(\?.*)?$/i.test(rawUrl)) {
-          contentType = "application/x-mpegURL";
-        } else {
-          contentType = "video/mp4";
+      // Only media is streamed. A CDN that labels an MP4 as octet-stream gets the type from the URL.
+      const declared = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      let contentType = declared;
+      if (!/^(video|audio|image)\//.test(declared)) {
+        const generic = !declared || declared === "application/octet-stream" || declared === "binary/octet-stream";
+        const guessed = /\.webm(\?.*)?$/i.test(sourceUrl) ? "video/webm" : /\.mov(\?.*)?$/i.test(sourceUrl) ? "video/quicktime" : "video/mp4";
+        if (!generic || !(/\.(mp4|webm|mov)(\?.*)?$/i.test(sourceUrl) || parsed.hostname === "video.twimg.com")) {
+          await upstream.body?.cancel().catch(() => {});
+          return res.status(415).json({ error: "The media proxy only streams video, audio and images." });
         }
+        contentType = guessed;
       }
 
       const contentLength = upstream.headers.get("content-length");
-      const contentRange = upstream.headers.get("content-range");
-      const acceptRanges = upstream.headers.get("accept-ranges") || "bytes";
+      if (Number(contentLength) > STREAM_PROXY_MAX_BYTES) {
+        await upstream.body?.cancel().catch(() => {});
+        return res.status(413).json({ error: `The media file is larger than ${STREAM_PROXY_MAX_BYTES / (1024 * 1024)} MB.` });
+      }
 
+      res.status(upstream.status);
       res.setHeader("Content-Type", contentType);
-      res.setHeader("Accept-Ranges", acceptRanges);
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type, Authorization");
-      res.setHeader("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, Content-Type");
-
+      res.setHeader("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
       if (contentLength) res.setHeader("Content-Length", contentLength);
+      const contentRange = upstream.headers.get("content-range");
       if (contentRange) res.setHeader("Content-Range", contentRange);
 
-      if (req.method === "HEAD" || !upstream.body) {
-        return res.end();
-      }
+      if (req.method === "HEAD" || !upstream.body) return res.end();
 
-      // Stream the response body safely from Web ReadableStream to Node.js stream
-      if (upstream.body) {
-        const nodeStream = Readable.fromWeb(upstream.body as any);
-        nodeStream.on("error", (streamErr) => {
-          console.warn(`[StreamProxy] Stream pipe interrupted: ${streamErr.message}`);
-          if (!res.writableEnded) res.end();
-        });
-        nodeStream.pipe(res);
-      } else {
-        res.end();
-      }
+      const nodeStream = Readable.fromWeb(upstream.body as any);
+      nodeStream.on("error", (streamErr) => {
+        console.warn(`[StreamProxy] Stream ended early: ${streamErr.message}`);
+        res.destroy();
+      });
+      // A viewer who stops watching closes the upstream request too
+      res.on("close", () => nodeStream.destroy());
+      nodeStream.pipe(res);
     } catch (err: any) {
-      console.error(`[StreamProxy] Error streaming remote media: ${err.message}`);
+      console.error(`[StreamProxy] Error streaming remote media: ${err?.message || err}`);
       if (!res.headersSent) {
-        res.status(502).json({ error: "Failed to stream media asset", detail: err.message });
+        const blocked = err instanceof BlockedUrlError;
+        res.status(blocked ? 400 : 502).json({ error: blocked ? "The media URL is not allowed." : "Failed to stream media asset" });
+      } else {
+        res.destroy();
       }
     }
   });
 
-  // Verification endpoint (accepts multipart/form-data or json)
+  // Verification endpoint (accepts multipart/form-data or json). The rate limiter runs first,
+  // before the body is read, so every request counts, including empty and invalid ones.
+  const rateLimitConfig = rateLimitConfigFromEnv();
+  const verifyRateLimiter = createRateLimiter(rateLimitConfig);
+  console.log(
+    rateLimitConfig.disabled
+      ? "[RateLimit] /api/verify limits are OFF (VERIFY_RATE_LIMITS_DISABLED). Use this for local development only."
+      : `[RateLimit] /api/verify limits: ${rateLimitConfig.perMinute} a minute and ${rateLimitConfig.perDay} a day per IP, ${rateLimitConfig.globalPerDay} a day in total.`
+  );
   app.post(
     ["/verify", "/api/verify"],
-    upload.single("media_file"),
+    verifyRateLimiter.middleware,
+    (req: Request, res: Response, next) =>
+      upload.single("media_file")(req, res, (err: any) => {
+        if (!err) return next();
+        const tooLarge = err?.code === "LIMIT_FILE_SIZE";
+        return res.status(tooLarge ? 413 : 400).json({
+          detail: tooLarge
+            ? `The file is larger than the ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB limit.`
+            : "The upload could not be read. Send one file in the media_file field.",
+        });
+      }),
     async (req: Request, res: Response) => {
       const requestStart = Date.now();
       try {
         let claimText = req.body?.claim_text || req.body?.claimText || "";
         let targetUrl = req.body?.url || req.body?.targetUrl || "";
+        if (typeof claimText !== "string" || typeof targetUrl !== "string") {
+          return res.status(400).json({ detail: "claim_text and url must be text." });
+        }
         const isMedia = !!req.file;
+
+        // The file's type is read from its first bytes, not its name or the type the browser sent
+        if (req.file) {
+          const sniffed = sniffMediaType(req.file.buffer);
+          if (!sniffed) {
+            return res.status(415).json({
+              detail: "This file type is not supported. Upload an image (JPEG, PNG, GIF, WebP, HEIC, AVIF, BMP, TIFF), a video (MP4, MOV, WebM, MKV, AVI) or an audio file (MP3, WAV, M4A, AAC, OGG, FLAC, AIFF).",
+            });
+          }
+          // A browser-sent type of the same kind is kept; a missing or mismatched one is replaced
+          if (req.file.mimetype?.split("/")[0] !== sniffed.kind) req.file.mimetype = sniffed.mime;
+        }
 
         if (!claimText && !targetUrl && !req.file) {
           return res.status(400).json({
@@ -4731,7 +4858,7 @@ async function startServer() {
               verdict_label: "Unverified",
               scope: "System Error Safeguard",
               what_is_confirmed: "Nothing was confirmed. The verification pipeline hit an internal error.",
-              what_is_disputed_or_needs_context: err?.message || "Internal error",
+              what_is_disputed_or_needs_context: "Internal error. The details are in the server log.",
               what_remains_unknown: "Whether the claim is true. It was not assessed.",
               takeaway: "This claim was not checked because of a server error. Please try again.",
             },
@@ -4775,6 +4902,18 @@ async function startServer() {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
+
+  // Errors no route handled (a malformed or oversized JSON body, for instance) answer with a
+  // short message; the stack trace goes to the log only
+  app.use((err: any, _req: Request, res: Response, _next: express.NextFunction) => {
+    const status = Number(err?.status || err?.statusCode) || 500;
+    if (status >= 500) console.error("[Server Error]", err);
+    if (res.headersSent) return res.end();
+    res.status(status).json({
+      detail:
+        status === 413 ? "The request is too large." : status === 400 ? "The request could not be read." : status < 500 ? "The request was refused." : "Internal server error.",
+    });
+  });
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Truth Weaver full-stack server running on http://0.0.0.0:${PORT}`);

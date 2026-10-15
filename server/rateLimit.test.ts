@@ -1,0 +1,82 @@
+// Tests for the /api/verify limits. Run with: npm test
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRateLimiter, rateLimitConfigFromEnv, RateLimitConfig } from "./rateLimit";
+
+const base: RateLimitConfig = { perMinute: 3, perDay: 10, globalPerDay: 25, disabled: false, stateFile: null };
+
+function clock(start: string) {
+  let t = Date.parse(start);
+  return { now: () => t, advance: (ms: number) => (t += ms) };
+}
+
+test("allows 3 a minute per IP, then refuses with the wait until the oldest request is a minute old", () => {
+  const c = clock("2026-10-15T10:00:00Z");
+  const limiter = createRateLimiter(base, c.now);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(limiter.check("1.1.1.1").allowed, true);
+    c.advance(10_000);
+  }
+  const refused = limiter.check("1.1.1.1");
+  assert.equal(refused.allowed, false);
+  assert.equal(!refused.allowed && refused.limit, "per_minute");
+  assert.equal(!refused.allowed && refused.retryAfterSeconds, 30);
+  // Another IP is unaffected
+  assert.equal(limiter.check("2.2.2.2").allowed, true);
+  c.advance(30_000);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+});
+
+test("allows 10 a day per IP, until 00:00 UTC", () => {
+  const c = clock("2026-10-15T22:00:00Z");
+  const limiter = createRateLimiter(base, c.now);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(limiter.check("1.1.1.1").allowed, true, `request ${i + 1}`);
+    c.advance(61_000);
+  }
+  const refused = limiter.check("1.1.1.1");
+  assert.equal(!refused.allowed && refused.limit, "per_day");
+  c.advance(2 * 3600_000);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+});
+
+test("caps the whole server at 25 a day across IPs", () => {
+  const c = clock("2026-10-15T08:00:00Z");
+  const limiter = createRateLimiter(base, c.now);
+  for (let i = 0; i < 25; i++) assert.equal(limiter.check(`10.0.0.${i}`).allowed, true);
+  const refused = limiter.check("10.0.1.1");
+  assert.equal(!refused.allowed && refused.limit, "global_per_day");
+  assert.equal(!refused.allowed && refused.retryAfterSeconds, 16 * 3600);
+});
+
+test("refused requests are not counted", () => {
+  const c = clock("2026-10-15T08:00:00Z");
+  const limiter = createRateLimiter({ ...base, perMinute: 1 }, c.now);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+  for (let i = 0; i < 20; i++) assert.equal(limiter.check("1.1.1.1").allowed, false);
+  c.advance(60_000);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+});
+
+test("local addresses are limited like any other; only the switch turns the limits off", () => {
+  const limiter = createRateLimiter(base);
+  for (let i = 0; i < 3; i++) limiter.check("127.0.0.1");
+  assert.equal(limiter.check("127.0.0.1").allowed, false);
+  assert.equal(limiter.check("::1").allowed, true);
+  const off = createRateLimiter({ ...base, disabled: true });
+  for (let i = 0; i < 100; i++) assert.equal(off.check("127.0.0.1").allowed, true);
+});
+
+test("reads the limits from the environment, with the documented defaults", () => {
+  const d = rateLimitConfigFromEnv({});
+  assert.deepEqual([d.perMinute, d.perDay, d.globalPerDay, d.disabled], [3, 10, 25, false]);
+  const e = rateLimitConfigFromEnv({
+    VERIFY_RATE_LIMIT_PER_MINUTE: "5",
+    VERIFY_RATE_LIMIT_PER_DAY: "50",
+    VERIFY_GLOBAL_LIMIT_PER_DAY: "200",
+    VERIFY_RATE_LIMITS_DISABLED: "true",
+  });
+  assert.deepEqual([e.perMinute, e.perDay, e.globalPerDay, e.disabled], [5, 50, 200, true]);
+  assert.equal(rateLimitConfigFromEnv({ VERIFY_RATE_LIMITS_DISABLED: "0" }).disabled, false);
+});

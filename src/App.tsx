@@ -141,12 +141,8 @@ export default function App() {
   };
 
   // Server status pill, driven by the last /api/health response
-  const modelKeys =
-    serverStatus.state === "online"
-      ? serverStatus.health.gemini_keys_available +
-        serverStatus.health.groq_keys_available +
-        serverStatus.health.openrouter_keys_available
-      : 0;
+  const providers = serverStatus.state === "online" ? serverStatus.health.providers : undefined;
+  const hasModelKey = Boolean(providers?.gemini || providers?.groq || providers?.openrouter);
   const statusPill =
     serverStatus.state === "checking"
       ? {
@@ -160,7 +156,7 @@ export default function App() {
           pill: "border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300",
           dot: "bg-rose-500",
         }
-      : modelKeys === 0
+      : !hasModelKey
       ? {
           label: "Server online, no model API keys",
           pill: "border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300",

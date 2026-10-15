@@ -475,14 +475,6 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     <div>Request ID: ${esc(result.fingerprint)}</div>
   </div>
 
-  <script>
-    window.onload = function() {
-      // Auto-trigger print dialog if opened in a dedicated new tab
-      if (window.opener) {
-        setTimeout(function() { window.print(); }, 400);
-      }
-    };
-  </script>
 </body>
 </html>`;
   };
@@ -491,7 +483,22 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     const html = generateStandaloneHtml();
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
-    window.open(url, "_blank");
+    const win = window.open(url, "_blank");
+    if (!win) return;
+    // The print dialog is opened from here once the report has loaded, not by a script inside
+    // the report: the page inherits the app's Content-Security-Policy, which blocks inline scripts
+    const openedAt = Date.now();
+    const timer = window.setInterval(() => {
+      try {
+        if (win.closed || Date.now() - openedAt > 15_000) return window.clearInterval(timer);
+        if (win.location.href === url && win.document.readyState === "complete") {
+          window.clearInterval(timer);
+          window.setTimeout(() => win.print(), 400);
+        }
+      } catch {
+        window.clearInterval(timer);
+      }
+    }, 100);
   };
 
   const handleDownloadHtml = () => {

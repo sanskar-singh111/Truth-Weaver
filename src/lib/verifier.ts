@@ -53,9 +53,12 @@ export async function verifyCustomClaim({
   }
 
   if (!response || !response.ok) {
-    let errorDetail = response
-      ? `Backend returned HTTP ${response.status}`
-      : "Failed to connect to verification server. Ensure the backend is active.";
+    const retryAfter = Number(response?.headers.get("Retry-After"));
+    let errorDetail = !response
+      ? "Failed to connect to verification server. Ensure the backend is active."
+      : response.status === 429
+      ? `Too many verifications. Please try again${retryAfter > 0 ? ` in ${retryAfter} second(s)` : " later"}.`
+      : `Backend returned HTTP ${response.status}`;
     try {
       const errJson = await response?.json();
       if (errJson && (errJson.detail || errJson.message)) {
@@ -96,12 +99,14 @@ export async function checkFastApiHealth(): Promise<boolean> {
 
 export interface EngineHealthInfo {
   status: string;
-  server_type?: string;
-  gemini_keys_available: number;
-  groq_keys_available: number;
-  openrouter_keys_available: number;
-  tavily_keys_available: number;
-  serpapi_keys_available: number;
+  // Whether the server has a key for each provider (it does not say how many)
+  providers: {
+    gemini: boolean;
+    groq: boolean;
+    openrouter: boolean;
+    tavily: boolean;
+    serpapi: boolean;
+  };
   factcheck_configured?: boolean;
   // 2 or 3 when the FORCE_TIER testing switch is skipping earlier tiers; otherwise 0
   force_tier?: number;
@@ -115,7 +120,6 @@ export interface EngineHealthInfo {
     groq: string[];
     openrouter: string[];
   };
-  timestamp?: number;
 }
 
 export async function getEngineHealth(): Promise<EngineHealthInfo | null> {

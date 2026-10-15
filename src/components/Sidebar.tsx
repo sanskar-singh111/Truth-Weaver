@@ -718,9 +718,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 <>
                   {[
-                    { title: "Tier 1: Google Gemini", keys: engineHealth.gemini_keys_available, models: engineHealth.models?.gemini },
-                    { title: "Tier 2: Groq", keys: engineHealth.groq_keys_available, models: engineHealth.models?.groq },
-                    { title: "Tier 3: OpenRouter", keys: engineHealth.openrouter_keys_available, models: engineHealth.models?.openrouter },
+                    { title: "Tier 1: Google Gemini", on: Boolean(engineHealth.providers?.gemini), models: engineHealth.models?.gemini },
+                    { title: "Tier 2: Groq", on: Boolean(engineHealth.providers?.groq), models: engineHealth.models?.groq },
+                    { title: "Tier 3: OpenRouter", on: Boolean(engineHealth.providers?.openrouter), models: engineHealth.models?.openrouter },
                   ].map((tier) => (
                     <div
                       key={tier.title}
@@ -729,18 +729,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1.5">
                           <ShieldCheck
-                            className={`w-4 h-4 ${tier.keys > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-neutral-400"}`}
+                            className={`w-4 h-4 ${tier.on ? "text-emerald-600 dark:text-emerald-400" : "text-neutral-400"}`}
                           />
                           <h4 className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{tier.title}</h4>
                         </div>
                         <span
                           className={`font-mono text-[11px] px-2 py-0.5 rounded-full border font-semibold ${
-                            tier.keys > 0
+                            tier.on
                               ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
                               : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border-neutral-200 dark:border-neutral-700"
                           }`}
                         >
-                          {tier.keys > 0 ? `${tier.keys} key${tier.keys === 1 ? "" : "s"} configured` : "No key (tier skipped)"}
+                          {tier.on ? "Key configured" : "No key (tier skipped)"}
                         </span>
                       </div>
 
@@ -776,14 +776,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {
                           name: "Tavily search",
                           note: "Live web search (tried first)",
-                          value: engineHealth.tavily_keys_available > 0 ? `${engineHealth.tavily_keys_available} key(s)` : "No key",
-                          on: engineHealth.tavily_keys_available > 0,
+                          value: engineHealth.providers?.tavily ? "Configured" : "No key",
+                          on: Boolean(engineHealth.providers?.tavily),
                         },
                         {
                           name: "SerpAPI search",
                           note: "Live Google search (fallback)",
-                          value: engineHealth.serpapi_keys_available > 0 ? `${engineHealth.serpapi_keys_available} key(s)` : "No key",
-                          on: engineHealth.serpapi_keys_available > 0,
+                          value: engineHealth.providers?.serpapi ? "Configured" : "No key",
+                          on: Boolean(engineHealth.providers?.serpapi),
                         },
                         {
                           name: "Google Fact Check Tools API",
