@@ -276,30 +276,40 @@ function buildPostSearchQuery(text: string, authorName?: string | null, postedAt
 }
 
 const PAGE_FETCH_TIMEOUT_MS = 6_000;
-// Tries before giving up. A site's CDN can answer the first request for a page it has not
-// cached with an error (seen: HTTP 406 from one news site) and the next one normally.
+// Tries before giving up. A site's CDN can fail a first request and answer the next one normally.
 const PAGE_FETCH_ATTEMPTS = 2;
 const PAGE_FETCH_RETRY_DELAY_MS = 800;
+// The headers a desktop Chrome sends when it opens a page
+const BROWSER_PAGE_HEADERS: Record<string, string> = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+  "Accept-Language": "en-US,en;q=0.9",
+};
+// Some CDNs answer HTTP 406 to a request that names a browser but does not come from one
+// (seen: Euronews, for every page not already in its cache, whatever the Accept headers).
+// The retry after a 406 names this server instead.
+const PLAIN_PAGE_HEADERS: Record<string, string> = {
+  ...BROWSER_PAGE_HEADERS,
+  "User-Agent": "TruthWeaver/2.5 page fetch",
+};
 
 // Fetches a web page's HTML. Every failed attempt is logged with its HTTP status or error.
 async function fetchPageHtml(url: string): Promise<{ html: string | null; error: string | null }> {
   let lastError = "no attempt was made";
+  let headers = BROWSER_PAGE_HEADERS;
   for (let attempt = 1; attempt <= PAGE_FETCH_ATTEMPTS; attempt++) {
     const startedAt = Date.now();
     // "Not found" and "gone" will not change on a second try
     let final = false;
     try {
       const resp = await fetch(url, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-        },
+        headers,
         signal: AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS),
       });
       if (resp.ok) return { html: await resp.text(), error: null };
       lastError = `HTTP ${resp.status}`;
       final = resp.status === 404 || resp.status === 410;
+      if (resp.status === 406) headers = PLAIN_PAGE_HEADERS;
       await resp.body?.cancel().catch(() => {});
     } catch (e: any) {
       lastError =
@@ -310,7 +320,8 @@ async function fetchPageHtml(url: string): Promise<{ html: string | null; error:
     const retrying = !final && attempt < PAGE_FETCH_ATTEMPTS;
     console.warn(
       `[Unfurl] Page fetch failed for ${url}: ${lastError} after ${((Date.now() - startedAt) / 1000).toFixed(2)}s ` +
-        `(attempt ${attempt} of ${PAGE_FETCH_ATTEMPTS})${retrying ? `; retrying in ${PAGE_FETCH_RETRY_DELAY_MS / 1000}s` : ""}`
+        `(attempt ${attempt} of ${PAGE_FETCH_ATTEMPTS})` +
+        (retrying ? `; retrying in ${PAGE_FETCH_RETRY_DELAY_MS / 1000}s${headers === PLAIN_PAGE_HEADERS ? " without a browser User-Agent" : ""}` : "")
     );
     if (!retrying) break;
     await new Promise((resolve) => setTimeout(resolve, PAGE_FETCH_RETRY_DELAY_MS));
