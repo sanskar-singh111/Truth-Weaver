@@ -463,7 +463,7 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const otherFactChecks = factChecks.filter((fc) => fc.addresses_claim !== true);
   const factChecksWereJudged = factChecks.some((fc) => typeof fc.addresses_claim === "boolean");
   const renderFactCheckList = (items: typeof factChecks) => (
-    <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
+    <div className="print-flow divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
       {items.map((fc, i) => (
         <div key={i} className="p-4 space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -649,7 +649,7 @@ Takeaway: ${ov.takeaway}`;
         </div>
 
         {/* Action Buttons inside Hero Banner */}
-        <div className="flex items-center gap-2.5 shrink-0 self-end md:self-center">
+        <div className="no-print flex items-center gap-2.5 shrink-0 self-end md:self-center">
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
@@ -915,13 +915,13 @@ Takeaway: ${ov.takeaway}`;
           <button
             type="button"
             onClick={() => setMediaExpanded(!mediaExpanded)}
-            className="w-full px-5 py-3.5 flex items-center justify-between bg-[#FDFBF7] dark:bg-[#121110] border-b border-[#E6E1DA] dark:border-[#2C2824] text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] hover:text-[#2D2A26] dark:hover:text-[#EDE8E1] transition-colors cursor-pointer"
+            className="print-keep w-full px-5 py-3.5 flex items-center justify-between bg-[#FDFBF7] dark:bg-[#121110] border-b border-[#E6E1DA] dark:border-[#2C2824] text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] hover:text-[#2D2A26] dark:hover:text-[#EDE8E1] transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2">
               <Share2 className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />
               {social ? `${social.platform || "Social Media"} Ingested Context` : "Ingested Media & Source Evidence"}
             </span>
-            {mediaExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {mediaExpanded ? <ChevronUp className="no-print w-4 h-4" /> : <ChevronDown className="no-print w-4 h-4" />}
           </button>
 
           {mediaExpanded && (
@@ -1147,6 +1147,7 @@ Takeaway: ${ov.takeaway}`;
       {atomicClaims.length > 0 && (
         <Section
           title={`Atomic Claims Decomposition (${atomicClaims.length})`}
+          flow
           icon={<Layers className="w-4 h-4 text-violet-500" />}
         >
           <div className="space-y-3">
@@ -1203,6 +1204,7 @@ Takeaway: ${ov.takeaway}`;
         <div id="section-fact-checks" className="space-y-6">
           <Section
             title="Published fact-checks"
+            flow
             icon={<BadgeCheck className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
           >
             {matchingFactChecks.length > 0 ? (
@@ -1234,6 +1236,7 @@ Takeaway: ${ov.takeaway}`;
           {otherFactChecks.length > 0 && (
             <Section
               title="Other fact-checks found (may be about a different claim)"
+              flow
               icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
             >
               <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
@@ -1252,12 +1255,12 @@ Takeaway: ${ov.takeaway}`;
       {/* 11. Sources: each one labelled as retrieved in this request or cited by the model */}
       {sources.length > 0 && (
         <div id="section-sources">
-          <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
+          <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
             <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
               {retrievedCount} retrieved in this request, {modelCitedCount} cited by the model.
               Model-cited sources were written by the model; their links were not opened or checked.
             </p>
-            <div className="divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
+            <div className="print-flow divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
               {sources.map((src, i) => {
                 const isRetrieved = src.origin === "retrieved";
                 const heading = src.title || src.publisher || src.domain || "Untitled source";
@@ -1351,7 +1354,7 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* 14. Footer: engine and request ID */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10 print:pb-0">
         <span>Engine: {result.engine_used}</span>
         <span className="truncate">Request ID: {result.fingerprint}</span>
       </div>
@@ -1373,17 +1376,20 @@ Takeaway: ${ov.takeaway}`;
   );
 };
 
+// A section holding a long list sets flow, so in print it may run across pages
 function Section({
   title,
   icon,
+  flow = false,
   children,
 }: {
   title: string;
   icon: React.ReactNode;
+  flow?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <div className="p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4">
+    <div className={`${flow ? "print-flow " : ""}p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4`}>
       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
         {icon}
         {title}

@@ -44,7 +44,7 @@ export const SourceStanceMatrix: React.FC<SourceStanceMatrixProps> = ({ result }
   return (
     <div
       id="section-stance-matrix"
-      className="p-5 sm:p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4"
+      className="print-flow p-5 sm:p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
         <div className="flex items-center gap-2">

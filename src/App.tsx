@@ -222,7 +222,7 @@ export default function App() {
             type="button"
             onClick={refreshServerStatus}
             title="Result of GET /api/health. Click to check again."
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11px] sm:text-xs shadow-xs cursor-pointer self-start sm:self-auto ${statusPill.pill}`}
+            className={`no-print flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11px] sm:text-xs shadow-xs cursor-pointer self-start sm:self-auto ${statusPill.pill}`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${statusPill.dot}`} />
             <span className="font-medium">{statusPill.label}</span>
@@ -232,7 +232,7 @@ export default function App() {
         {/* CLAIM VERIFICATION WORKBENCH */}
         <>
             {/* Unified Omni-Input Bar */}
-            <div className="w-full my-2">
+            <div className="no-print w-full my-2">
               <OmniInputBar
                 onVerify={handleVerify}
                 isLoading={isInvestigating}
