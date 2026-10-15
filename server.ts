@@ -4002,7 +4002,7 @@ async function verifyClaimCascade(
     const searchInHindi: Record<WebSearchStatus, string> = {
       ok: "वेब खोज में नतीजे मिले।",
       no_results: "वेब खोज की गई, पर कोई नतीजा नहीं मिला।",
-      not_configured: "वेब खोज सेट नहीं है (Tavily या SerpAPI की कोई कुंजी नहीं है)।",
+      not_configured: "वेब खोज सेट नहीं है (Tavily या SerpAPI की कोई API key नहीं है)।",
       skipped_no_claim_text: "वेब खोज नहीं की गई, क्योंकि अनुरोध में दावे या पोस्ट का कोई पाठ नहीं था।",
     };
     const factCheckInHindi: Record<FactCheckLookup["status"], string> = {
