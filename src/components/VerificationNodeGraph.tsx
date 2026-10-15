@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { VerificationResult } from "../types/verification";
-import { InteractiveNodeInspector, NodeId } from "./InteractiveNodeInspector";
+import { InteractiveNodeInspector, NodeId, PIPELINE_NODE_ORDER, pipelineNodeDetails } from "./InteractiveNodeInspector";
 import { Info, Network } from "lucide-react";
 
 interface VerificationNodeGraphProps {
@@ -11,6 +11,7 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
   const [selectedNode, setSelectedNode] = useState<NodeId | null>("claim_core");
   const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "";
   const sourcesCount = result.sources?.length ?? 0;
+  const printDetails = pipelineNodeDetails(result);
 
   const handleNodeClick = (node: NodeId) => {
     setSelectedNode((prev) => (prev === node ? null : node));
@@ -26,14 +27,14 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
             What Went Into This Result
           </span>
         </div>
-        <div className="flex items-center gap-1 text-[11px] text-[#7D756D] dark:text-neutral-400">
+        <div className="no-print flex items-center gap-1 text-[11px] text-[#7D756D] dark:text-neutral-400">
           <Info className="w-3 h-3" />
           <span>Click a node for details</span>
         </div>
       </div>
 
       {/* Three clusters: what was retrieved, the claim and the model that answered, and the media checks */}
-      <div className="relative w-full overflow-hidden rounded-xl bg-gradient-to-b from-[#FDFBF7]/90 via-white/60 to-[#F4F1EC]/40 dark:from-[#1E1B18] dark:via-[#181614] dark:to-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] p-4 sm:p-6 shadow-xs">
+      <div className="no-print relative w-full overflow-hidden rounded-xl bg-gradient-to-b from-[#FDFBF7]/90 via-white/60 to-[#F4F1EC]/40 dark:from-[#1E1B18] dark:via-[#181614] dark:to-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] p-4 sm:p-6 shadow-xs">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center justify-items-center">
           
           {/* Cluster 1: Left - Evidence Retrieval (live web search and listed sources) */}
@@ -311,6 +312,26 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
           result={result}
         />
       </div>
+
+      {/* Printed in place of the graph: each node and the values it shows */}
+      <dl className="hidden print:block rounded-xl border border-[#E6E1DA] divide-y divide-[#F4F1EC] px-4 text-xs">
+        {PIPELINE_NODE_ORDER.map((id) => {
+          const node = printDetails[id];
+          return (
+            <div key={id} className="py-2 grid grid-cols-[11rem_1fr] gap-3">
+              <dt className="font-semibold text-[#2D2A26]">
+                {node.title}
+                <span className="block font-mono text-[10px] font-medium text-[#7D756D]">{node.statusBadge}</span>
+              </dt>
+              <dd className="text-[#4A443F] leading-relaxed">
+                {node.telemetry.length > 0
+                  ? node.telemetry.map((t) => `${t.label}: ${t.value}`).join("; ")
+                  : node.description}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
     </div>
   );
 };

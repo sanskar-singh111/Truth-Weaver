@@ -32,18 +32,33 @@ function describeC2pa(value?: string | null): { state: "not_checked" | "absent" 
   return { state: "present", text: value };
 }
 
+export interface PipelineNodeDetails {
+  title: string;
+  statusBadge: string;
+  statusColor: string;
+  description: string;
+  telemetry: Array<{ label: string; value: string }>;
+  footnote?: string;
+  targetSectionId?: string;
+}
+
+// The order the nodes are listed in when the graph is printed as text
+export const PIPELINE_NODE_ORDER: NodeId[] = [
+  "web_search",
+  "sources",
+  "claim_core",
+  "answering_model",
+  "model_scores",
+  "media_sensors",
+  "file_provenance",
+];
+
 /**
- * Detail drawer for a node of the pipeline graph. Every value comes from the result
+ * What each node of the pipeline graph shows. Every value comes from the result
  * returned for this request; anything the server did not measure or receive is
  * labelled "Not measured" / "Not provided" / "Not checked".
  */
-export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
-  selectedNode,
-  onClose,
-  result,
-}) => {
-  if (!selectedNode) return null;
-
+export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, PipelineNodeDetails> {
   const claimId = result.fingerprint ? `W${result.fingerprint.slice(0, 4).toUpperCase()}` : "";
   const scores = result.data.scores;
   const ov = result.data.overall_verdict;
@@ -104,18 +119,7 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
     ? "One sampled video frame"
     : "None (media not sent to the model)";
 
-  const nodeData: Record<
-    NodeId,
-    {
-      title: string;
-      statusBadge: string;
-      statusColor: string;
-      description: string;
-      telemetry: Array<{ label: string; value: string }>;
-      footnote?: string;
-      targetSectionId?: string;
-    }
-  > = {
+  return {
     claim_core: {
       title: claimId ? `Claim #${claimId}` : "Claim",
       statusBadge: mediaCheck ? "MEDIA CHECK" : isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase(),
@@ -278,8 +282,17 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
       targetSectionId: hasMedia ? "section-media-visualizer" : undefined,
     },
   };
+}
 
-  const activeInfo = nodeData[selectedNode];
+/** Detail drawer for the selected node of the pipeline graph */
+export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
+  selectedNode,
+  onClose,
+  result,
+}) => {
+  if (!selectedNode) return null;
+
+  const activeInfo = pipelineNodeDetails(result)[selectedNode];
 
   const handleScrollToSection = () => {
     if (activeInfo.targetSectionId) {
