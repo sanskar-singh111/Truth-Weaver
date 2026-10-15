@@ -30,7 +30,8 @@ const STANCE_BADGES: Record<SourceStance, { label: string; icon: React.ReactNode
 };
 
 /**
- * Per-source stance, shown only for sources the model explicitly gave a stance to.
+ * Per-source stance, shown only for sources the model explicitly gave a stance to. Each row is
+ * the publisher, the stance and the link; the snippet is shown once, in the Sources section.
  * Nothing is derived from the verdict: when the model returned no stance for any
  * source, this section does not render.
  */
@@ -70,29 +71,19 @@ export const SourceStanceMatrix: React.FC<SourceStanceMatrixProps> = ({ result }
                 {badge.label}
               </span>
 
-              <div className="flex-1 min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{source.publisher}</span>
-                  {source.domain && (
-                    <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">{source.domain}</span>
-                  )}
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#F4F1EC] dark:bg-neutral-800 text-[#5C554E] dark:text-neutral-300">
-                    {source.origin === "retrieved" ? "retrieved" : "model-cited, link not checked"}
-                  </span>
-                </div>
-                {source.snippet && (
-                  <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic">&ldquo;{source.snippet}&rdquo;</p>
-                )}
-              </div>
+              <span className="flex-1 min-w-0 font-semibold text-[#2D2A26] dark:text-[#EDE8E1] sm:pt-1">
+                {source.publisher || source.domain || "Unnamed source"}
+              </span>
 
               {source.url && (
                 <a
                   href={source.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="shrink-0 text-[#3E664C] dark:text-emerald-400 font-medium text-[11px] flex items-center gap-1 hover:underline"
+                  className="shrink-0 text-[#3E664C] dark:text-emerald-400 font-medium text-[11px] flex items-center gap-1 hover:underline sm:pt-1"
+                  title={source.origin === "retrieved" ? source.url : "Written by the model. The link was not opened or checked."}
                 >
-                  Open <ArrowUpRight className="w-3 h-3" />
+                  {source.origin === "retrieved" ? "Open" : "Open (link not checked)"} <ArrowUpRight className="w-3 h-3" />
                 </a>
               )}
             </div>
