@@ -38,6 +38,7 @@ import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
+import { capSnippet, cleanSnippet } from "../lib/snippets";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -1264,6 +1265,7 @@ Takeaway: ${ov.takeaway}`;
               {sources.map((src, i) => {
                 const isRetrieved = src.origin === "retrieved";
                 const heading = src.title || src.publisher || src.domain || "Untitled source";
+                const snippet = cleanSnippet(src.snippet);
                 return (
                   <div key={i} className="p-4 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1309,11 +1311,7 @@ Takeaway: ${ov.takeaway}`;
                       {src.stance && <span>Stance (model): {src.stance}</span>}
                       {!src.url && <span>No link given</span>}
                     </div>
-                    {src.snippet && (
-                      <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-                        &ldquo;{src.snippet}&rdquo;
-                      </p>
-                    )}
+                    {snippet && <SourceSnippet key={snippet} text={snippet} />}
                   </div>
                 );
               })}
@@ -1398,6 +1396,27 @@ function Section({
     </div>
   );
 }
+
+// A source's snippet, cut to SNIPPET_CAP_CHARS until "Show more". Print shows the cut text.
+const SourceSnippet: React.FC<{ text: string }> = ({ text }) => {
+  const [expanded, setExpanded] = useState(false);
+  const capped = capSnippet(text);
+  return (
+    <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
+      <span className="print:hidden">&ldquo;{expanded ? text : capped}&rdquo;</span>
+      <span className="hidden print:inline">&ldquo;{capped}&rdquo;</span>
+      {capped !== text && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="no-print ml-1.5 not-italic font-medium text-[11px] text-[#3E664C] dark:text-emerald-400 hover:underline cursor-pointer"
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+    </p>
+  );
+};
 
 function Metric({ label, value }: { label: string; value: number }) {
   return (

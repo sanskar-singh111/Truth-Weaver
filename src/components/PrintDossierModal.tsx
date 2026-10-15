@@ -3,6 +3,7 @@ import { X, Printer, ExternalLink, Download, FileText, CheckCircle2, AlertTriang
 import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { capSnippet, cleanSnippet } from "../lib/snippets";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
@@ -461,7 +462,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
             <td><strong>${esc(numberLabel(s.url))}${esc(s.publisher)}</strong></td>
             <td>${esc(s.domain || "")}</td>
             <td>${esc(originLabel(s.origin))}${s.source_type ? `<br>Type: ${esc(s.source_type)}` : ""}</td>
-            <td>${esc(s.snippet || "")}</td>
+            <td>${esc(capSnippet(cleanSnippet(s.snippet)))}</td>
           </tr>
         `).join("")}
       </tbody>
@@ -800,7 +801,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
                       {s.source_type ? ` | type: ${s.source_type}` : ""}
                     </span>
                     <p className="text-[11px] text-[#5C554E] dark:text-[#A8A095] line-clamp-2">
-                      {s.snippet}
+                      {cleanSnippet(s.snippet)}
                     </p>
                   </div>
                 ))}
