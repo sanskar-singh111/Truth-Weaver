@@ -38,7 +38,8 @@ const upload = multer({
   limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 },
 });
 
-const PORT = 3000;
+// Hosts such as Render set PORT; 3000 is the local default (the eval runner and launch entries use it)
+const PORT = Number.parseInt(process.env.PORT ?? "", 10) || 3000;
 
 // ==============================================================================
 // 1. ACCOUNT KEY POOL CLASS (TypeScript)

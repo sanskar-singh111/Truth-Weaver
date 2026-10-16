@@ -155,11 +155,11 @@ Production build:
 
 ```bash
 npm run build
-NODE_ENV=production npm start
+npm start
 ```
 
-`npm start` without `NODE_ENV=production` serves the app through Vite's development
-middleware. The server listens on port 3000.
+`npm start` runs the built server (`dist/server.cjs`) with `NODE_ENV=production`, serving the
+built app from `dist/`. The server listens on `0.0.0.0`, on the port in `PORT` (default 3000).
 
 Checks:
 
