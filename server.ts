@@ -3718,7 +3718,8 @@ const TRANSLATE_MAX_CHARS = 300;
 const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
 
-type QuickModelReply = { who: string; text: string } | { who: string | null; error: string };
+// `detail`: how the answer ended and its token use, when the provider reports them (for logs)
+type QuickModelReply = { who: string; text: string; detail?: string } | { who: string | null; error: string };
 
 /**
  * One call to the quickest model configured here that does not draw on the top Gemini model's
@@ -3756,7 +3757,13 @@ async function askQuickModel(instruction: string, input: string, options: { maxT
         signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
       });
       if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
-      return { who, text: (await resp.json()).choices?.[0]?.message?.content || "" };
+      const body = await resp.json();
+      const usage = body.usage || {};
+      return {
+        who,
+        text: body.choices?.[0]?.message?.content || "",
+        detail: `finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}", ${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens`,
+      };
     }
     if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
@@ -3834,12 +3841,13 @@ const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find 
 - the core event, in plain words: what is said to have happened, and to whom.
 - the month and year given under "Posted", when one is given.
 Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.
+When the text states a view or a slogan rather than reporting an event, the query is the author's name, the gist of what they say and the month and year. "query" is never empty.
 
 "key_names": two to four names central to this event, written as news reports would write them: people first, then organisations. Never a country, city, law, or a general body such as the police, the army, the government or a court. Fewer than two only when the text names fewer.
 
 "india_related": true when the event involves India, or Indian people, places or organisations.
 
-"hindi_query": when india_related is true, the same query written in Hindi in Devanagari script, with names as Hindi news writes them; otherwise null.`;
+"hindi_query": when india_related is true, the same query written in Hindi in Devanagari script, with names as Hindi news writes them; otherwise null. Translate it faithfully: the same event in the same terms, nothing stronger or weaker than the English query says.`;
 
 // Text from the model with what a search engine should not get: emoji, hashtag and @ signs,
 // alert words and quotation marks
@@ -3880,7 +3888,7 @@ async function writeSearchQuery(input: {
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
-  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: 700, json: true });
+  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: 1000, json: true });
   const giveUp = (why: string): null => {
     console.warn(`[Search] No written query (${why}). Searching with the query built from the text.`);
     return null;
@@ -3889,7 +3897,9 @@ async function writeSearchQuery(input: {
 
   const parsed = cleanLlmJson(reply.text);
   let query = cleanWrittenText(parsed?.query);
-  if (query.length < 4 || isMostlyDevanagari(query)) return giveUp(`${reply.who} gave no English query`);
+  if (query.length < 4 || isMostlyDevanagari(query)) {
+    return giveUp(`${reply.who} gave no English query${reply.detail ? `; ${reply.detail}` : ""}; answer began: "${clipText(reply.text, 160)}"`);
+  }
   // The month and year of the post, when the model left them out
   if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
 
