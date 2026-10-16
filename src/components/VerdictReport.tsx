@@ -959,6 +959,17 @@ Takeaway: ${ov.takeaway}`;
                     );
                   }
 
+                  // The server's video proxy is off: the thumbnail and a link to the post, no player
+                  if (result.is_video && result.video_proxy_off) {
+                    return (
+                      <ExpiredVideoPreview
+                        reason="proxy_off"
+                        poster={result.media_preview || social?.media_preview_url}
+                        sourceUrl={social?.post_url || result.raw_video_url}
+                      />
+                    );
+                  }
+
                   if (result.media_preview) {
                     return (
                       <div className="space-y-2 w-full">

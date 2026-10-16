@@ -250,6 +250,17 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         </div>
       )}
 
+      {/* The server's video proxy is off: the thumbnail and a link to the post, no player */}
+      {isVideo && !actualVideoUrl && result.video_proxy_off && (
+        <div className="rounded-xl overflow-hidden border border-[#E6E1DA] dark:border-[#2C2824] bg-[#121110] p-2">
+          <ExpiredVideoPreview
+            reason="proxy_off"
+            poster={result.media_preview || result.social_context?.media_preview_url}
+            sourceUrl={result.social_context?.post_url || rawVideoUrl}
+          />
+        </div>
+      )}
+
       {/* Video player */}
       {isVideo && actualVideoUrl && (
         <div className="rounded-xl overflow-hidden border border-[#E6E1DA] dark:border-[#2C2824] bg-[#121110] text-white">

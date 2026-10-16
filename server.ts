@@ -3060,8 +3060,11 @@ function formatVerificationResponse(
   // speech segments, or audio assessment is ever reported.
   delete data.video_analysis;
 
+  // With the media proxy off, a proxy link for a linked video is left out of the result (it
+  // would not play); the page shows the thumbnail and a link to the post instead
+  const videoProxyOff = isVideo && STREAM_PROXY_DISABLED && Boolean(unfurled?.videoUrl?.startsWith("/api/stream-proxy"));
   const videoUrl = isVideo ? (
-    unfurled?.videoUrl ||
+    (videoProxyOff ? undefined : unfurled?.videoUrl) ||
     (isUploadedVideo && mediaPreviewUri ? mediaPreviewUri : undefined)
   ) : undefined;
 
@@ -3245,6 +3248,8 @@ function formatVerificationResponse(
     media_check_only: mediaCheckOnly,
     is_video: isVideo,
     video_url: videoUrl,
+    // Only present (true) when the media proxy is off and the video had a proxy link
+    video_proxy_off: videoProxyOff || undefined,
     raw_video_url: isVideo ? unfurled?.rawVideoUrl : undefined,
     video_embed_url: isVideo ? unfurled?.videoEmbedUrl : undefined,
     media_preview: resolvedPreview,
@@ -4977,6 +4982,10 @@ const mediaLinks = createMediaLinkSigner(MEDIA_PROXY_SECRET.secret);
 const STREAM_PROXY_TIMEOUT_MS = envMs("STREAM_PROXY_TIMEOUT_MS", 120_000);
 // Largest one proxied response may be
 const STREAM_PROXY_MAX_BYTES = envMs("STREAM_PROXY_MAX_BYTES", 200 * 1024 * 1024);
+// STREAM_PROXY_DISABLED turns the media proxy off, to save the host's outbound bandwidth: one
+// proxied X video can be tens of MB. Results then carry no proxy link, and the page shows the
+// video's thumbnail and a link to the post instead of a player.
+const STREAM_PROXY_DISABLED = /^(1|true|yes|on)$/i.test(String(process.env.STREAM_PROXY_DISABLED ?? "").trim());
 
 // The production build loads its own script and stylesheet, Google Fonts, remote images and
 // videos named by posts and pages, YouTube and X embeds, and calls this server's API only.
@@ -5019,7 +5028,9 @@ async function startServer() {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set("trust proxy", trustProxy);
   console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
-  if (MEDIA_PROXY_SECRET.generated) {
+  if (STREAM_PROXY_DISABLED) {
+    console.log("[StreamProxy] The media proxy is off (STREAM_PROXY_DISABLED): X videos show their thumbnail and a link to the post.");
+  } else if (MEDIA_PROXY_SECRET.generated) {
     console.warn(
       `[StreamProxy] MEDIA_PROXY_SECRET is not set, so a random secret was made for this run: video links in results stop working when the server restarts (they also expire after ${MEDIA_LINK_TTL_MS / 3600_000} hours).`
     );
@@ -5083,6 +5094,8 @@ async function startServer() {
       ffprobe_available: Boolean(FFPROBE_BIN),
       // Whether the rest of the site asks for the access password
       access_password_on: Boolean(accessConfig),
+      // Whether X videos are played through this server's media proxy
+      video_proxy_on: !STREAM_PROXY_DISABLED,
       models: {
         gemini: GEMINI_MODELS,
         groq: GROQ_MODELS,
@@ -5098,6 +5111,9 @@ async function startServer() {
   // each response's size and time. It sends no CORS headers and refuses requests from other
   // sites, so only this app's own pages can use it.
   app.get(["/stream-proxy", "/api/stream-proxy"], async (req: Request, res: Response) => {
+    if (STREAM_PROXY_DISABLED) {
+      return res.status(404).json({ error: "The media proxy is turned off on this server." });
+    }
     const rawUrl = req.query.url;
     const site = req.get("sec-fetch-site");
     if (site && site !== "same-origin" && site !== "none") {

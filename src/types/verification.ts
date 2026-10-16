@@ -291,6 +291,9 @@ export interface VerificationResult {
   media_inspection?: MediaInspection | null;
   is_video: boolean;
   video_url?: string;
+  // true when the server's video proxy is turned off: the result has no playable link for the
+  // X video, and the page shows its thumbnail and a link to the post instead of a player
+  video_proxy_off?: boolean;
   raw_video_url?: string;
   video_embed_url?: string;
   media_preview?: string;
