@@ -174,7 +174,7 @@ export default function PrivacyPolicy() {
 
       <LegalSection title="What you submit and where it goes">
         <p>
-          A check starts with what you enter: claim text, a link, an uploaded image, video or audio file (up to 25 MB),
+          A check starts with what you enter: claim text, a link, an uploaded image, video or audio file (up to 25 MB, or less where the server sets a lower limit),
           or a combination. This server sends it to the services below, from the server&apos;s own address, so they
           see the server rather than your IP address. Each service handles the data under its own terms, summarised
           here as they stood on the date above for the plans this service uses; follow the links for the full text.

@@ -26,9 +26,10 @@ person.
   oEmbed; YouTube and TikTok through their oEmbed endpoints; Reddit posts through Reddit's
   JSON. Other pages are fetched directly and their headline is read. When a page has no
   usable text, the words in the URL are used as the claim and the report says so.
-- **A file** of up to 25 MB: an image (JPEG, PNG, GIF, WebP, HEIC, AVIF, BMP, TIFF), a video
-  (MP4, MOV, WebM, MKV, AVI) or audio (MP3, WAV, M4A, AAC, OGG, FLAC, AIFF), with or without
-  claim text. The server reads each file's real type from its first bytes.
+- **A file** of up to 25 MB (or the server's lower `UPLOAD_MAX_MB`): an image (JPEG, PNG,
+  GIF, WebP, HEIC, AVIF, BMP, TIFF), a video (MP4, MOV, WebM, MKV, AVI) or audio (MP3, WAV,
+  M4A, AAC, OGG, FLAC, AIFF), with or without claim text. The server reads each file's real
+  type from its first bytes.
 
 A file sent with no claim text gets a **media check**: detector readings and file facts, and
 no verdict, since there was nothing to verify.
@@ -186,6 +187,7 @@ keys separated by commas or newlines.
 | `SIGHTENGINE_DAILY_OPERATION_LIMIT` | Sightengine operations allowed per UTC day (default 500) |
 | `RESEMBLE_API_KEY` | Synthetic-voice score |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
+| `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, nothing is limited |
 | `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
 | `OPENROUTER_MAX_OUTPUT_TOKENS` | Output cap for OpenRouter (default 4000) |
 | `VERIFY_BUDGET_MS` | Time budget for one verification (default 120000) |
@@ -222,9 +224,10 @@ and the model lists. It never reports keys, key counts or usage.
   media types, caps size and time, and refuses requests from other sites. Set
   `MEDIA_PROXY_SECRET`; without it a random secret is made at each start and older links stop
   working.
-- **Uploads** are held in memory (25 MB, one file) and checked by their first bytes. Videos,
-  and images that need converting, are written to a private temporary directory that is
-  deleted when the request ends; leftovers older than an hour are removed at start.
+- **Uploads** are held in memory (one file, 25 MB unless `UPLOAD_MAX_MB` is lower) and
+  checked by their first bytes. Videos, and images that need converting, are written to a
+  private temporary directory that is deleted when the request ends; leftovers older than an
+  hour are removed at start.
 - **Keys** are redacted from logs and JSON responses.
 - **Headers:** a Content-Security-Policy in production, `X-Content-Type-Options`,
   `Referrer-Policy`, and framing refused.

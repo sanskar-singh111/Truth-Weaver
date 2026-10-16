@@ -32,8 +32,11 @@ installConsoleRedaction(SECRET_VALUES);
 import { GoogleGenAI } from "@google/genai";
 
 // Uploaded media is kept in memory (no temp file is written for it). One file of at most
-// 25 MB, and a few short text fields; the file's real type is checked in the route.
-const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+// UPLOAD_MAX_MB megabytes (default 25), and a few short text fields; the file's real type is
+// checked in the route. A model call carries the file base64-encoded, and each attempt has been
+// measured to hold about four times the file's size until the attempts end, so a server with
+// little memory needs a lower limit.
+const UPLOAD_MAX_BYTES = envMs("UPLOAD_MAX_MB", 25) * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 },
@@ -1488,6 +1491,7 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir:
     await execFileAsync(FFMPEG_BIN, [
       "-ss", String(seconds),
       ...ffmpegInputArgs(videoUrl),
+      ...FFMPEG_THREAD_ARGS,
       "-i", videoUrl,
       "-frames:v", "1",
       "-q:v", "2",
@@ -1669,6 +1673,56 @@ const MEDIA_SENSOR_BUDGET_MS = 45_000;
 const LINKED_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 const LINKED_IMAGE_TIMEOUT_MS = 10_000;
 
+// Settings for a server with little memory, such as a 512 MB instance. Unset (the default),
+// ffmpeg picks its own thread count, a video's frames are cut all at once, and HEIC images of
+// any size are decoded. None of them changes a frame or a decoded image, only whether and how
+// it is made.
+// FFMPEG_THREADS: decoder threads per ffmpeg process. ffmpeg's own choice follows the machine's
+// core count, not the container's CPU share: one 4K HEVC frame took 640 MB with 8 threads and
+// 203 MB with one, and came out byte for byte the same.
+const FFMPEG_THREADS = envMs("FFMPEG_THREADS", 0);
+const FFMPEG_THREAD_ARGS = FFMPEG_THREADS > 0 ? ["-threads", String(FFMPEG_THREADS)] : [];
+// VIDEO_FRAME_CONCURRENCY: how many of a video's sampled frames are cut at the same time, each by
+// its own ffmpeg process (unset: all of them)
+const VIDEO_FRAME_CONCURRENCY = envMs("VIDEO_FRAME_CONCURRENCY", 0);
+// HEIC_MAX_DECODE_MEGAPIXELS: largest HEIC image decoded to JPEG (for Sightengine, which does not
+// accept HEIC, or for a model), in megapixels; 0 decodes none. The decoder needs about 30 MB per
+// megapixel (12 MP took 440 MB) and keeps part of it afterwards. A larger image is reported as
+// not checked; a model that accepts HEIC is still sent the file itself.
+const HEIC_MAX_DECODE_MEGAPIXELS = (() => {
+  const raw = (process.env.HEIC_MAX_DECODE_MEGAPIXELS ?? "").trim();
+  const n = Number(raw);
+  return raw && Number.isFinite(n) && n >= 0 ? n : null;
+})();
+
+/** Why a HEIC image of this size is not decoded on this server, or null when it may be. */
+function heicDecodeRefusal(dimensions: { width: number; height: number } | null | undefined): string | null {
+  if (HEIC_MAX_DECODE_MEGAPIXELS === null) return null;
+  if (HEIC_MAX_DECODE_MEGAPIXELS === 0) return "This server does not decode HEIC images (HEIC_MAX_DECODE_MEGAPIXELS is 0), to keep its memory use down.";
+  const limit = `This server decodes HEIC images of up to ${HEIC_MAX_DECODE_MEGAPIXELS} megapixels (HEIC_MAX_DECODE_MEGAPIXELS), to keep its memory use down`;
+  if (!dimensions) return `${limit}, and this image's size could not be read.`;
+  const megapixels = (dimensions.width * dimensions.height) / 1_000_000;
+  if (megapixels <= HEIC_MAX_DECODE_MEGAPIXELS) return null;
+  return `${limit}; this one is ${dimensions.width} x ${dimensions.height} px (${megapixels.toFixed(1)} megapixels).`;
+}
+
+// Runs fn on every item, at most `limit` at a time (all at once when limit is 0), and returns
+// the results in the items' order
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (!(limit > 0) || limit >= items.length) return Promise.all(items.map(fn));
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        results[i] = await fn(items[i]);
+      }
+    })
+  );
+  return results;
+}
+
 const SIGHTENGINE_KEYS_MISSING = "Sightengine keys are not set (SIGHTENGINE_API_USER and SIGHTENGINE_API_SECRET).";
 
 // Image formats sent to Sightengine as they are, keyed by the format read from the file's
@@ -1827,7 +1881,7 @@ async function convertFirstFrameToJpeg(buffer: Buffer, expected: ImageMetadata["
     const target = path.join(dir, "converted.jpg");
     try {
       await fs.promises.writeFile(source, buffer);
-      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", "-i", source, "-frames:v", "1", "-q:v", "2", "-y", target], { timeout: 10_000 });
+      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", ...FFMPEG_THREAD_ARGS, "-i", source, "-frames:v", "1", "-q:v", "2", "-y", target], { timeout: 10_000 });
       const jpeg = await fs.promises.readFile(target);
       if (expected) {
         // Chroma subsampling can round an odd side down by one pixel
@@ -2053,6 +2107,14 @@ async function checkImageBytes(buffer: Buffer, mime: string | undefined, deadlin
   if (!sendMime) {
     const label = format.toUpperCase();
     const isHeic = HEIC_FORMATS.includes(format);
+    const refusal = isHeic ? heicDecodeRefusal(imageMetadata.dimensions) : null;
+    if (refusal) {
+      return done(
+        visualNotMeasured("Not checked (HEIC not decoded on this server)", {
+          detail: `Sightengine does not accept HEIC, so a HEIC image is decoded to JPEG first. ${refusal}`,
+        })
+      );
+    }
     const jpeg = isHeic
       ? await decodeHeicToJpeg(buffer, imageMetadata.dimensions)
       : await convertFirstFrameToJpeg(buffer, imageMetadata.dimensions);
@@ -2158,7 +2220,7 @@ async function scaleImageWithFfmpeg(buffer: Buffer, landscape: boolean, maxSide:
       await fs.promises.writeFile(source, buffer);
       // "-2" keeps the aspect ratio, rounded to an even number of pixels
       const scale = landscape ? `scale='min(${maxSide},iw)':-2` : `scale=-2:'min(${maxSide},ih)'`;
-      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", "-i", source, "-frames:v", "1", "-vf", scale, "-q:v", "3", "-y", target], { timeout: 10_000 });
+      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", ...FFMPEG_THREAD_ARGS, "-i", source, "-frames:v", "1", "-vf", scale, "-q:v", "3", "-y", target], { timeout: 10_000 });
       return await fs.promises.readFile(target);
     } catch (e: any) {
       console.warn(`[Media] Could not scale the image with ffmpeg: ${describeSensorError(e)}`);
@@ -2191,6 +2253,8 @@ async function prepareImageForModel(buffer: Buffer): Promise<ModelImage | { erro
 
   let source = buffer;
   if (HEIC_FORMATS.includes(format)) {
+    const refusal = heicDecodeRefusal({ width, height });
+    if (refusal) return { error: `the HEIC image was not decoded. ${refusal.replace(/\.$/, "")}` };
     const jpeg = await decodeHeicToJpeg(buffer, { width, height });
     if (!jpeg) return { error: "the HEIC image could not be decoded" };
     if (!tooLarge) return { buffer: jpeg, mime: "image/jpeg", width, height, original: { width, height, format } };
@@ -2243,7 +2307,7 @@ async function checkVideoFrames(
 
   const timestamps = frameTimestamps(durationSeconds);
   const frames = (
-    await Promise.all(timestamps.map(async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(input, seconds, dir) })))
+    await mapLimited(timestamps, VIDEO_FRAME_CONCURRENCY, async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(input, seconds, dir) }))
   ).filter((f): f is { seconds: number; buffer: Buffer } => Boolean(f.buffer && f.buffer.length > 1000));
   if (frames.length === 0) {
     return visualNotMeasured("Not checked (no frame could be sampled)", {
@@ -5019,6 +5083,12 @@ async function startServer() {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set("trust proxy", trustProxy);
   console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
+  console.log(
+    `[Media] Upload limit ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB; ffmpeg threads: ${FFMPEG_THREADS || "ffmpeg's choice"}; ` +
+      `video frames cut at once: ${VIDEO_FRAME_CONCURRENCY || "all"}; HEIC decoding: ${
+        HEIC_MAX_DECODE_MEGAPIXELS === null ? "any size" : HEIC_MAX_DECODE_MEGAPIXELS === 0 ? "off" : `up to ${HEIC_MAX_DECODE_MEGAPIXELS} MP`
+      }.`
+  );
   if (STREAM_PROXY_DISABLED) {
     console.log("[StreamProxy] The media proxy is off (STREAM_PROXY_DISABLED): X videos show their thumbnail and a link to the post.");
   } else if (MEDIA_PROXY_SECRET.generated) {
@@ -5087,6 +5157,8 @@ async function startServer() {
       access_password_on: Boolean(accessConfig),
       // Whether X videos are played through this server's media proxy
       video_proxy_on: !STREAM_PROXY_DISABLED,
+      // Largest upload accepted, in MB
+      upload_max_mb: UPLOAD_MAX_BYTES / (1024 * 1024),
       // How many addresses X-Forwarded-For held on this request (no addresses are reported).
       // Behind a hosting proxy, on a request that did not set the header itself, this is the
       // TRUST_PROXY value that makes the rate limits see the client's address.
