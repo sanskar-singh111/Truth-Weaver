@@ -198,11 +198,148 @@ keys separated by commas or newlines.
 | `VERIFY_RATE_LIMIT_PER_MINUTE`, `VERIFY_RATE_LIMIT_PER_DAY`, `VERIFY_GLOBAL_LIMIT_PER_DAY` | Rate limits (defaults 3, 10, 25) |
 | `VERIFY_RATE_LIMITS_DISABLED` | Turns the limits off; local development and evaluation only |
 | `TRUST_PROXY` | Number of proxy hops in front of the app (3 on Render), so limits see the real client IP |
+| `ACCESS_USER`, `ACCESS_PASSWORD` | Access password for a test deployment (HTTP Basic Auth on everything but `/api/health`); off when unset |
+| `STREAM_PROXY_DISABLED` | Turns the X media proxy off, to save bandwidth; results show the thumbnail and a link to the post |
 | `STREAM_PROXY_TIMEOUT_MS`, `STREAM_PROXY_MAX_BYTES` | Limits of the X media proxy |
 | `MEDIA_PROXY_SECRET` | Secret that signs media-proxy links |
 
 `GET /api/health` reports which providers have keys, whether ffmpeg and ffprobe were found,
-and the model lists. It never reports keys, key counts or usage.
+the model lists, whether the access password and the video proxy are on, the upload limit,
+and how many addresses `X-Forwarded-For` held on that request. It never reports keys, key
+counts, usage or addresses. It is the one route served without the access password.
+
+## Deploy on Render
+
+A first, password-protected test deployment on Render's free plan: one Docker web service in
+Singapore on a free `onrender.com` address. Render builds the [`Dockerfile`](Dockerfile),
+which builds the app inside the image, installs production dependencies only, adds ffmpeg
+and runs the server as a non-root user. Nothing from `.env` goes into the image: keys and
+settings are set as environment variables on Render.
+
+### What the free plan means for this app
+
+- **Memory, 512 MB.** Measured in this image under a 512 MB limit, with every Gemini attempt
+  failing (the worst case), a 48 MP HEIC upload and a 25 MB 4K video each got the container
+  killed. With the four memory settings in the checklist below, the heaviest case measured, a
+  10 MB 4K video with four failed Gemini attempts, peaked at 366 MB with a full CPU and 287 MB
+  at Render's CPU share; a 12 MP HEIC peaked at 166 MB and an X post with a photo at 80 MB.
+  The cost: uploads over 10 MB are refused, and HEIC images are not scored by Sightengine
+  (the models are still sent the file).
+- **CPU, a tenth of one.** Media work is slow. The 10 MB 4K video took 94 to 133 seconds,
+  and ffmpeg could not cut its frames in the 6 seconds it is given, so Sightengine reported
+  the video as not checked. Videos with frequent keyframes, as most phone videos have, cut
+  faster than that test file. The health check kept answering during that request (slowest
+  4.5 s; Render allows 5).
+- **Outbound bandwidth, 5 GB a month.** Render counts responses to browsers and the requests
+  the server sends out, model APIs included. An uploaded file goes to Gemini base64-encoded
+  (a third larger) on every attempt, and an upload of up to 15 MB comes back in the result as
+  its preview, so a 10 MB video costs about 27 MB when the first model answers. The X video
+  proxy is switched off, since one proxied video can be tens of MB. Without a payment method
+  on file, Render spins the workspace's services down for the rest of the month when the
+  allowance runs out.
+- **Spin-down and restarts.** The service stops after 15 minutes without traffic and takes up
+  to a minute to start again, and Render may restart it at any time. The filesystem does not
+  survive a restart, so the server-wide daily count of verifications and the Sightengine
+  operation count in `.data/` start again at zero, as do the per-IP counts kept in memory.
+  The daily caps hold for each run of the server, not for each day; the access password is
+  what keeps others out.
+- **Logs** are kept for 7 days on the Hobby workspace.
+
+### Steps
+
+1. Push the repository to GitHub, GitLab or Bitbucket.
+2. In the Render Dashboard, choose **New → Web Service**, connect the repository and pick the
+   branch.
+3. **Language:** Docker. Render uses the `Dockerfile` at the root; leave the Docker command
+   empty (the image starts the server itself).
+4. **Region:** Singapore. **Instance type:** Free. The service name becomes
+   `<name>.onrender.com`.
+5. **Environment variables:** add the ones in the checklist below. Make the secrets locally,
+   for example `openssl rand -base64 24` for `ACCESS_PASSWORD` and `openssl rand -hex 32` for
+   `MEDIA_PROXY_SECRET`.
+6. **Advanced → Health Check Path:** `/api/health`, the one path served without the password.
+7. Create the service and wait for the build and the first deploy.
+8. Check the deployment:
+   - `https://<name>.onrender.com/api/health` shows `"access_password_on": true`,
+     `"video_proxy_on": false`, `"upload_max_mb": 10` and `"forwarded_for_entries": 3`, and
+     `true` for the providers you gave keys. If `forwarded_for_entries` is another number,
+     set `TRUST_PROXY` to that number (see below).
+   - `https://<name>.onrender.com/` asks for the user name and password.
+   - The service log shows `trust proxy: 3`, `Access password is on`,
+     `The media proxy is off` and a `[Media]` line with the memory settings.
+9. Optional: check that a forged `X-Forwarded-For` does not get around the limits. Send four
+   empty requests within a minute (they count towards the per-IP and server-wide limits but
+   call no API):
+
+   ```bash
+   for i in 1 2 3; do curl -s -o /dev/null -w "%{http_code}\n" -u "USER:PASSWORD" -X POST https://<name>.onrender.com/api/verify; done
+   curl -s -o /dev/null -w "%{http_code}\n" -u "USER:PASSWORD" -H "X-Forwarded-For: 203.0.113.7" -X POST https://<name>.onrender.com/api/verify
+   ```
+
+   The first three answer 400 (nothing to verify) and the fourth 429. A 400 from the fourth
+   means the forged address was used: check `TRUST_PROXY`.
+
+### Environment variables to set on Render
+
+Names only; the values go in Render's environment settings.
+
+| Variable | Set it? | What it is for |
+| --- | --- | --- |
+| `ACCESS_USER` | Yes | User name for the access password (HTTP Basic Auth) |
+| `ACCESS_PASSWORD` | Yes | The access password, long and random. Set both or neither: one alone stops the server at start |
+| `TRUST_PROXY` | Yes, `3` | Proxy hops in front of the app, so the rate limits see each client's address (next section) |
+| `STREAM_PROXY_DISABLED` | Yes, `true` | Turns the X video proxy off; results show the thumbnail and a link to the post |
+| `UPLOAD_MAX_MB` | Yes, `10` | Largest upload, in MB (memory) |
+| `FFMPEG_THREADS` | Yes, `1` | Decoder threads per ffmpeg process (memory) |
+| `VIDEO_FRAME_CONCURRENCY` | Yes, `1` | Video frames cut at the same time (memory) |
+| `HEIC_MAX_DECODE_MEGAPIXELS` | Yes, `0` | Largest HEIC decoded for Sightengine; 0 decodes none (memory) |
+| `MEDIA_PROXY_SECRET` | Optional while the proxy is off | Signs media-proxy links. Needed once the proxy is turned on, or links break at every restart |
+| `NODE_ENV` | Optional | The image already sets `production`. If you add it, it must be `production`: any other value makes the server load Vite, which the image does not have |
+| `VERIFY_RATE_LIMIT_PER_MINUTE` | Optional | Verifications a minute per client IP (default 3) |
+| `VERIFY_RATE_LIMIT_PER_DAY` | Optional | Verifications a day per client IP (default 10) |
+| `VERIFY_GLOBAL_LIMIT_PER_DAY` | Optional | Verifications a day for the whole server (default 25) |
+| `GEMINI_API_KEYS` or `GEMINI_API_KEY` | At least one model key | Tier 1, and the only model sent videos |
+| `GROQ_API_KEYS` or `GROQ_API_KEY` | Optional | Tier 2, and the quick model that writes search queries |
+| `OPENROUTER_API_KEYS` or `OPENROUTER_API_KEY` | Optional | Tier 3 |
+| `TAVILY_API_KEYS` or `TAVILY_API_KEY` | At least one search key | Web search |
+| `SERPAPI_API_KEYS` or `SERPAPI_API_KEY` | Optional | Web search fallback |
+| `GOOGLE_FACTCHECK_API_KEY` | Optional | Published fact-checks |
+| `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Optional | AI-generated and deepfake scores |
+| `RESEMBLE_API_KEY` | Optional | Synthetic-voice score |
+
+Do not set `PORT` (Render sets it, 10000 by default, and the server listens on it),
+`VERIFY_RATE_LIMITS_DISABLED` or `FORCE_TIER` (local testing only), or `FFMPEG_PATH` and
+`FFPROBE_PATH` (the image has both tools on `PATH`). The other settings in
+[`.env.example`](.env.example) keep their defaults when unset.
+
+### The client's address behind Render's proxy (`TRUST_PROXY`)
+
+Render's own guidance is that every request passes through Cloudflare and Render's load
+balancers and that the client's address is in `X-Forwarded-For`
+([How Render handles DDoS attacks](https://render.com/articles/how-render-handles-ddos-attacks)).
+It does not document the header's layout. Published measurements
+([johnbeynon/header-test](https://github.com/johnbeynon/header-test),
+[arcjet/arcjet-js#3899](https://github.com/arcjet/arcjet-js/issues/3899)) show that Render
+appends to the header rather than replacing it: the app receives
+`<whatever the client sent>, <client>, <Cloudflare edge>, <Render 10.x address>` from a local
+proxy. `TRUST_PROXY=3` makes the limits use `<client>`, and addresses a client writes into the
+header itself stay to the left, where they are ignored. `TRUST_PROXY=true` would take the
+leftmost entry, which the client writes. [`server/trustProxy.test.ts`](server/trustProxy.test.ts)
+runs the rate limiter behind such chains, forged entries included, and `/api/health` reports
+how many entries a request carried, which is how to confirm the value after a deploy.
+
+**With your own Cloudflare in front later.** When a custom domain is proxied through your own
+Cloudflare zone (orange cloud), each request passes through Cloudflare twice. Cloudflare does
+not document whether the second pass adds an address, so measure it:
+
+1. Set the domain up as in Render's [Cloudflare guide](https://render.com/docs/configure-cloudflare-dns),
+   then switch its records to Proxied.
+2. Open `https://<your domain>/api/health`. `"forwarded_for_entries": 3` means no change.
+3. If it shows 4, first turn the `onrender.com` address off (service **Settings → Custom
+   Domains → Render Subdomain: Disabled**; it then answers 404), then set `TRUST_PROXY=4`.
+   While the `onrender.com` address still works, requests that use it arrive with three
+   entries, and with `TRUST_PROXY=4` a client could choose its own address there.
+4. Repeat the check in step 9 above on the custom domain.
 
 ## Security
 
@@ -223,7 +360,7 @@ and the model lists. It never reports keys, key counts or usage.
   the URL and an expiry two hours ahead. It fetches only from X's media hosts, streams only
   media types, caps size and time, and refuses requests from other sites. Set
   `MEDIA_PROXY_SECRET`; without it a random secret is made at each start and older links stop
-  working.
+  working. `STREAM_PROXY_DISABLED=true` turns the proxy off.
 - **Uploads** are held in memory (one file, 25 MB unless `UPLOAD_MAX_MB` is lower) and
   checked by their first bytes. Videos, and images that need converting, are written to a
   private temporary directory that is deleted when the request ends; leftovers older than an
@@ -302,17 +439,19 @@ covered only three items, so it is not counted here.
 - With the default limits the whole server allows 25 verifications a day.
 - History is kept only in the browser that ran the check; there are no accounts.
 - Media-proxy links expire after two hours, so a video in an old saved result shows its
-  thumbnail instead.
+  thumbnail instead; with the proxy off (`STREAM_PROXY_DISABLED`), every X video does.
 
 ## Project layout
 
 ```
 server.ts               Express server: unfurling, search, fact-checks, sensors, model cascade
-server/                 URL guard, media relay, rate limits, key redaction, signed media links, tests
+server/                 URL guard, media relay, rate limits, client IP, access password, key redaction,
+                        signed media links, tests
 src/                    React app (Vite, Tailwind CSS)
   components/           Report, media panel, pipeline graph, sidebar, input bar, print and export
   pages/                Privacy policy and terms
   lib/                  API client, snippet cleaning, media facts, legal constants
 eval/                   Evaluation claims and runner
 public/                 Favicons
+Dockerfile              Production image (Node.js LTS on Debian slim, ffmpeg, non-root)
 ```

@@ -241,8 +241,8 @@ export default function PrivacyPolicy() {
             while it works. It can include links you submit, the start of the text read from them, the search queries
             (with the names a model picked out of the text) and their English translations, which services answered,
             and errors. API keys are removed from the log.
-            The app does not write IP addresses to it and does not delete log lines itself: how long they are kept
-            depends on the hosting provider&apos;s log settings.
+            The app does not write IP addresses to it and does not delete log lines itself. The server runs on Render,
+            which keeps log lines for 7 days on the plan this site uses and then removes them.
           </li>
           <li>
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Rate-limit counters:</span> to enforce the
