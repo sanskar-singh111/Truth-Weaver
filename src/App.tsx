@@ -4,7 +4,6 @@ import { Sidebar, SidebarTab } from "./components/Sidebar";
 import { OmniInputBar } from "./components/OmniInputBar";
 import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
-import { HistoryModal } from "./components/HistoryModal";
 import { VerificationResult } from "./types/verification";
 import { verifyCustomClaim, getEngineHealth, EngineHealthInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
 import { AlertCircle, Terminal } from "lucide-react";
@@ -39,7 +38,6 @@ export default function App() {
   // Sidebar state
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("batch");
-  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
 
   // Local storage history with crash-proof fallback
   const [history, setHistory] = useState<VerificationResult[]>(() => {
@@ -285,18 +283,6 @@ export default function App() {
             )}
         </>
       </main>
-
-      {/* History Modal */}
-      <HistoryModal
-        isOpen={isHistoryModalOpen}
-        onClose={() => setIsHistoryModalOpen(false)}
-        history={history}
-        onSelectResult={(item) => {
-          setCurrentResult(item);
-          setError(null);
-        }}
-        onClearHistory={handleClearHistory}
-      />
     </div>
   );
 }

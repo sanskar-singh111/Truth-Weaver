@@ -79,24 +79,6 @@ export async function verifyCustomClaim({
   return result as VerificationResult;
 }
 
-/**
- * Health check ping for verification backend engine (checks built-in /api/health)
- */
-export async function checkFastApiHealth(): Promise<boolean> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
-    const builtIn = await fetch("/api/health", {
-      method: "GET",
-      signal: controller.signal,
-    }).catch(() => null);
-    clearTimeout(timer);
-    return !!builtIn && builtIn.ok;
-  } catch {
-    return false;
-  }
-}
-
 export interface EngineHealthInfo {
   status: string;
   // Whether the server has a key for each provider (it does not say how many)

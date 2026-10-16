@@ -98,20 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Batch verification state
   const [batchItems, setBatchItems] = useState<
     Array<{ id: string; text: string; url: string; status: "pending" | "processing" | "completed" | "error" }>
-  >([
-    {
-      id: "b-1",
-      text: "Reports that authorities demolished an illegal structure in Saharanpur following court orders.",
-      url: "https://twitter.com/news/status/17890123",
-      status: "pending",
-    },
-    {
-      id: "b-2",
-      text: "Claim that UNESCO declared a new international heritage zone in Rajasthan this week.",
-      url: "",
-      status: "pending",
-    },
-  ]);
+  >([]);
   const [newBatchText, setNewBatchText] = useState("");
   const [newBatchUrl, setNewBatchUrl] = useState("");
   const [batchProgressIndex, setBatchProgressIndex] = useState<number | null>(null);
