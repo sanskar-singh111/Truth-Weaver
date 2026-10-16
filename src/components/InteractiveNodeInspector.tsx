@@ -67,7 +67,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
 
   const sources = result.sources || [];
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
-  const modelCitedCount = sources.filter((s) => s.origin === "model-cited").length;
+  // Sources the model named that were not among the search results
+  const modelAddedCount = sources.filter((s) => s.origin === "model-cited").length;
   const providers = result.grounding?.providers || [];
   // Web search results only; published fact-checks are counted separately
   const searchResultCount = result.grounding?.retrieved_count ?? 0;
@@ -232,10 +233,10 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
       statusBadge: `${sources.length} LISTED`,
       statusColor: sources.length > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
-        "Retrieved sources came back from a search or fact-check API in this request. Model-cited sources were written by the model and their links were not checked.",
+        "Sources found by search came back from a search or fact-check API in this request. Sources added by the model were named by the model on its own; their links were not opened or checked.",
       telemetry: [
-        { label: "Retrieved", value: String(retrievedCount) },
-        { label: "Model-cited (unchecked)", value: String(modelCitedCount) },
+        { label: "Found by search", value: String(retrievedCount) },
+        { label: "Added by the model (links not checked)", value: String(modelAddedCount) },
         ...(isOpinion ? [] : [{ label: "Claim Support (model)", value: percent(scores.claim_support_percent) }]),
       ],
       targetSectionId: "section-sources",

@@ -58,7 +58,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   const sensors = data.video_forensics;
   const vidMeta = result.backend_vid_data;
   const imgMeta = result.backend_img_data || data.image_forensics;
-  const originLabel = (origin?: string) => (origin === "retrieved" ? "Retrieved in this request" : "Model-cited, link not checked");
+  const originLabel = (origin?: string) => (origin === "retrieved" ? "Found by search" : "Added by the model, link not checked");
   // Fact-checks the model judged to review this claim first, then the other keyword matches
   const factChecks = [...(result.published_fact_checks || [])].sort(
     (a, b) => Number(b.addresses_claim === true) - Number(a.addresses_claim === true)

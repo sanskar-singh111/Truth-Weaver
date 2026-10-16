@@ -81,7 +81,7 @@ export const SourceStanceMatrix: React.FC<SourceStanceMatrixProps> = ({ result }
                   target="_blank"
                   rel="noopener noreferrer"
                   className="shrink-0 text-[#3E664C] dark:text-emerald-400 font-medium text-[11px] flex items-center gap-1 hover:underline sm:pt-1"
-                  title={source.origin === "retrieved" ? source.url : "Written by the model. The link was not opened or checked."}
+                  title={source.origin === "retrieved" ? source.url : "Added by the model, not found by search. The link was not opened or checked."}
                 >
                   {source.origin === "retrieved" ? "Open" : "Open (link not checked)"} <ArrowUpRight className="w-3 h-3" />
                 </a>

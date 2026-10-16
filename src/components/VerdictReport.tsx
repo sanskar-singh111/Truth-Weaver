@@ -432,7 +432,8 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
   const milestones = result.data.chronological_milestones || [];
   const sources = result.sources || [];
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
-  const modelCitedCount = sources.length - retrievedCount;
+  // Sources the model named that were not among the search results ("model-cited")
+  const modelAddedCount = sources.length - retrievedCount;
   const factChecks = result.published_fact_checks || [];
   const factCheckLookup = result.fact_check_lookup;
   // The numbered sources the model was shown. Its text cites them as [n]; the same number
@@ -1225,13 +1226,17 @@ Takeaway: ${ov.takeaway}`;
         </div>
       )}
 
-      {/* 11. Sources: each one labelled as retrieved in this request or cited by the model */}
+      {/* 11. Sources: each one labelled as found by search in this request or added by the model */}
       {sources.length > 0 && (
         <div id="section-sources">
           <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
             <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-              {retrievedCount} retrieved in this request, {modelCitedCount} cited by the model.
-              Model-cited sources were written by the model; their links were not opened or checked.
+              {retrievedCount} found by search.{" "}
+              {modelAddedCount === 0
+                ? "The model added no sources of its own."
+                : `The model added ${modelAddedCount} source${modelAddedCount === 1 ? "" : "s"} of its own; ${
+                    modelAddedCount === 1 ? "its link was" : "their links were"
+                  } not opened or checked.`}
             </p>
             <div className="print-flow divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
               {sources.map((src, i) => {
@@ -1264,12 +1269,12 @@ Takeaway: ${ov.takeaway}`;
                         title={
                           isRetrieved
                             ? "Returned by a search or fact-check API for this request"
-                            : "Written by the model. The link was not opened or checked."
+                            : "Named by the model, not found by search. The link was not opened or checked."
                         }
                       >
                         {isRetrieved
-                          ? `retrieved${src.retrieved_via ? ` via ${retrievedViaLabel[src.retrieved_via] || src.retrieved_via}` : ""}`
-                          : "model-cited, link not checked"}
+                          ? `found by ${src.retrieved_via ? retrievedViaLabel[src.retrieved_via] || src.retrieved_via : "search"}`
+                          : "added by the model, link not checked"}
                       </span>
                       {sourceTypeChip(src.source_type)}
                     </div>
