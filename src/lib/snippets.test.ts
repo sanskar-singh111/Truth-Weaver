@@ -16,6 +16,20 @@ test("drops bookmark and comment controls and video duration labels", () => {
   assert.equal(cleanSnippet(raw), "The minister resigned on Friday.");
 });
 
+test("drops chains of share buttons", () => {
+  const raw =
+    "Share this via Bluesky Share this via Facebook Share this via X Share this via WhatsApp Share this via Email " +
+    "Other ways to share Share this via LinkedIn Share this via Reddit Share this via Telegram Share this via Printer " +
+    "Police arrested two activists in Delhi on Monday.";
+  assert.equal(cleanSnippet(raw), "Police arrested two activists in Delhi on Monday.");
+  assert.equal(cleanSnippet("Share on Facebook Share on X The vote was held on Friday."), "The vote was held on Friday.");
+});
+
+test("keeps a sentence about sharing", () => {
+  const raw = "Users can share this via Bluesky or email, the company said.";
+  assert.equal(cleanSnippet(raw), raw);
+});
+
 test("keeps ordinary hyphenated words and sentences about a logo", () => {
   const raw = "The company unveiled its new logo. The state-of-the-art plant follows covid-19 rules.";
   assert.equal(cleanSnippet(raw), raw);

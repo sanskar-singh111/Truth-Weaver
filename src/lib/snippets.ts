@@ -19,7 +19,9 @@ const PAGE_CONTROLS = [
   /\b(?:Go to|Show|View|Hide) comments\b/g,
   /\bSkip to (?:main )?content\b/g,
   /\b(?:Toggle navigation|Open menu|Close menu|Listen to this article|Copy link|Print this page)\b/g,
-  /\bShare (?:on|via) (?:Facebook|Twitter|X|WhatsApp|LinkedIn|Telegram|Email)\b/g,
+  // Share buttons, alone or in a chain: "Share this via Bluesky Share this via Facebook ..."
+  /\bShare(?: this(?: (?:article|story|page|post))?)? (?:on|via|to) (?:Facebook|Twitter|X|WhatsApp|LinkedIn|Telegram|Email|E-mail|Bluesky|Reddit|Threads|Mastodon|Pinterest|Messenger|SMS|Printer|Print)\b/g,
+  /\bOther ways to share\b/g,
 ];
 
 // "SiteName logo" image labels, unless a sentence is talking about a logo ("the new logo")
