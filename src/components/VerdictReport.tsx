@@ -831,13 +831,6 @@ Takeaway: ${ov.takeaway}`;
             disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
             remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
           };
-        // "VERIFIED" is shown only for a real model answer that actually states a confirmed finding
-        const showVerifiedBadge =
-          !mediaCheck &&
-          result.is_fallback === false &&
-          Boolean(findings.independently_confirmed) &&
-          findings.independently_confirmed !== NOT_PROVIDED;
-
         return (
           <div
             id="investigative-findings-breakdown"
@@ -858,17 +851,10 @@ Takeaway: ${ov.takeaway}`;
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {/* a. Independently Confirmed */}
               <div className="p-4 rounded-xl bg-[#F4F8F5] dark:bg-[#142318] border border-[#D1E5D8] dark:border-[#1F4129] space-y-2 flex flex-col">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-[#2D5A3A] dark:text-emerald-300 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-[#2D5A3A] dark:text-emerald-400 shrink-0" />
-                    a. Independently Confirmed:
-                  </span>
-                  {showVerifiedBadge && (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 font-bold">
-                      VERIFIED
-                    </span>
-                  )}
-                </div>
+                <span className="text-xs font-bold uppercase tracking-wider text-[#2D5A3A] dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#2D5A3A] dark:text-emerald-400 shrink-0" />
+                  a. Independently Confirmed:
+                </span>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
                   <CitedText text={findings.independently_confirmed} citations={citations} />
                 </p>
@@ -876,15 +862,10 @@ Takeaway: ${ov.takeaway}`;
 
               {/* b. Disputed / Context */}
               <div className="p-4 rounded-xl bg-[#FFFBF0] dark:bg-[#261E10] border border-[#F2E0B6] dark:border-[#4D3A1B] space-y-2 flex flex-col">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-[#8C6415] dark:text-amber-300 flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 text-[#8C6415] dark:text-amber-400 shrink-0" />
-                    b. Disputed / Context:
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold">
-                    QUALIFIER
-                  </span>
-                </div>
+                <span className="text-xs font-bold uppercase tracking-wider text-[#8C6415] dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-[#8C6415] dark:text-amber-400 shrink-0" />
+                  b. Disputed / Context:
+                </span>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
                   <CitedText text={findings.disputed_or_context} citations={citations} />
                 </p>
@@ -892,15 +873,10 @@ Takeaway: ${ov.takeaway}`;
 
               {/* c: Remains Unknown */}
               <div className="p-4 rounded-xl bg-[#F6F8FB] dark:bg-[#141A24] border border-[#D5E1F2] dark:border-[#22334D] space-y-2 flex flex-col">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-[#2B5480] dark:text-sky-300 flex items-center gap-1.5">
-                    <HelpCircle className="w-4 h-4 text-[#2B5480] dark:text-sky-400 shrink-0" />
-                    c: Remains Unknown:
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-800 dark:text-sky-200 font-bold">
-                    PENDING
-                  </span>
-                </div>
+                <span className="text-xs font-bold uppercase tracking-wider text-[#2B5480] dark:text-sky-300 flex items-center gap-1.5">
+                  <HelpCircle className="w-4 h-4 text-[#2B5480] dark:text-sky-400 shrink-0" />
+                  c: Remains Unknown:
+                </span>
                 <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
                   <CitedText text={findings.remains_unknown} citations={citations} />
                 </p>
