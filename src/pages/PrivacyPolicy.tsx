@@ -17,7 +17,8 @@ const PROVIDERS: Provider[] = [
       <>
         The text you submit, the text read from a link you submit, the search results and fact-checks found for it,
         and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, one
-        frame cut from it. When no Groq key can be used, Gemini&apos;s smallest model is also sent the text of a
+        frame cut from it; for a linked social post, its first image (scaled down when it is larger than 1536
+        pixels). When no Groq key can be used, Gemini&apos;s smallest model is also sent the text of a
         linked social post, or of a long claim, to write the search query, and a claim in Hindi to be translated
         into English for the search.
       </>
@@ -60,8 +61,8 @@ const PROVIDERS: Provider[] = [
     name: "OpenRouter (third model tier)",
     sent: (
       <>
-        When Gemini and Groq do not answer: the same text as above. An uploaded image is sent to the models that
-        accept images. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
+        When Gemini and Groq do not answer: the same text as above. An uploaded image, or the first image of a
+        linked social post, is sent to the models that accept images. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
       </>
     ),
     terms: (
@@ -253,7 +254,8 @@ export default function PrivacyPolicy() {
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Uploaded files:</span> held in memory
             while the request runs. Videos, and images that need converting, are written to a private temporary folder
             that is deleted when the request ends; anything left behind by a crash is deleted when the server next
-            starts, once it is more than an hour old. Frames cut from linked videos are handled the same way.
+            starts, once it is more than an hour old. Frames cut from linked videos, and a linked post&apos;s image while
+            it is scaled down, are handled the same way.
           </li>
         </ul>
       </LegalSection>

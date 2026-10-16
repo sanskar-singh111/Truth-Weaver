@@ -240,6 +240,8 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               {inspection.model_saw_media
                 ? inspection.model_input === "sampled_frame"
                   ? "The model saw one frame of this video"
+                  : inspection.model_input === "post_image"
+                  ? "The model received the post's image"
                   : `The model received this ${inspection.media_kind}`
                 : `The model did not analyze this ${inspection.media_kind}`}
             </span>

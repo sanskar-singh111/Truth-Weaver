@@ -158,6 +158,9 @@ export interface UnfurledPost {
   // Set when verbatimContent is the words of the URL's slug and not text from the page:
   // says why (the page could not be fetched, or it gave no usable headline)
   urlOnlyReason?: string;
+  // The first image of a social post that has no video. It is sent to answering models that
+  // accept images.
+  postImageUrl?: string;
 }
 
 function extractUrlFromString(text: string): string | null {
@@ -488,6 +491,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 videoUrl: isVideo ? (videoUrl || twitterEmbedUrl) : undefined,
                 rawVideoUrl,
                 rawMediaUrl: rawMediaUrl || rawVideoUrl,
+                postImageUrl: isVideo ? undefined : tweet.media?.photos?.[0]?.url || undefined,
                 videoThumbnail,
                 videoDurationSeconds: isVideo ? videoDurationSeconds : undefined,
                 videoResolution: isVideo ? videoResolution : undefined,
@@ -535,6 +539,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoUrl: hasDirectVid ? (proxiedVid || twitterEmbedUrl) : undefined,
             rawVideoUrl: directVid,
             rawMediaUrl: directVid || mediaList[0],
+            postImageUrl: hasDirectVid ? undefined : vxData.mediaDetails?.find((m: any) => m.type === "image" && m.url)?.url,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(vxData.date)),
             extractedSearchQuery: buildPostSearchQuery(vxData.text, authorForQuery(vxData.user_name), postedAt(vxData.date)),
@@ -597,6 +602,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoUrl: isVideo ? (proxiedVid || twitterEmbedUrl) : undefined,
             rawVideoUrl,
             rawMediaUrl: rawVideoUrl || mediaList[0],
+            postImageUrl: isVideo ? undefined : mediaDetails.find((m: any) => m.type === "photo" && m.media_url_https)?.media_url_https,
             videoThumbnail,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(synData.created_at)),
@@ -718,6 +724,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             authorHandle: post.subreddit ? `r/${post.subreddit}` : undefined,
             verbatimContent: content.trim(),
             mediaUrls: post.url && !post.url.includes("reddit.com") ? [post.url] : [],
+            postImageUrl:
+              !isRedditVid && typeof post.url === "string" && /^https:\/\/i\.redd\.it\/[^?#]+\.(jpe?g|png|webp)$/i.test(post.url) ? post.url : undefined,
             isVideo: isRedditVid,
             videoUrl: rVidUrl,
             videoThumbnail: post.thumbnail && post.thumbnail.startsWith("http") ? post.thumbnail : undefined,
@@ -2013,6 +2021,8 @@ interface MediaAnalysis {
   probe: MediaProbe | null;
   // Dimensions and EXIF, uploaded images only
   imageMetadata: ImageMetadata | null;
+  // A linked image's bytes, when they were downloaded for the check
+  linkedImage?: { buffer: Buffer; mime: string };
 }
 
 /**
@@ -2114,6 +2124,88 @@ async function downloadLinkedImage(url: string, deadlineAt: number): Promise<{ b
   } catch (err: any) {
     return { error: `The linked image could not be downloaded (${describeSensorError(err)})` };
   }
+}
+
+// Longest side, in pixels, of a post's image as an answering model is sent it. A larger image
+// is scaled down: at this size the text of a photographed document stays readable, and the
+// request stays small.
+const MODEL_IMAGE_MAX_SIDE = 1536;
+// Largest image sent unscaled when it needs scaling but ffmpeg is not available
+const MODEL_IMAGE_MAX_UNSCALED_BYTES = 4 * 1024 * 1024;
+// Formats sent to a model as they are; any other is converted to JPEG first
+const MODEL_IMAGE_TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+export interface ModelImage {
+  buffer: Buffer;
+  mime: string;
+  width: number;
+  height: number;
+  // The downloaded image's size, when it was scaled down or converted
+  original?: { width: number; height: number; format: string };
+}
+
+// The first frame of an image as a JPEG whose longest side is at most `maxSide`, made with
+// ffmpeg. null when ffmpeg is missing or fails.
+async function scaleImageWithFfmpeg(buffer: Buffer, landscape: boolean, maxSide: number): Promise<Buffer | null> {
+  const ffmpeg = FFMPEG_BIN;
+  if (!ffmpeg) return null;
+  return withTempDir(async (dir) => {
+    const source = path.join(dir, "image");
+    const target = path.join(dir, "scaled.jpg");
+    try {
+      await fs.promises.writeFile(source, buffer);
+      // "-2" keeps the aspect ratio, rounded to an even number of pixels
+      const scale = landscape ? `scale='min(${maxSide},iw)':-2` : `scale=-2:'min(${maxSide},ih)'`;
+      await execFileAsync(ffmpeg, ["-v", "error", "-protocol_whitelist", "file", "-i", source, "-frames:v", "1", "-vf", scale, "-q:v", "3", "-y", target], { timeout: 10_000 });
+      return await fs.promises.readFile(target);
+    } catch (e: any) {
+      console.warn(`[Media] Could not scale the image with ffmpeg: ${describeSensorError(e)}`);
+      return null;
+    }
+  });
+}
+
+/**
+ * A post's image as an answering model is sent it: a JPEG, PNG or WebP no larger than
+ * MODEL_IMAGE_MAX_SIDE on its longest side. A larger image is scaled down and any other
+ * format converted to JPEG (HEIC with libheif, the rest with ffmpeg). Without ffmpeg, an
+ * image that needs scaling is sent as it is when it is small enough in bytes.
+ */
+async function prepareImageForModel(buffer: Buffer): Promise<ModelImage | { error: string }> {
+  let format = "";
+  let width = 0;
+  let height = 0;
+  try {
+    const size = imageSize(buffer);
+    format = typeof size.type === "string" ? size.type : "";
+    width = size.width;
+    height = size.height;
+  } catch {}
+  if (!format || !(width > 0) || !(height > 0)) return { error: "it is not an image whose size could be read" };
+
+  const directMime = MODEL_IMAGE_TYPES[format];
+  const tooLarge = Math.max(width, height) > MODEL_IMAGE_MAX_SIDE;
+  if (directMime && !tooLarge) return { buffer, mime: directMime, width, height };
+
+  let source = buffer;
+  if (HEIC_FORMATS.includes(format)) {
+    const jpeg = await decodeHeicToJpeg(buffer, { width, height });
+    if (!jpeg) return { error: "the HEIC image could not be decoded" };
+    if (!tooLarge) return { buffer: jpeg, mime: "image/jpeg", width, height, original: { width, height, format } };
+    source = jpeg;
+  }
+  const scaled = await scaleImageWithFfmpeg(source, width >= height, MODEL_IMAGE_MAX_SIDE);
+  if (scaled) {
+    try {
+      const size = imageSize(scaled);
+      return { buffer: scaled, mime: "image/jpeg", width: size.width, height: size.height, original: { width, height, format } };
+    } catch {}
+  }
+  if (directMime && buffer.length <= MODEL_IMAGE_MAX_UNSCALED_BYTES) {
+    console.warn(`[Media] The post's image (${width}x${height}) could not be scaled down; sending it at its own size.`);
+    return { buffer, mime: directMime, width, height };
+  }
+  return { error: `the ${format.toUpperCase()} image (${width}x${height}) could not be ${directMime ? "scaled down" : "converted to JPEG"}${FFMPEG_BIN ? "" : " (ffmpeg not found)"}` };
 }
 
 // Timestamps to sample from a video: evenly spread, one per equal slice of its length
@@ -2263,7 +2355,7 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
         analysis = { visual: visualNotMeasured(SENSOR_ERROR, { detail: image.error }), probe: null, imageMetadata: null };
       } else {
         // File facts are reported for uploads only, so a linked image's metadata is not kept
-        analysis = { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null };
+        analysis = { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null, linkedImage: image };
       }
     }
   } catch (err: any) {
@@ -2442,7 +2534,7 @@ const NOT_PROVIDED = "Not provided by the model.";
 const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
 const SOURCE_STANCES = ["supports", "refutes", "neutral", "unclear"];
 
-type ModelMediaInput = "uploaded_file" | "sampled_frame" | "none";
+type ModelMediaInput = "uploaded_file" | "sampled_frame" | "post_image" | "none";
 
 interface ResponseExtras {
   // The claim as submitted, used for the scope line when the model gives none
@@ -2455,6 +2547,8 @@ interface ResponseExtras {
   imageMetadata?: ImageMetadata | null;
   // What media, if any, was attached to the request the answering model received
   modelMediaInput?: ModelMediaInput;
+  // How the post's image was changed before it was sent ("scaled down from ..."); null when it was not
+  postImageChange?: string | null;
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
   isFallback?: boolean;
@@ -3012,6 +3106,8 @@ function formatVerificationResponse(
       note = `${who} received the uploaded ${kind}. Anything it says about the ${kind} is a model assessment, not a forensic measurement.`;
     } else if (input === "sampled_frame") {
       note = `${who} received one still frame sampled from the video, not the full video or its audio.`;
+    } else if (input === "post_image") {
+      note = `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
     } else if (isUploadedMedia) {
       note = `${who} was not sent the uploaded ${kind} and did not analyze it. The verdict is based on text only.`;
     } else {
@@ -4056,13 +4152,45 @@ async function verifyClaimCascade(
     ? { kind: "url", url: targetForensicMediaUrl, isVideo: isLikelyVideoUrl(targetForensicMediaUrl), durationSeconds: unfurled?.videoDurationSeconds }
     : null;
 
+  // The first image of a linked post, for the answering models that accept images. When
+  // Sightengine checks that same image its download is used; otherwise it is downloaded here,
+  // alongside the sensor checks.
+  const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl;
+  const sensorDownloadsPostImage = Boolean(
+    postImageUrl && SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET && mediaSource?.kind === "url" && !mediaSource.isVideo && mediaSource.url === postImageUrl
+  );
+
   console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : "image"} file` : "Text Claim (Bypassing)")}`);
-  const [mediaAnalysis, sensedAcoustic] = await Promise.all([
+  const [mediaAnalysis, sensedAcoustic, postImageDownload] = await Promise.all([
     mediaSource ? analyzeMedia(mediaSource) : Promise.resolve(null),
     analyze_acoustic_forensics(targetForensicMediaUrl),
+    postImageUrl && !sensorDownloadsPostImage ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : Promise.resolve(null),
   ]);
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
+
+  let postImage: ModelImage | null = null;
+  // How the image was changed before it was sent, for the prompt and the report; null when it was sent as downloaded
+  let postImageChange: string | null = null;
+  if (postImageUrl) {
+    const download = postImageDownload ?? mediaAnalysis?.linkedImage ?? { error: "The linked image could not be downloaded for the sensor check" };
+    const prepared = "error" in download ? download : await prepareImageForModel(download.buffer);
+    if ("error" in prepared) {
+      console.warn(`[Media] The post's image is not sent to any model: ${prepared.error}.`);
+    } else {
+      postImage = prepared;
+      const was = prepared.original;
+      postImageChange = !was
+        ? null
+        : was.width !== prepared.width || was.height !== prepared.height
+        ? `scaled down from ${was.width} x ${was.height} to ${prepared.width} x ${prepared.height} px`
+        : `converted from ${was.format.toUpperCase()} to JPEG`;
+      console.log(
+        `[Media] The post's image goes to models that accept images: ${prepared.width}x${prepared.height} ${prepared.mime}, ` +
+          `${Math.round(prepared.buffer.length / 1024)} KB${postImageChange ? ` (${postImageChange})` : " (as downloaded)"}.`
+      );
+    }
+  }
 
   const visualForensicData = mediaAnalysis?.visual ?? visualNotMeasured(SENSOR_NOT_APPLICABLE);
   // Resemble AI takes a media URL only, so the audio of an uploaded video is not checked
@@ -4186,6 +4314,10 @@ async function verifyClaimCascade(
         prompt += `\n\nMEDIA ACCESS: The uploaded file is attached to this request.`;
       } else if (mediaInput === "sampled_frame") {
         prompt += `\n\nMEDIA ACCESS: One still frame sampled from the video is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`;
+      } else if (mediaInput === "post_image") {
+        prompt +=
+          `\n\nMEDIA ACCESS: The attached image is the post's image (the first image in the post${postImageChange ? `, ${postImageChange}` : ""}). ` +
+          `It is part of what the post presents: read any text in it, since it can show what the post's claim rests on (a document, a screenshot). What it shows is your own observation, not a numbered source: say that it is what the post's image shows, and rest the verdict on the numbered sources.`;
       } else {
         prompt += `\n\nMEDIA ACCESS: The media is NOT attached to this request. You cannot see or hear it. Do not describe, transcribe, or assess its content, and do not state or imply that it was inspected.`;
         if (visualForensicData.checked) {
@@ -4204,7 +4336,7 @@ async function verifyClaimCascade(
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries };
+  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {
@@ -4339,7 +4471,7 @@ async function verifyClaimCascade(
   if (geminiPool.hasKeys() && FORCE_TIER <= 1) {
     // What Gemini is actually sent: the uploaded file, else one frame sampled from a linked video
     const geminiMediaInput: ModelMediaInput =
-      mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : "none";
+      mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : postImage ? "post_image" : "none";
     const geminiPrompt = buildUserPrompt(geminiMediaInput);
     console.info(
       `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
@@ -4353,7 +4485,7 @@ async function verifyClaimCascade(
     const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
     console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${mediaBuffer && mediaMime ? "request with uploaded media" : "no uploaded media"}).`);
 
-    // Contents payload: uploaded media or one extracted video frame, then the prompt
+    // Contents payload: uploaded media, one extracted video frame or the post's image, then the prompt
     const userContents: any[] = [];
     if (mediaBuffer && mediaMime) {
       userContents.push({ inlineData: { mimeType: mediaMime, data: mediaBuffer.toString("base64") } });
@@ -4361,6 +4493,8 @@ async function verifyClaimCascade(
       userContents.push({
         inlineData: { mimeType: "image/jpeg", data: visualForensicData.peak_frame_buffer.toString("base64") },
       });
+    } else if (postImage) {
+      userContents.push({ inlineData: { mimeType: postImage.mime, data: postImage.buffer.toString("base64") } });
     }
     userContents.push(geminiPrompt);
 
@@ -4561,9 +4695,9 @@ async function verifyClaimCascade(
     console.info("[Tier 3: OpenRouter] Skipped: no model here can be sent this upload (videos are never sent to OpenRouter).");
   }
   if (openrouterPool.hasKeys() && budgetLeft() > 0 && (!mediaOnly || openrouterVisionModels.length > 0)) {
-    // An uploaded image goes to vision models only; video uploads are never sent here
+    // An uploaded image, or else the post's image, goes to vision models only; video uploads are never sent here
     const openrouterInput = (vision: boolean): ModelMediaInput =>
-      vision && mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : "none";
+      !vision ? "none" : mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : postImage ? "post_image" : "none";
 
     const answer = await runTier<{ id: string; vision: boolean }>({
       label: "Tier 3 OpenRouter",
@@ -4579,13 +4713,18 @@ async function verifyClaimCascade(
         const mediaInput = openrouterInput(model.vision);
         const prompt = buildUserPrompt(mediaInput);
         // Support multimodal image verification in OpenRouter
-        const userMessageContent: any =
+        const image =
           mediaInput === "uploaded_file" && mediaBuffer
-            ? [
-                { type: "text", text: prompt },
-                { type: "image_url", image_url: { url: `data:${mediaMime};base64,${mediaBuffer.toString("base64")}` } },
-              ]
-            : prompt;
+            ? { mime: mediaMime, buffer: mediaBuffer }
+            : mediaInput === "post_image" && postImage
+            ? { mime: postImage.mime, buffer: postImage.buffer }
+            : null;
+        const userMessageContent: any = image
+          ? [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: `data:${image.mime};base64,${image.buffer.toString("base64")}` } },
+            ]
+          : prompt;
         try {
           const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
             method: "POST",

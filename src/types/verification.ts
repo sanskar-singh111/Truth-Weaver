@@ -214,7 +214,7 @@ export interface MediaInspection {
   media_kind: "image" | "video";
   media_source: "upload" | "url";
   model_saw_media: boolean;
-  model_input: "uploaded_file" | "sampled_frame" | "none";
+  model_input: "uploaded_file" | "sampled_frame" | "post_image" | "none";
   answered_by: string | null;
   note: string;
 }

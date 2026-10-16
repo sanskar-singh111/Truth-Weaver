@@ -118,6 +118,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
     ? `The uploaded ${inspection.media_kind}`
     : inspection.model_input === "sampled_frame"
     ? "One sampled video frame"
+    : inspection.model_input === "post_image"
+    ? "The post's first image"
     : "None (media not sent to the model)";
 
   return {
