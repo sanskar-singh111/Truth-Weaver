@@ -886,7 +886,9 @@ Takeaway: ${ov.takeaway}`;
         );
       })()}
 
-      {/* Primary Post Text & Factual Inaccuracy Highlighter (Rendered whenever post has text) */}
+      {/* The submitted text with the statements the model flagged. Shown here only: the context
+          card below holds the media and the post's origin, and whether the model saw the media
+          is said once, in the media panel. */}
       {submittedText && (
         <PostTextHighlighter
           postText={submittedText}
@@ -1030,21 +1032,6 @@ Takeaway: ${ov.takeaway}`;
                   </div>
                 )}
 
-                {inspection && !inspection.model_saw_media && (
-                  <div className="flex items-start gap-2 p-2.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200">
-                    <EyeOff className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                    <span className="leading-relaxed">{inspection.note}</span>
-                  </div>
-                )}
-
-                <div className="pt-1">
-                  <PostTextHighlighter
-                    postText={submittedText}
-                    result={result}
-                    title={social ? "Post Text Factual Audit" : "Claim Text Factual Audit"}
-                    compact
-                  />
-                </div>
               </div>
             </div>
           )}
