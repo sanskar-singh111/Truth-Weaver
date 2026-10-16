@@ -19,6 +19,7 @@ import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
+import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 
 const execFileAsync = promisify(execFile);
 
@@ -5006,17 +5007,6 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-// TRUST_PROXY: unset, "false" or "0" = off (the default); a number = that many proxy hops;
-// "true" = trust every hop (only when the proxy strips client-sent X-Forwarded-For); anything
-// else is passed to Express as is (addresses, subnets or "loopback", comma-separated)
-function parseTrustProxy(raw: string | undefined): boolean | number | string {
-  const value = (raw ?? "").trim();
-  if (!value || /^(false|off|no)$/i.test(value)) return false;
-  if (/^(true|on|yes)$/i.test(value)) return true;
-  if (/^\d+$/.test(value)) return Number(value) || false;
-  return value;
-}
-
 async function startServer() {
   const app = express();
   const isProduction = process.env.NODE_ENV === "production";
@@ -5024,7 +5014,8 @@ async function startServer() {
   app.disable("x-powered-by");
 
   // Behind a hosting proxy, req.ip is the proxy's address unless Express is told to trust it.
-  // Off by default: a client could otherwise set X-Forwarded-For and pick its own IP.
+  // Off by default: a client could otherwise set X-Forwarded-For and pick its own IP. On
+  // Render it is 3 (see server/trustProxy.ts).
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set("trust proxy", trustProxy);
   console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
@@ -5096,6 +5087,10 @@ async function startServer() {
       access_password_on: Boolean(accessConfig),
       // Whether X videos are played through this server's media proxy
       video_proxy_on: !STREAM_PROXY_DISABLED,
+      // How many addresses X-Forwarded-For held on this request (no addresses are reported).
+      // Behind a hosting proxy, on a request that did not set the header itself, this is the
+      // TRUST_PROXY value that makes the rate limits see the client's address.
+      forwarded_for_entries: forwardedForEntries(req.headers["x-forwarded-for"]),
       models: {
         gemini: GEMINI_MODELS,
         groq: GROQ_MODELS,

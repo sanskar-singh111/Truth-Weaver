@@ -195,7 +195,7 @@ keys separated by commas or newlines.
 | `FORCE_TIER` | Testing only: skip to tier 2 or 3 |
 | `VERIFY_RATE_LIMIT_PER_MINUTE`, `VERIFY_RATE_LIMIT_PER_DAY`, `VERIFY_GLOBAL_LIMIT_PER_DAY` | Rate limits (defaults 3, 10, 25) |
 | `VERIFY_RATE_LIMITS_DISABLED` | Turns the limits off; local development and evaluation only |
-| `TRUST_PROXY` | Hops or addresses of a proxy in front of the app, so limits see the real client IP |
+| `TRUST_PROXY` | Number of proxy hops in front of the app (3 on Render), so limits see the real client IP |
 | `STREAM_PROXY_TIMEOUT_MS`, `STREAM_PROXY_MAX_BYTES` | Limits of the X media proxy |
 | `MEDIA_PROXY_SECRET` | Secret that signs media-proxy links |
 
@@ -207,7 +207,10 @@ and the model lists. It never reports keys, key counts or usage.
 - **Rate limits** on `POST /api/verify`: 3 a minute and 10 a day per client IP, and 25 a day
   for the whole server (all configurable). Days are UTC days. A request is counted before its
   body is read, and a refused one gets HTTP 429 with `Retry-After`. Behind a proxy, set
-  `TRUST_PROXY` or every visitor shares the proxy's IP.
+  `TRUST_PROXY` to the number of addresses the proxies add to `X-Forwarded-For` (3 on Render;
+  `/api/health` reports the count as `forwarded_for_entries`), or every visitor shares the
+  proxy's IP. Addresses a client writes into the header itself are then ignored
+  ([`server/trustProxy.ts`](server/trustProxy.ts)).
 - **Private-network guard:** every user-supplied URL, and every redirect, goes through one
   fetch guard (`server/safeFetch.ts`): http and https on default ports only, and private,
   loopback, link-local, CGNAT, multicast and unspecified addresses refused for IPv4 and IPv6
