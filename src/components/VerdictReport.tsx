@@ -533,18 +533,20 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
       ? "Sightengine returned no score"
       : sensors?.manipulation_status || "Not checked";
   const vidMeta = result.backend_vid_data;
+  const mediaFileFacts: Array<{ label: string; value: string }> = result.is_video
+    ? [
+        { label: "Frames checked", value: typeof sensors?.frames_analyzed === "number" ? String(sensors.frames_analyzed) : NOT_MEASURED },
+        { label: "Duration", value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED },
+        { label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED },
+        { label: "Codec", value: vidMeta?.codec || NOT_MEASURED },
+      ]
+    : imageMetadataFacts(result.backend_img_data || result.data.image_forensics);
   const mediaCheckFacts: Array<{ label: string; value: string }> = mediaCheck
     ? [
         { label: "AI-generated (Sightengine)", value: sensorReading("AI-generation", sensors?.visual_analysis?.ai_generated_score_percent) },
         { label: "Deepfake (Sightengine)", value: sensorReading("deepfake", sensors?.visual_analysis?.deepfake_score_percent) },
-        ...(result.is_video
-          ? [
-              { label: "Frames checked", value: typeof sensors?.frames_analyzed === "number" ? String(sensors.frames_analyzed) : NOT_MEASURED },
-              { label: "Duration", value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED },
-              { label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED },
-              { label: "Codec", value: vidMeta?.codec || NOT_MEASURED },
-            ]
-          : imageMetadataFacts(result.backend_img_data || result.data.image_forensics)),
+        // Left out when none was read (a linked file is not downloaded); the media panel says why
+        ...(mediaFileFacts.some((fact) => fact.value !== NOT_MEASURED) ? mediaFileFacts : []),
       ]
     : [];
 

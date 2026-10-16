@@ -128,30 +128,42 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     if (usageText) {
       mediaRows.push({ label: "Sightengine operations used", value: usageText });
     }
-    if (!result.is_video) {
-      mediaRows.push(...imageMetadataFacts(imgMeta));
-    }
     if (result.is_video) {
       mediaRows.push({ label: "Voice sensor status", value: sensors?.voice_clone_likelihood || "Not checked" });
       mediaRows.push({
         label: "Resemble AI synthetic-voice score",
         value: percentOrUnmeasured(sensors?.acoustic_analysis?.synthetic_probability_percent),
       });
-      mediaRows.push({
-        label: "Duration",
-        value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED,
-      });
-      mediaRows.push({ label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED });
-      mediaRows.push({ label: "Frame rate", value: typeof vidMeta?.fps === "number" ? `${vidMeta.fps} FPS` : NOT_MEASURED });
-      mediaRows.push({ label: "Codec", value: vidMeta?.codec || NOT_MEASURED });
     }
     const fileMeta = result.is_video ? vidMeta : imgMeta;
-    mediaRows.push({ label: "File name", value: fileMeta?.file_name || NOT_MEASURED });
-    mediaRows.push({
-      label: "File size",
-      value: typeof fileMeta?.file_size_bytes === "number" ? `${fileMeta.file_size_bytes} bytes` : NOT_MEASURED,
-    });
-    mediaRows.push({ label: "SHA-256 of file", value: fileMeta?.sha256 || "Not computed (file was not uploaded)" });
+    const fileRows: Array<{ label: string; value: string }> = [
+      ...(result.is_video
+        ? [
+            {
+              label: "Duration",
+              value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED,
+            },
+            { label: "Resolution", value: vidMeta?.resolution || NOT_MEASURED },
+            { label: "Frame rate", value: typeof vidMeta?.fps === "number" ? `${vidMeta.fps} FPS` : NOT_MEASURED },
+            { label: "Codec", value: vidMeta?.codec || NOT_MEASURED },
+          ]
+        : imageMetadataFacts(imgMeta)),
+      { label: "File name", value: fileMeta?.file_name || NOT_MEASURED },
+      {
+        label: "File size",
+        value: typeof fileMeta?.file_size_bytes === "number" ? `${fileMeta.file_size_bytes} bytes` : NOT_MEASURED,
+      },
+      { label: "SHA-256 of file", value: fileMeta?.sha256 || NOT_MEASURED },
+    ];
+    // A linked file is not downloaded, so one line says so in place of rows that all read "Not measured"
+    if (fileRows.some((row) => row.value !== NOT_MEASURED)) {
+      mediaRows.push(...fileRows);
+    } else {
+      mediaRows.push({
+        label: "File facts",
+        value: `Not read: the ${result.is_video ? "video" : "image"} was linked, not uploaded.`,
+      });
+    }
   }
 
   // Text from posts and models is untrusted; escape it before it goes into the HTML document

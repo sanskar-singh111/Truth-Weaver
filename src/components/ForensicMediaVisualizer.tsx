@@ -188,6 +188,10 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         { label: "SHA-256 of file", value: imgMeta?.sha256 || NOT_MEASURED, mono: true },
       ];
 
+  // A linked file is not downloaded, so every fact would read "Not measured": the grid is left
+  // out and only the line saying why is shown
+  const anyFileFactMeasured = fileFacts.some((fact) => fact.value !== NOT_MEASURED);
+
   const fileFactsSource = isVideo
     ? vidMeta?.metadata_source === "ffprobe"
       ? "Size and SHA-256 computed from the uploaded bytes; duration, frame rate, resolution, codec and audio track read with ffprobe."
@@ -379,6 +383,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
           <span className="font-semibold uppercase tracking-wider text-[11px]">File Facts</span>
         </div>
 
+        {anyFileFactMeasured && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
           {fileFacts.map((fact) => (
             <div key={fact.label} className={fact.mono ? "col-span-2 md:col-span-4 min-w-0" : "min-w-0"}>
@@ -396,6 +401,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             </div>
           ))}
         </div>
+        )}
 
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{fileFactsSource}</p>
         {!isVideo && (
