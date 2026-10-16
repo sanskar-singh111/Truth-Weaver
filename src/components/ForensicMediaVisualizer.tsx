@@ -26,6 +26,8 @@ import {
   sightengineUsageText,
 } from "../lib/mediaFacts";
 import { SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel } from "../lib/sensorLabels";
+import { isExpiredProxyLink } from "../lib/mediaLinks";
+import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 
 interface ForensicMediaVisualizerProps {
   result: VerificationResult;
@@ -81,15 +83,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const resolvedVideoSrc = React.useMemo(() => {
     if (!actualVideoUrl) return "";
     if (isYouTubeEmbed || isTwitterEmbed) return actualVideoUrl;
-    if (actualVideoUrl.includes("/stream-proxy")) return actualVideoUrl;
-    if (
-      actualVideoUrl.startsWith("http") &&
-      (actualVideoUrl.includes("twimg.com") ||
-        actualVideoUrl.includes("twitter.com") ||
-        actualVideoUrl.includes("x.com"))
-    ) {
-      return `/api/stream-proxy?url=${encodeURIComponent(actualVideoUrl)}`;
-    }
+    // X videos arrive already as signed media-proxy links made by the server
     return actualVideoUrl;
   }, [actualVideoUrl, isYouTubeEmbed, isTwitterEmbed]);
 
@@ -104,13 +98,17 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
     ) && !u.includes("platform.twitter.com") && !u.includes("twitter.com/embed")
   );
 
+  // A proxied link saved in the history may have expired: the thumbnail is shown instead
+  const previewExpired = isExpiredProxyLink(actualVideoUrl);
+
   const candidateStreamUrls = React.useMemo(() => {
     const urls: string[] = [];
+    if (previewExpired) return urls;
     if (resolvedVideoSrc && isDirectVideo(resolvedVideoSrc)) urls.push(resolvedVideoSrc);
     if (actualVideoUrl && isDirectVideo(actualVideoUrl) && !urls.includes(actualVideoUrl)) urls.push(actualVideoUrl);
     if (rawVideoUrl && isDirectVideo(rawVideoUrl) && !urls.includes(rawVideoUrl)) urls.push(rawVideoUrl);
     return urls;
-  }, [resolvedVideoSrc, actualVideoUrl, rawVideoUrl]);
+  }, [resolvedVideoSrc, actualVideoUrl, rawVideoUrl, previewExpired]);
 
   const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
   const activeStreamSrc = candidateStreamUrls[currentStreamIndex] || candidateStreamUrls[0] || "";
@@ -313,6 +311,11 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                     className="w-full h-full min-h-[300px] max-h-[340px] rounded-lg border-0 bg-black"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
+                  />
+                ) : previewExpired ? (
+                  <ExpiredVideoPreview
+                    poster={result.media_preview || result.social_context?.media_preview_url}
+                    sourceUrl={rawVideoUrl || result.social_context?.post_url}
                   />
                 ) : (
                   <div className="relative w-full h-full flex flex-col items-center justify-center">

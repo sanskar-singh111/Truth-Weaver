@@ -17,6 +17,7 @@ import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from 
 import { sniffMediaType } from "./server/mediaType";
 import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
+import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 
 const execFileAsync = promisify(execFile);
 
@@ -349,6 +350,11 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
   // 0. Direct Video Files (.mp4, .webm, .mov, etc.)
   if (/\.(mp4|webm|mov|m3u8)(\?.*)?$/i.test(cleanUrl)) {
     const rawFileName = cleanUrl.split("/").pop()?.split("?")[0] || "video_source.mp4";
+    // An X video only plays through the media proxy, which takes signed links only
+    let onXCdn = false;
+    try {
+      onXCdn = isStreamProxyHost(new URL(cleanUrl).hostname);
+    } catch {}
     return {
       isSocialOrWeb: true,
       platform: "Direct Video Stream Ingest",
@@ -356,7 +362,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       verbatimContent: `Direct digital video stream ingest: ${rawFileName}`,
       mediaUrls: [cleanUrl],
       isVideo: true,
-      videoUrl: cleanUrl,
+      videoUrl: onXCdn ? mediaLinks.sign(cleanUrl) : cleanUrl,
+      // The sensors read the video from here when videoUrl is the proxy link
+      rawVideoUrl: onXCdn ? cleanUrl : undefined,
       canonicalUrl: cleanUrl,
       extractedSearchQuery: rawFileName.replace(/\.(mp4|webm|mov|m3u8)/, "").replace(/[_\-]+/g, " "),
     };
@@ -431,7 +439,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 isVideo = true;
                 rawVideoUrl = v.url;
                 rawMediaUrl = v.url;
-                videoUrl = v.url ? `/api/stream-proxy?url=${encodeURIComponent(v.url)}` : undefined;
+                videoUrl = v.url ? mediaLinks.sign(v.url) : undefined;
                 videoThumbnail = v.thumbnail_url;
                 videoDurationSeconds = typeof v.duration === "number" && v.duration > 0 ? Math.round(v.duration) : undefined;
                 if (v.width && v.height) {
@@ -498,7 +506,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           const vidDetail = vxData.mediaDetails?.find((m: any) => m.type === "video");
           const directVid = vidDetail?.url || vxData.media_URLs?.find((u: string) => /\.(mp4|webm|mov)(\?.*)?$/i.test(u));
           const hasDirectVid = Boolean(directVid);
-          const proxiedVid = directVid ? `/api/stream-proxy?url=${encodeURIComponent(directVid)}` : undefined;
+          const proxiedVid = directVid ? mediaLinks.sign(directVid) : undefined;
           const mediaList = vxData.media_URLs || [];
 
           return {
@@ -559,7 +567,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             }
           }
 
-          const proxiedVid = rawVideoUrl ? `/api/stream-proxy?url=${encodeURIComponent(rawVideoUrl)}` : undefined;
+          const proxiedVid = rawVideoUrl ? mediaLinks.sign(rawVideoUrl) : undefined;
           const author = synData.user?.name || (user !== "i" ? user : "X User");
           const handle = `@${synData.user?.screen_name || (user !== "i" ? user : "x")}`;
 
@@ -4587,6 +4595,9 @@ function isStreamProxyHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === "twimg.com" || host.endsWith(".twimg.com");
 }
+// The media proxy serves only links this server signed (see server/mediaLinks.ts)
+const MEDIA_PROXY_SECRET = mediaProxySecret();
+const mediaLinks = createMediaLinkSigner(MEDIA_PROXY_SECRET.secret);
 // Longest one proxied response may stream for; a player that needs more asks again with a Range
 const STREAM_PROXY_TIMEOUT_MS = envMs("STREAM_PROXY_TIMEOUT_MS", 120_000);
 // Largest one proxied response may be
@@ -4633,6 +4644,11 @@ async function startServer() {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set("trust proxy", trustProxy);
   console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
+  if (MEDIA_PROXY_SECRET.generated) {
+    console.warn(
+      `[StreamProxy] MEDIA_PROXY_SECRET is not set, so a random secret was made for this run: video links in results stop working when the server restarts (they also expire after ${MEDIA_LINK_TTL_MS / 3600_000} hours).`
+    );
+  }
 
   app.use((_req: Request, res: Response, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -4683,16 +4699,25 @@ async function startServer() {
   });
 
   // Media proxy for X (Twitter) videos, which play in the page only when requested with an X
-  // Referer. The app's video players send video.twimg.com URLs here (see
-  // ForensicMediaVisualizer and VerdictReport). It fetches from X's media CDN (*.twimg.com)
-  // only, checks every redirect against that list, streams only video, audio and image
-  // responses, and caps each response's size and time. It sends no CORS headers and refuses
-  // requests from other sites, so only this app's own pages can use it.
+  // Referer. It serves only links this server put in a verification result, signed with an
+  // expiry (see server/mediaLinks.ts). It fetches from X's media CDN (*.twimg.com) only, checks
+  // every redirect against that list, streams only video, audio and image responses, and caps
+  // each response's size and time. It sends no CORS headers and refuses requests from other
+  // sites, so only this app's own pages can use it.
   app.get(["/stream-proxy", "/api/stream-proxy"], async (req: Request, res: Response) => {
     const rawUrl = req.query.url;
     const site = req.get("sec-fetch-site");
     if (site && site !== "same-origin" && site !== "none") {
       return res.status(403).json({ error: "The media proxy only serves this app's own pages." });
+    }
+    const link = mediaLinks.verify(rawUrl, req.query.exp, req.query.sig);
+    if (link !== "ok") {
+      return res.status(403).json({
+        error:
+          link === "expired"
+            ? "This media link has expired. Verify the post again for a fresh link."
+            : "The media proxy only serves links issued by this server.",
+      });
     }
     let parsed: URL | null = null;
     try {

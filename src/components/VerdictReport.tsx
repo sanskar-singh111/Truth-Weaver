@@ -39,6 +39,8 @@ import { CitedText } from "./CitedText";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { capSnippet, cleanSnippet } from "../lib/snippets";
+import { isExpiredProxyLink } from "../lib/mediaLinks";
+import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -82,14 +84,18 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
     ) && !u.includes("platform.twitter.com") && !u.includes("twitter.com/embed")
   );
 
+  // A proxied link saved in the history may have expired: the thumbnail is shown instead
+  const previewExpired = isExpiredProxyLink(actualVideoUrl);
+
   // Build list of valid candidate direct video stream URLs
   const candidateStreamUrls = React.useMemo(() => {
     const urls: string[] = [];
+    if (previewExpired) return urls;
     if (resolvedVideoSrc && isDirectVideo(resolvedVideoSrc)) urls.push(resolvedVideoSrc);
     if (actualVideoUrl && isDirectVideo(actualVideoUrl) && !urls.includes(actualVideoUrl)) urls.push(actualVideoUrl);
     if (rawVideoUrl && isDirectVideo(rawVideoUrl) && !urls.includes(rawVideoUrl)) urls.push(rawVideoUrl);
     return urls;
-  }, [resolvedVideoSrc, actualVideoUrl, rawVideoUrl]);
+  }, [resolvedVideoSrc, actualVideoUrl, rawVideoUrl, previewExpired]);
 
   const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
   const activeStreamSrc = candidateStreamUrls[currentStreamIndex] || candidateStreamUrls[0] || "";
@@ -229,6 +235,8 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
               allowFullScreen
             />
           </div>
+        ) : previewExpired ? (
+          <ExpiredVideoPreview poster={poster} sourceUrl={rawVideoUrl || social?.post_url} />
         ) : (
           <div className="relative group">
             <video
@@ -949,10 +957,8 @@ Takeaway: ${ov.takeaway}`;
                     )
                   );
 
-                  const resolvedVideoSrc =
-                    actualVideoUrl && actualVideoUrl.startsWith("http") && !isYouTubeEmbed && !isTwitterEmbed && (actualVideoUrl.includes("twimg.com") || actualVideoUrl.includes("twitter.com") || actualVideoUrl.includes("x.com")) && !actualVideoUrl.includes("/stream-proxy")
-                      ? `/api/stream-proxy?url=${encodeURIComponent(actualVideoUrl)}`
-                      : actualVideoUrl;
+                  // X videos arrive already as signed media-proxy links made by the server
+                  const resolvedVideoSrc = actualVideoUrl;
 
                   if (actualVideoUrl) {
                     return (
