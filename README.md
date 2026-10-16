@@ -51,8 +51,10 @@ this browser, and the server's configuration as reported by `GET /api/health`.
   post: its author, first full sentence, and month and year).
 - **Web search:** Tavily first. SerpAPI is also called when Tavily has no key, fails,
   returns too few results, or has not answered within a short delay; the two result lists are
-  then merged. When the first search finds fewer than two sources that are
-  not social media, the server searches once more with "fact check" added. A claim in
+  then merged. When the first search finds fewer than two sources that are not social media
+  (and, when a model wrote the query, whose title or snippet names one of the two to four key
+  names it picked out), the server searches once more: with the model's Hindi query for an
+  India-related claim, otherwise with "fact check" added. A claim in
   Devanagari is searched in Hindi and, at the same time, in English (the written query, or a
   translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10

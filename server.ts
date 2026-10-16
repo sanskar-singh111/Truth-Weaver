@@ -3611,8 +3611,10 @@ function isMostlyDevanagari(text: string): boolean {
 }
 
 // A search for a claim that is not in Devanagari is followed by one more when it returned
-// fewer sources than this that are not social media: with fewer, a model has almost nothing
-// it is allowed to rest a verdict on. (A Devanagari claim always gets an English search.)
+// fewer sources than this that are not social media and, when a model wrote the query (see
+// writeSearchQuery), name one of its key names: with fewer, a model has almost nothing on
+// the event that it is allowed to rest a verdict on. (A Devanagari claim always gets an
+// English search.)
 const SEARCH_MIN_NON_SOCIAL = 2;
 // Longest a call to the quick model may take (translating a Hindi claim, writing a query)
 const QUICK_MODEL_TIMEOUT_MS = 5_000;
@@ -3815,6 +3817,13 @@ async function writeSearchQuery(input: {
   return written;
 }
 
+// True when a search result's title or snippet names one of the key names (any case)
+function mentionsKeyName(source: { title?: unknown; snippet?: unknown }, keyNames: string[]): boolean {
+  const normalize = (text: string) => text.normalize("NFC").toLowerCase().replace(/\s+/g, " ");
+  const text = normalize(`${source.title ?? ""} ${source.snippet ?? ""}`);
+  return keyNames.some((name) => text.includes(normalize(name)));
+}
+
 async function verifyClaimCascade(
   claimText: string,
   url?: string,
@@ -3940,16 +3949,33 @@ async function verifyClaimCascade(
           `${searchResults.filter((r) => String(r.id).endsWith("-en")).length} from the English one.`
       );
     }
-  } else if (runSearch && firstSearchResults.filter(isNotSocial).length < SEARCH_MIN_NON_SOCIAL) {
-    // Any other claim: one more search, for the same words plus "fact check", when the first
-    // found fewer than SEARCH_MIN_NON_SOCIAL sources that are not social media
-    const usable = firstSearchResults.filter(isNotSocial).length;
-    const secondQuery = `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
-    console.log(`[Search] The first search returned ${usable} source(s) that are not social media. Searching once more for: "${secondQuery}"`);
-    searchQueries.push(secondQuery);
-    const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
-    searchResults = mergeSearches(firstSearchResults, more);
-    console.log(`[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media.`);
+  } else if (runSearch) {
+    // Any other claim: one more search when the first found fewer than SEARCH_MIN_NON_SOCIAL
+    // sources that are not social media and, when a model wrote the query, name one of its key
+    // names in their title or snippet (four sources about something else are not evidence).
+    // The second search is the Hindi query for an India-related claim, else the same words
+    // plus "fact check".
+    const keyNames = writtenQuery?.keyNames ?? [];
+    const onTopic = (r: any) => isNotSocial(r) && (keyNames.length === 0 || mentionsKeyName(r, keyNames));
+    const usable = firstSearchResults.filter(onTopic).length;
+    const counted =
+      keyNames.length > 0
+        ? `that are not social media and name a key name (${keyNames.join(", ")}), of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
+        : "that are not social media";
+    if (usable < SEARCH_MIN_NON_SOCIAL) {
+      const secondQuery =
+        writtenQuery?.indiaRelated && writtenQuery.hindiQuery ? writtenQuery.hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+      console.log(`[Search] The first search returned ${usable} source(s) ${counted}. Searching once more for: "${secondQuery}"`);
+      searchQueries.push(secondQuery);
+      const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
+      searchResults = mergeSearches(firstSearchResults, more);
+      console.log(
+        `[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media, ` +
+          `${searchResults.filter((r) => String(r.id).endsWith("-b")).length} of them from the second search.`
+      );
+    } else if (keyNames.length > 0) {
+      console.log(`[Search] No second search: ${usable} source(s) from the first search are not social media and name a key name.`);
+    }
   }
 
   // A search result that is one of the published fact-checks is listed once, as the fact-check
