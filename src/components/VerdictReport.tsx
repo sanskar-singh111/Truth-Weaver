@@ -27,6 +27,7 @@ import {
   Link2,
   BadgeCheck,
   MessageSquareQuote,
+  Info,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
@@ -736,8 +737,8 @@ Takeaway: ${ov.takeaway}`;
       {/* 2. Pipeline overview card with the node graph (directly below hero banner) */}
       <div className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-3">
         <div className="flex items-center justify-between border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
-            <span className="text-[#3E664C] dark:text-emerald-400">❖</span> PIPELINE OVERVIEW
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">
+            PIPELINE OVERVIEW
           </h3>
         </div>
 
@@ -1132,7 +1133,7 @@ Takeaway: ${ov.takeaway}`;
 
       {/* 8. Context, Limitations & Significance */}
       {cls && (cls.context || cls.limitations || cls.significance) && (
-        <Section title="Context, Limitations &amp; Significance" icon={<span className="text-amber-500">📌</span>}>
+        <Section title="Context, Limitations &amp; Significance" icon={<Info className="w-4 h-4 text-amber-500" />}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             {cls.context && (
               <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={<CitedText text={cls.context} citations={citations} />} />

@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Copy,
   Check,
+  X,
 } from "lucide-react";
 import { VerificationResult, IncorrectTextSegment } from "../types/verification";
 import { CitedText } from "./CitedText";
@@ -435,9 +436,11 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
             <button
               type="button"
               onClick={() => setActiveHighlight(null)}
-              className="text-rose-600 dark:text-rose-400 hover:text-rose-800 text-xs font-mono font-bold cursor-pointer px-1"
+              className="text-rose-600 dark:text-rose-400 hover:text-rose-800 cursor-pointer px-1"
+              title="Close"
+              aria-label="Close"
             >
-              ✕
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
           <p className="font-mono text-rose-900 dark:text-rose-200 bg-white/70 dark:bg-neutral-900/60 p-2 rounded border border-rose-200 dark:border-rose-900 text-[11px]">
