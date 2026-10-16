@@ -39,7 +39,7 @@ import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
-import { capSnippet, cleanSnippet } from "../lib/snippets";
+import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 
@@ -1288,7 +1288,7 @@ Takeaway: ${ov.takeaway}`;
                       {src.stance && <span>Stance (model): {src.stance}</span>}
                       {!src.url && <span>No link given</span>}
                     </div>
-                    {snippet && <SourceSnippet key={snippet} text={snippet} />}
+                    {snippet && <SourceSnippet key={snippet} text={snippet} claimTexts={[submittedText, ov.scope]} />}
                   </div>
                 );
               })}
@@ -1374,15 +1374,16 @@ function Section({
   );
 }
 
-// A source's snippet, cut to SNIPPET_CAP_CHARS until "Show more". Print shows the cut text.
-const SourceSnippet: React.FC<{ text: string }> = ({ text }) => {
+// A source's snippet: the sentences that best match the claim until "Show more", which shows
+// the whole cleaned snippet. Print shows the excerpt.
+const SourceSnippet: React.FC<{ text: string; claimTexts: Array<string | undefined> }> = ({ text, claimTexts }) => {
   const [expanded, setExpanded] = useState(false);
-  const capped = capSnippet(text);
+  const { excerpt } = snippetExcerpt(text, claimTexts);
   return (
     <p className="text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed italic bg-[#FDFBF7] dark:bg-[#121110] p-3 rounded-lg border border-[#E6E1DA] dark:border-[#2C2824]">
-      <span className="print:hidden">&ldquo;{expanded ? text : capped}&rdquo;</span>
-      <span className="hidden print:inline">&ldquo;{capped}&rdquo;</span>
-      {capped !== text && (
+      <span className="print:hidden">&ldquo;{expanded ? text : excerpt}&rdquo;</span>
+      <span className="hidden print:inline">&ldquo;{excerpt}&rdquo;</span>
+      {excerpt !== text && (
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
