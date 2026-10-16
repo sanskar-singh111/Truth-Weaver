@@ -267,9 +267,24 @@ function xPostDateFromId(id: string): Date | null {
 
 const POST_QUERY_SENTENCE_MAX_CHARS = 140;
 
+// "October 2026"
+function monthYear(date: Date): string {
+  return date.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+// The month and year of a post's publishedDate ("2026-10-16 03:59 UTC"), or null without one
+function postedMonthYear(publishedDate?: string): string | null {
+  const match = publishedDate?.match(/^(\d{4})-(\d{2})-/);
+  return match ? monthYear(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1))) : null;
+}
+
+// Platforms whose posts get a search query written by a model (see writeSearchQuery)
+const SOCIAL_POST_PLATFORMS = new Set(["X (Twitter)", "Reddit", "TikTok", "YouTube"]);
+
 // Search query for a social post: the author's name, the post's first distinct sentence and
 // the month and year it was posted. The raw text makes a poor query: a slogan repeated three
-// times finds other uses of the slogan, not reporting about this post.
+// times finds other uses of the slogan, not reporting about this post. A model-written query
+// (see writeSearchQuery) is used in its place when one comes back.
 function buildPostSearchQuery(text: string, authorName?: string | null, postedAt?: Date | null): string {
   const seen = new Set<string>();
   const sentences: string[] = [];
@@ -283,7 +298,7 @@ function buildPostSearchQuery(text: string, authorName?: string | null, postedAt
   }
   // A short opener ("BREAKING: Big news.", "Wow.") says little, so the first fuller sentence is preferred
   const first = sentences.find((sentence) => sentence.split(" ").length >= 4) ?? sentences[0] ?? "";
-  const when = postedAt ? postedAt.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }) : "";
+  const when = postedAt ? monthYear(postedAt) : "";
   return [authorName?.trim(), first.slice(0, POST_QUERY_SENTENCE_MAX_CHARS).trim(), when].filter(Boolean).join(" ");
 }
 
@@ -3599,20 +3614,22 @@ function isMostlyDevanagari(text: string): boolean {
 // fewer sources than this that are not social media: with fewer, a model has almost nothing
 // it is allowed to rest a verdict on. (A Devanagari claim always gets an English search.)
 const SEARCH_MIN_NON_SOCIAL = 2;
-const TRANSLATE_TIMEOUT_MS = 5_000;
+// Longest a call to the quick model may take (translating a Hindi claim, writing a query)
+const QUICK_MODEL_TIMEOUT_MS = 5_000;
 const TRANSLATE_MAX_CHARS = 300;
 const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
 
+type QuickModelReply = { who: string; text: string } | { who: string | null; error: string };
+
 /**
- * An English rendering of a Hindi claim, for the English search. One call, to the quickest
- * model configured here that does not draw on the top Gemini model's quota: Groq's smallest
- * model, or Gemini's lite model when there is no usable Groq key. null when no such model is
- * available, the call fails or takes longer than TRANSLATE_TIMEOUT_MS, or the answer is not
- * English. The caller then goes without the English search.
+ * One call to the quickest model configured here that does not draw on the top Gemini model's
+ * quota: Groq's smallest model, or Gemini's lite model when there is no usable Groq key.
+ * With `json` the answer is asked for as a JSON object. Never throws: a failed call, one that
+ * takes longer than QUICK_MODEL_TIMEOUT_MS, or no usable key comes back as `error` (with
+ * `who` null when there was no model to ask).
  */
-async function translateClaimToEnglish(text: string): Promise<string | null> {
-  const startedAt = Date.now();
+async function askQuickModel(instruction: string, input: string, options: { maxTokens: number; json?: boolean }): Promise<QuickModelReply> {
   const groqModel = GROQ_MODELS[GROQ_MODELS.length - 1];
   const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
   const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
@@ -3620,8 +3637,7 @@ async function translateClaimToEnglish(text: string): Promise<string | null> {
   const groqKey = usableKey(groqPool, "groq", groqModel);
   const geminiKey = usableKey(geminiPool, "gemini", geminiModel);
 
-  let who = "";
-  let raw = "";
+  let who: string | null = null;
   try {
     if (groqKey !== -1) {
       who = `Groq (${groqModel})`;
@@ -3631,42 +3647,172 @@ async function translateClaimToEnglish(text: string): Promise<string | null> {
         body: JSON.stringify({
           model: groqModel,
           messages: [
-            { role: "system", content: TRANSLATE_INSTRUCTION },
-            { role: "user", content: text },
+            { role: "system", content: instruction },
+            { role: "user", content: input },
           ],
           temperature: 0,
-          max_completion_tokens: 400,
+          max_completion_tokens: options.maxTokens,
+          ...(options.json ? { response_format: { type: "json_object" } } : {}),
           ...groqReasoningParams(groqModel),
         }),
-        signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
       });
       if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
-      raw = (await resp.json()).choices?.[0]?.message?.content || "";
-    } else if (geminiKey !== -1) {
+      return { who, text: (await resp.json()).choices?.[0]?.message?.content || "" };
+    }
+    if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
-      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: TRANSLATE_TIMEOUT_MS } });
+      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: QUICK_MODEL_TIMEOUT_MS } });
       const response = await ai.models.generateContent({
         model: geminiModel,
-        contents: [text],
-        config: { systemInstruction: TRANSLATE_INSTRUCTION, temperature: 0 },
+        contents: [input],
+        config: { systemInstruction: instruction, temperature: 0, ...(options.json ? { responseMimeType: "application/json" } : {}) },
       });
-      raw = response.text || "";
-    } else {
-      console.warn("[Search] No English rendering: no Groq or Gemini lite key is available for it.");
-      return null;
+      return { who, text: response.text || "" };
     }
+    return { who: null, error: "no Groq or Gemini lite key is available for it" };
   } catch (err: any) {
-    console.warn(`[Search] No English rendering: ${who} failed after ${((Date.now() - startedAt) / 1000).toFixed(1)}s (${describeLlmError(err, TRANSLATE_TIMEOUT_MS)}).`);
+    return { who, error: describeLlmError(err, QUICK_MODEL_TIMEOUT_MS) };
+  }
+}
+
+const secondsSince = (startedAt: number) => ((Date.now() - startedAt) / 1000).toFixed(1);
+
+/**
+ * An English rendering of a Hindi claim, for the English search, from the quick model (see
+ * askQuickModel). null when no such model is available, the call fails or times out, or the
+ * answer is not English. The caller then goes without the English search.
+ */
+async function translateClaimToEnglish(text: string): Promise<string | null> {
+  const startedAt = Date.now();
+  const reply = await askQuickModel(TRANSLATE_INSTRUCTION, text, { maxTokens: 400 });
+  if ("error" in reply) {
+    console.warn(
+      reply.who
+        ? `[Search] No English rendering: ${reply.who} failed after ${secondsSince(startedAt)}s (${reply.error}).`
+        : `[Search] No English rendering: ${reply.error}.`
+    );
     return null;
   }
 
-  const english = raw.replace(/\s+/g, " ").trim().replace(/^["'\u201c]+|["'\u201d]+$/g, "").slice(0, TRANSLATE_MAX_CHARS).trim();
+  const english = reply.text.replace(/\s+/g, " ").trim().replace(/^["'“]+|["'”]+$/g, "").slice(0, TRANSLATE_MAX_CHARS).trim();
   if (english.length < 4 || isMostlyDevanagari(english)) {
-    console.warn(`[Search] No English rendering: ${who} did not return English text.`);
+    console.warn(`[Search] No English rendering: ${reply.who} did not return English text.`);
     return null;
   }
-  console.log(`[Search] English rendering by ${who} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s: "${english}"`);
+  console.log(`[Search] English rendering by ${reply.who} in ${secondsSince(startedAt)}s: "${english}"`);
   return english;
+}
+
+// A typed claim longer than this, in words or characters, is searched with a written query
+const LONG_CLAIM_WORDS = 40;
+const LONG_CLAIM_CHARS = 250;
+
+// A typed claim that makes a poor search query as it stands: a long one, or one that carries
+// the furniture of a post (hashtags, @handles, alert words such as BREAKING, emoji)
+function isLongOrNoisyClaim(text: string): boolean {
+  if (text.length > LONG_CLAIM_CHARS || text.split(/\s+/).filter(Boolean).length > LONG_CLAIM_WORDS) return true;
+  return /(^|\s)[#@]\p{L}/u.test(text) || /\b(?:BREAKING|JUST IN)\b/.test(text) || /\p{Extended_Pictographic}/u.test(text);
+}
+
+export interface WrittenQuery {
+  // English
+  query: string;
+  // The people and organisations at the centre of the event, used to tell whether a search
+  // result is about it
+  keyNames: string[];
+  indiaRelated: boolean;
+  // The query in Hindi, for an India-related claim; null otherwise
+  hindiQuery: string | null;
+}
+
+const WRITTEN_QUERY_MAX_CHARS = 200;
+const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
+const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
+{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_query": "<Hindi query>" or null}
+
+"query": in English, at most 14 words, made of:
+- the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
+- the core event, in plain words: what is said to have happened, and to whom.
+- the month and year given under "Posted", when one is given.
+Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.
+
+"key_names": two to four names central to this event, written as news reports would write them: people first, then organisations. Never a country, city, law, or a general body such as the police, the army, the government or a court. Fewer than two only when the text names fewer.
+
+"india_related": true when the event involves India, or Indian people, places or organisations.
+
+"hindi_query": when india_related is true, the same query written in Hindi in Devanagari script, with names as Hindi news writes them; otherwise null.`;
+
+// Text from the model with what a search engine should not get: emoji, hashtag and @ signs,
+// alert words and quotation marks
+function cleanWrittenText(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\p{Extended_Pictographic}|️/gu, " ")
+    .replace(/(^|\s)[#@](?=[\p{L}\p{N}_])/gu, "$1")
+    .replace(/\b(?:BREAKING|JUST IN)\b[:!]*/g, " ")
+    .replace(/["“”]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, WRITTEN_QUERY_MAX_CHARS)
+    .trim();
+}
+
+/**
+ * The search query for a social post, or for a typed claim that is long or noisy, written by
+ * the quick model (see askQuickModel): the names in it spelled correctly, the core event and
+ * the month and year of the post. The same call gives the key names that judge whether a
+ * search result is about the event, and a Hindi query for an India-related claim. null when
+ * the call fails, times out or gives no English query; the caller then searches with the
+ * query built from the text.
+ */
+async function writeSearchQuery(input: {
+  text: string;
+  platform?: string;
+  authorName?: string;
+  authorHandle?: string;
+  postedMonth?: string | null;
+}): Promise<WrittenQuery | null> {
+  const startedAt = Date.now();
+  const header = input.platform
+    ? [
+        `Source: a post on ${input.platform}`,
+        `Posted by: ${[input.authorName, input.authorHandle ? `(${input.authorHandle})` : ""].filter(Boolean).join(" ") || "not known"}`,
+        `Posted: ${input.postedMonth ?? "not known"}`,
+      ]
+    : ["Source: a claim typed by a user", "Posted: not known"];
+  const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
+  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: 700, json: true });
+  const giveUp = (why: string): null => {
+    console.warn(`[Search] No written query (${why}). Searching with the query built from the text.`);
+    return null;
+  };
+  if ("error" in reply) return giveUp(reply.who ? `${reply.who} failed after ${secondsSince(startedAt)}s: ${reply.error}` : reply.error);
+
+  const parsed = cleanLlmJson(reply.text);
+  let query = cleanWrittenText(parsed?.query);
+  if (query.length < 4 || isMostlyDevanagari(query)) return giveUp(`${reply.who} gave no English query`);
+  // The month and year of the post, when the model left them out
+  if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
+
+  const keyNames = new Map<string, string>();
+  for (const raw of Array.isArray(parsed.key_names) ? parsed.key_names : []) {
+    const name = cleanWrittenText(raw);
+    if (name.length >= 2 && name.length <= 60 && !keyNames.has(name.toLowerCase())) keyNames.set(name.toLowerCase(), name);
+  }
+  const indiaRelated = parsed.india_related === true;
+  const hindi = cleanWrittenText(parsed.hindi_query);
+  const written: WrittenQuery = {
+    query,
+    keyNames: [...keyNames.values()].slice(0, 4),
+    indiaRelated,
+    hindiQuery: indiaRelated && hindi.length >= 4 && isMostlyDevanagari(hindi) ? hindi : null,
+  };
+  console.log(
+    `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}" | key names: ${written.keyNames.join(", ") || "none"}` +
+      ` | India-related: ${indiaRelated ? "yes" : "no"}${written.hindiQuery ? ` | Hindi query: "${written.hindiQuery}"` : ""}`
+  );
+  return written;
 }
 
 async function verifyClaimCascade(
@@ -3717,9 +3863,33 @@ async function verifyClaimCascade(
   // written by this server is not a claim, so with none of those the lookups are skipped.
   const userText = rawInput.replace(/https?:\/\/[^\s"'<>]+/gi, " ").replace(/\s+/g, " ").trim();
   const postHasText = Boolean(unfurled && !unfurled.contentIsPlaceholder && unfurled.verbatimContent.trim());
-  const evidenceQuery = ((postHasText && unfurled?.extractedSearchQuery) || userText || "").trim();
-  const hasEvidenceQuery = evidenceQuery.length > 3;
+  // The query built from the text: a post's (see buildPostSearchQuery), a page's headline, or
+  // what the user typed
+  const builtQuery = ((postHasText && unfurled?.extractedSearchQuery) || userText || "").trim();
+  const hasEvidenceQuery = builtQuery.length > 3;
   const searchConfigured = tavilyPool.hasKeys() || serpApiPool.hasKeys();
+  const runSearch = hasEvidenceQuery && searchConfigured;
+
+  // A social post, or a typed claim that is long or noisy, is searched with a query the quick
+  // model writes (see writeSearchQuery). When that call fails, the built query is used.
+  const isSocialPost = postHasText && Boolean(unfurled && SOCIAL_POST_PLATFORMS.has(unfurled.platform));
+  const writtenQuery =
+    runSearch && (isSocialPost || (!postHasText && isLongOrNoisyClaim(userText)))
+      ? await writeSearchQuery(
+          isSocialPost && unfurled
+            ? {
+                text: unfurled.verbatimContent,
+                platform: unfurled.platform,
+                authorName: unfurled.authorName,
+                authorHandle: unfurled.authorHandle,
+                postedMonth: postedMonthYear(unfurled.publishedDate),
+              }
+            : { text: userText }
+        )
+      : null;
+  const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
+  // A claim in Devanagari is searched in Hindi first, any other claim in English
+  const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiQuery ?? builtQuery : writtenQuery.query;
 
   if (hasEvidenceQuery) {
     console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
@@ -3728,15 +3898,14 @@ async function verifyClaimCascade(
   }
 
   // Live web search (Tavily / SerpAPI) and published fact-checks (Google), fetched together.
-  // A claim written in Devanagari is searched twice, at the same time: as written, and in
+  // A claim written in Devanagari is searched twice, at the same time: in Hindi, and in
   // English (reporting and official pages in English are then within reach). The English
-  // search waits only for its own translation, never for the Hindi search.
-  const runSearch = hasEvidenceQuery && searchConfigured;
+  // query is the written one, or else a translation; the English search waits only for its
+  // own translation, never for the Hindi search.
   const searchQueries = runSearch ? [evidenceQuery] : [];
-  const hindiClaim = runSearch && isMostlyDevanagari(evidenceQuery);
   const searchInEnglish = async (): Promise<any[]> => {
     if (!hindiClaim) return [];
-    const english = await translateClaimToEnglish(evidenceQuery);
+    const english = writtenQuery?.query ?? (await translateClaimToEnglish(evidenceQuery));
     if (!english) {
       console.log("[Search] No English search: there is no English rendering of the claim to search with.");
       return [];

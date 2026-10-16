@@ -41,12 +41,20 @@ this browser, and the server's configuration as reported by `GET /api/health`.
 
 ### 1. Evidence
 
+- **Search query:** for a linked social post (X, Reddit, TikTok, YouTube), and for a typed
+  claim that is long or carries hashtags, @handles, "BREAKING" or emoji, a quick model writes
+  the query: the people and organisations named, spelled correctly (a hashtag gives the
+  spelling), the core event, and the month and year of the post. Alert words, emoji and the
+  posting account's name are left out, unless the post is the author's own statement. The
+  quick model is Groq's smallest model, or Gemini's lite model when no Groq key is usable,
+  with a 5-second limit; when it fails, the query is built from the text as before (for a
+  post: its author, first full sentence, and month and year).
 - **Web search:** Tavily first. SerpAPI is also called when Tavily has no key, fails,
   returns too few results, or has not answered within a short delay; the two result lists are
   then merged. When the first search finds fewer than two sources that are
   not social media, the server searches once more with "fact check" added. A claim in
-  Devanagari is searched as written and, at the same time, in English (translated by Groq's
-  smallest model, or Gemini's lite model when no Groq key is usable).
+  Devanagari is searched in Hindi and, at the same time, in English (the written query, or a
+  translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10
   matches, in parallel with the search.
 - Duplicate articles are dropped, and each source gets a type from its domain using a fixed
@@ -162,7 +170,7 @@ keys separated by commas or newlines.
 | Variable | Purpose |
 | --- | --- |
 | `GEMINI_API_KEYS` / `GEMINI_API_KEY` | Tier 1 |
-| `GROQ_API_KEYS` / `GROQ_API_KEY` | Tier 2, and the translation for Hindi searches |
+| `GROQ_API_KEYS` / `GROQ_API_KEY` | Tier 2, and the quick model that writes search queries and translates Hindi claims |
 | `OPENROUTER_API_KEYS` / `OPENROUTER_API_KEY` | Tier 3 |
 | `TAVILY_API_KEYS` / `TAVILY_API_KEY` | Web search (tried first) |
 | `SERPAPI_API_KEYS` / `SERPAPI_API_KEY` | Web search (fallback) |

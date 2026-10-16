@@ -17,8 +17,9 @@ const PROVIDERS: Provider[] = [
       <>
         The text you submit, the text read from a link you submit, the search results and fact-checks found for it,
         and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, one
-        frame cut from it. A claim in Hindi may also be sent to Gemini&apos;s smallest model to be translated into
-        English for the search.
+        frame cut from it. When no Groq key can be used, Gemini&apos;s smallest model is also sent the text of a
+        linked social post, or of a long claim, to write the search query, and a claim in Hindi to be translated
+        into English for the search.
       </>
     ),
     terms: (
@@ -39,8 +40,9 @@ const PROVIDERS: Provider[] = [
     sent: (
       <>
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
-        readings). Groq is never sent a file. Groq&apos;s smallest model may also translate a Hindi claim into
-        English for the search.
+        readings). Groq is never sent a file. Groq&apos;s smallest model is also sent the text of a linked social
+        post (with its author&apos;s name and the month it was posted), or of a long claim, to write the search
+        query, and a claim in Hindi to translate it into English for the search.
       </>
     ),
     terms: (
@@ -80,8 +82,9 @@ const PROVIDERS: Provider[] = [
     name: "Tavily (web search)",
     sent: (
       <>
-        A search query made from your claim or the text read from your link (and its English translation for a Hindi
-        claim, or the same words with &ldquo;fact check&rdquo; added).
+        A search query made from your claim or the text read from your link, written by a model for a social post or
+        a long claim (and its English translation for a Hindi claim, or the same words with &ldquo;fact
+        check&rdquo; added).
       </>
     ),
     terms: (
@@ -234,7 +237,8 @@ export default function PrivacyPolicy() {
           <li>
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Log lines:</span> the server writes a log
             while it works. It can include links you submit, the start of the text read from them, the search queries
-            and their English translations, which services answered, and errors. API keys are removed from the log.
+            (with the names a model picked out of the text) and their English translations, which services answered,
+            and errors. API keys are removed from the log.
             The app does not write IP addresses to it and does not delete log lines itself: how long they are kept
             depends on the hosting provider&apos;s log settings.
           </li>
