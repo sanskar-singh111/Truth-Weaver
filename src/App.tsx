@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Header } from "./components/Header";
+import { SiteFooter } from "./components/SiteFooter";
 import { Sidebar, SidebarTab } from "./components/Sidebar";
 import { OmniInputBar } from "./components/OmniInputBar";
 import { VerificationProgress } from "./components/VerificationProgress";
@@ -7,6 +8,7 @@ import { VerdictReport } from "./components/VerdictReport";
 import { VerificationResult } from "./types/verification";
 import { verifyCustomClaim, getEngineHealth, EngineHealthInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
 import { AlertCircle, Terminal } from "lucide-react";
+import { useDarkMode } from "./lib/theme";
 
 // Result of the last GET /api/health. "checking" until the first response comes back.
 type ServerStatus =
@@ -17,17 +19,8 @@ type ServerStatus =
 const HEALTH_POLL_MS = 30_000;
 
 export default function App() {
-  // Functional Theme Switcher with truth_weaver_theme localStorage persistence
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window !== "undefined") {
-      const saved =
-        localStorage.getItem("truth_weaver_theme") ||
-        localStorage.getItem("osint_theme");
-      if (saved) return saved === "dark";
-      return false;
-    }
-    return false;
-  });
+  // Light or dark theme, kept in local storage (truth_weaver_theme)
+  const [darkMode, toggleDarkMode] = useDarkMode();
 
   // Strict initial landing state: null on initial load, no default or mock dossiers
   const [currentResult, setCurrentResult] = useState<VerificationResult | null>(null);
@@ -52,18 +45,6 @@ export default function App() {
     }
     return [];
   });
-
-  // Sync dark class on root document and update localStorage key truth_weaver_theme
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add("dark");
-      localStorage.setItem("truth_weaver_theme", "dark");
-    } else {
-      root.classList.remove("dark");
-      localStorage.setItem("truth_weaver_theme", "light");
-    }
-  }, [darkMode]);
 
   // Persist history to localStorage
   useEffect(() => {
@@ -171,7 +152,7 @@ export default function App() {
       {/* Top Header: Sidebar Toggle, Plain text title, Theme Switcher, Minimalist profile badge */}
       <Header
         darkMode={darkMode}
-        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        onToggleDarkMode={toggleDarkMode}
         onToggleSidebar={() => setIsSidebarOpen(true)}
         onOpenHistory={() => {
           setIsSidebarOpen(true);
@@ -283,6 +264,8 @@ export default function App() {
             )}
         </>
       </main>
+
+      <SiteFooter />
     </div>
   );
 }
