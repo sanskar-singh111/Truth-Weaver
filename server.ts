@@ -28,7 +28,6 @@ const SECRET_VALUES = collectSecrets();
 installConsoleRedaction(SECRET_VALUES);
 
 import { GoogleGenAI } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 
 // Uploaded media is kept in memory (no temp file is written for it). One file of at most
 // 25 MB, and a few short text fields; the file's real type is checked in the route.
@@ -5288,8 +5287,10 @@ async function startServer() {
     }
   );
 
-  // Vite middleware setup
-  if (process.env.NODE_ENV !== "production") {
+  // Vite middleware setup. Vite is loaded in development only: the production server serves
+  // the built files and does not need Vite installed.
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

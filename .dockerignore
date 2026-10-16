@@ -1,0 +1,26 @@
+# Keys and local settings: never part of the image (settings come from the environment)
+.env
+.env.*
+**/.env
+**/.env.*
+env.txt
+**/env.txt
+
+# Local media, evaluation output and server state
+test-media/
+eval/results/
+.data/
+
+# Tooling, dependencies and build output (the image installs and builds its own). The local
+# assistant settings folder is written with a one-letter character class: it matches only it.
+.git/
+.cl[a]ude/
+node_modules/
+dist/
+build/
+coverage/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+**/.DS_Store
