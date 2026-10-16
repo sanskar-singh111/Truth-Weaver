@@ -105,6 +105,13 @@ interface ItemResult {
   // the query could not be read from the log or the response.
   search_query: string | null;
   search_query_source: "server log" | "response (fact_check_lookup.query)" | "no search was run" | null;
+  // What media the answering model was sent, from the response's media_inspection: the
+  // uploaded file, one sampled video frame, the post's image, or "none" (the request had media
+  // but the model was not sent it). null when the request had no media or there was no response.
+  model_media_input: "uploaded_file" | "sampled_frame" | "post_image" | "none" | null;
+  // true when that was an image (an uploaded image, the post's image or a video frame); null
+  // when there was no response
+  image_sent_to_model: boolean | null;
   server_log: string[] | null;
 }
 
@@ -354,6 +361,8 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     published_fact_checks: [],
     search_query: null,
     search_query_source: null,
+    model_media_input: null,
+    image_sent_to_model: null,
     server_log: null,
   };
 
@@ -424,6 +433,16 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     result.search_query_source = "response (fact_check_lookup.query)";
   }
 
+  const inspection = json.media_inspection;
+  const mediaInput = textOrNull(inspection?.model_input);
+  result.model_media_input = ["uploaded_file", "sampled_frame", "post_image", "none"].includes(mediaInput ?? "")
+    ? (mediaInput as ItemResult["model_media_input"])
+    : null;
+  result.image_sent_to_model =
+    result.model_media_input === "post_image" ||
+    result.model_media_input === "sampled_frame" ||
+    (result.model_media_input === "uploaded_file" && inspection?.media_kind === "image");
+
   result.sources = (Array.isArray(json.sources) ? json.sources : []).map((s: any) => scoreSource(item.relevant_terms, s));
   result.relevant_sources = result.sources.filter((s) => s.relevant).length;
   result.retrieval_hit = result.relevant_sources > 0;
@@ -464,9 +483,11 @@ function isProviderFailure(r: ItemResult): boolean {
 }
 
 const shareText = (r: ItemResult) => (r.sources.length > 0 ? `${r.relevant_sources}/${r.sources.length}` : "no sources");
+const MEDIA_TO_MODEL: Record<string, string> = { uploaded_file: "uploaded file", sampled_frame: "video frame", post_image: "post image", none: "not sent" };
+const mediaText = (input: ItemResult["model_media_input"]) => (input ? MEDIA_TO_MODEL[input] : "-");
 
 function printTable(results: ItemResult[]) {
-  const header = ["id", "set", "category", "lang", "expected", "got", "result", "retrieval hit", "relevant share", "reply script", "seconds", "engine"];
+  const header = ["id", "set", "category", "lang", "expected", "got", "result", "retrieval hit", "relevant share", "reply script", "media to model", "seconds", "engine"];
   const rows = results.map((r) => [
     r.id,
     r.set,
@@ -478,6 +499,7 @@ function printTable(results: ItemResult[]) {
     r.retrieval_hit ? "yes" : "no",
     shareText(r),
     r.script_match === null ? "-" : r.script_match ? "same" : `differs (${r.takeaway_script})`,
+    mediaText(r.model_media_input),
     r.client_seconds.toFixed(1),
     r.engine ?? "-",
   ]);
@@ -540,6 +562,11 @@ function summarize(results: ItemResult[]) {
       no_search_run_ids: results.filter((r) => r.search_query_source === "no search was run").map((r) => r.id),
       not_captured_ids: results.filter((r) => r.search_query_source === null).map((r) => r.id),
     },
+    // Report only: what media the answering model was given
+    media_to_model: {
+      image_sent: results.filter((r) => r.image_sent_to_model).map((r) => ({ id: r.id, input: r.model_media_input })),
+      media_not_sent_ids: results.filter((r) => r.model_media_input === "none").map((r) => r.id),
+    },
     average_seconds: results.length > 0 ? Number((results.reduce((sum, r) => sum + r.client_seconds, 0) / results.length).toFixed(1)) : null,
     slowest: slowest ? { id: slowest.id, seconds: slowest.client_seconds } : null,
     answered_by_engine: engines,
@@ -581,6 +608,12 @@ function printSummary(summary: ReturnType<typeof summarize>) {
     `Search query captured: ${query.captured}/${summary.items}` +
       (query.no_search_run_ids.length > 0 ? `; no search was run for ${query.no_search_run_ids.join(", ")}` : "") +
       (query.not_captured_ids.length > 0 ? `; NOT captured for ${query.not_captured_ids.join(", ")}` : "")
+  );
+  const media = summary.media_to_model;
+  console.log(
+    `Image sent to the answering model: ${
+      media.image_sent.length > 0 ? `${media.image_sent.length} (${media.image_sent.map((m) => `${m.id}: ${mediaText(m.input)}`).join(", ")})` : "0"
+    }` + (media.media_not_sent_ids.length > 0 ? `; media in the request but not sent for ${media.media_not_sent_ids.join(", ")}` : "")
   );
   console.log(`Average time:        ${summary.average_seconds !== null ? `${summary.average_seconds}s` : "no items"}`);
   console.log(`Slowest:             ${summary.slowest ? `${summary.slowest.seconds}s (${summary.slowest.id})` : "no items"}`);

@@ -241,7 +241,8 @@ those that would be harmful (`must_not`). A result passes when its verdict is in
 is a harmful error when it is in `must_not`, and is a miss otherwise. A response in which no
 model answered counts as an error, never as a verdict. Also reported, outside the pass rate:
 whether any returned source matches the item's `relevant_terms` (retrieval hit), the share of
-sources that do, whether the takeaway is in the claim's script, and the search query used.
+sources that do, whether the takeaway is in the claim's script, the search query used, and what
+media the answering model was sent (the uploaded file, a video frame or the post's image).
 
 **How to run it.** It sends real requests and spends search, model and detector quota (about
 16 seconds per item plus a 10-second gap; around 18 minutes for all 40).
