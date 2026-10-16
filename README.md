@@ -227,10 +227,10 @@ What is sent to each provider and what the server keeps is set out in the privac
 
 ## Evaluation
 
-`eval/claims.json` holds 40 claims with known answers: a **core** set of 20 well-known claims
-(regression check) and a **hard** set of 20 (wrong details, part-true claims, fake quotes,
-outdated claims, recent 2026 events, claims with no evidence, URL inputs, a political
-slogan), in English, Hindi and Hinglish.
+`eval/claims.json` holds 41 claims with known answers: a **core** set of 20 well-known claims
+(regression check) and a **hard** set of 21 (wrong details, part-true claims, fake quotes,
+outdated claims, recent 2026 events, claims with no evidence, URL inputs including an X post
+that presents a complaint as a booking, a political slogan), in English, Hindi and Hinglish.
 
 **How it is scored.** Each item lists the verdicts that count as correct (`expected`) and
 those that would be harmful (`must_not`). A result passes when its verdict is in `expected`,

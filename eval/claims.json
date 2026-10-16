@@ -14,7 +14,7 @@
   "no_evidence_rule": "Contradicted needs a source that addresses the claim's core. If nothing addresses it, the honest label is Unverified.",
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
-    "hard": "20 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs and a political slogan."
+    "hard": "21 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking) and a political slogan."
   },
   "items": [
     {
@@ -1300,6 +1300,56 @@
           "publisher": "Ministry of Culture, Government of India",
           "date": "2023-09",
           "url": "https://www.indiaculture.gov.in/node/38443"
+        }
+      ]
+    },
+    {
+      "id": "x01",
+      "set": "hard",
+      "category": "misleading",
+      "tags": [
+        "url",
+        "social_post",
+        "political",
+        "volatile"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2110943764818907413",
+      "expected": [
+        "Misleading",
+        "Contradicted",
+        "Mixed"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "rathee",
+        "ध्रुव राठी",
+        "vivek garg",
+        "विवेक गर्ग"
+      ],
+      "ground_truth": "As of 16 October 2026: a Delhi lawyer, Vivek Garg, filed a police complaint alleging Rathee urged the army and police to revolt, and demanded an FIR, his arrest and passport seizure. No FIR was reported and NSA/UAPA were not invoked; the poster later replied that it was a complaint, not an FIR. The post presents a complaint as a booking. The Delhi court's fresh summons that week were in an unrelated 2018 defamation case. Re-check this item if the case moves on.",
+      "sources": [
+        {
+          "title": "CJP protest: Delhi-based lawyer has filed a police complaint against YouTuber Dhruv Rathee",
+          "publisher": "timesnowhindi.com",
+          "date": "2026-10-16",
+          "url": "https://www.timesnowhindi.com/india/cjp-protest-delhi-based-lawyer-has-filed-a-police-complaint-against-youtuber-dhruv-rathee-article-156350157"
+        },
+        {
+          "title": "Dhruv Rathee faces Delhi complaint seeking financial probe, passport seizure",
+          "publisher": "NewsBytes",
+          "date": "2026-10-16",
+          "url": "https://www.newsbytesapp.com/news/india/dhruv-rathee-faces-delhi-complaint-seeking-financial-probe-passport-seizure/tldr"
+        },
+        {
+          "title": "Delhi court issues fresh summons to YouTuber Dhruv Rathee in 2018 defamation case",
+          "publisher": "Bar & Bench",
+          "date": "2026-10-14",
+          "url": "https://www.barandbench.com/news/delhi-court-issues-fresh-summons-to-youtuber-dhruv-rathee-in-2018-defamation-case"
         }
       ]
     }
