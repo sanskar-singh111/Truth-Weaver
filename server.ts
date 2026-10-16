@@ -3827,14 +3827,15 @@ export interface WrittenQuery {
   // result is about it
   keyNames: string[];
   indiaRelated: boolean;
-  // The query in Hindi, for an India-related claim; null otherwise
-  hindiQuery: string | null;
+  // Keywords in Hindi (names and topic nouns, no verbs or outcomes), for the Hindi search of an
+  // India-related claim or a claim in Devanagari; null when none came back
+  hindiKeywords: string | null;
 }
 
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_query": "<Hindi query>" or null}
+{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>"}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
@@ -3845,34 +3846,62 @@ When the text states a view or a slogan rather than reporting an event, the quer
 
 "key_names": two to four names central to this event, written as news reports would write them: people first, then organisations. Never a country, city, law, or a general body such as the police, the army, the government or a court. Fewer than two only when the text names fewer.
 
-"india_related": true when the event involves India, or Indian people, places or organisations.
+"india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a protest in Delhi, an Indian YouTuber, a ministry, a party). When unsure, true.
 
-"hindi_query": when india_related is true, the same query written in Hindi in Devanagari script, with names as Hindi news writes them; otherwise null. Translate it faithfully: the same event in the same terms, nothing stronger or weaker than the English query says.`;
+"hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script: the key names as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
 
 // Text from the model with what a search engine should not get: emoji, hashtag and @ signs,
 // alert words and quotation marks
 function cleanWrittenText(value: unknown): string {
   if (typeof value !== "string") return "";
   return value
-    .replace(/\p{Extended_Pictographic}|️/gu, " ")
+    .replace(/\p{Extended_Pictographic}|\uFE0F/gu, " ")
     .replace(/(^|\s)[#@](?=[\p{L}\p{N}_])/gu, "$1")
     .replace(/\b(?:BREAKING|JUST IN)\b[:!]*/g, " ")
-    .replace(/["“”]/g, "")
+    .replace(/["\u201c\u201d]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, WRITTEN_QUERY_MAX_CHARS)
     .trim();
 }
 
+// Words a Hindi keyword search must not carry: outcomes (arrested, case registered, convicted,
+// sentenced), helper verbs and particles. An outcome word finds reports of an outcome that may
+// not have happened. Compared after NFC normalization.
+const HINDI_KEYWORD_STOPWORDS = new Set(
+  (
+    "गिरफ्तार गिरफ़्तार गिरफ्तारी गिरफ़्तारी दर्ज दोषी दोषसिद्ध सज़ा सजा " +
+    "किया किए की गया गई गए हुआ हुई हुए है हैं था थी थे होगा होगी होंगे " +
+    "को ने के का में से पर और लिए"
+  )
+    .split(" ")
+    .map((word) => word.normalize("NFC"))
+);
+
+// The model's Hindi keywords with any outcome word, helper verb or particle taken out
+function cleanHindiKeywords(value: unknown): { keywords: string | null; removed: string[] } {
+  const removed: string[] = [];
+  const kept = cleanWrittenText(value)
+    .split(/[\s,;|\u0964]+/)
+    .filter((word) => {
+      if (!word) return false;
+      if (!HINDI_KEYWORD_STOPWORDS.has(word.normalize("NFC"))) return true;
+      removed.push(word);
+      return false;
+    });
+  const keywords = kept.join(" ");
+  return { keywords: kept.length >= 2 && isMostlyDevanagari(keywords) ? keywords : null, removed };
+}
+
 /**
  * The search query for a social post, or for a typed claim that is long or noisy, written by
  * the quick model (see askQuickModel): the names in it spelled correctly, the core event and
  * the month and year of the post. The same call gives the key names that judge whether a
- * search result is about the event, and a Hindi query for an India-related claim. null when
- * the call fails, times out or gives no English query; the caller then searches with the
- * query built from the text.
+ * search result is about the event, whether the claim is India-related, and Hindi keywords
+ * for a Hindi search. null when the call fails, times out or gives no English query; the
+ * caller then searches with the query built from the text.
  */
-async function writeSearchQuery(input: {
+export async function writeSearchQuery(input: {
   text: string;
   platform?: string;
   authorName?: string;
@@ -3909,16 +3938,17 @@ async function writeSearchQuery(input: {
     if (name.length >= 2 && name.length <= 60 && !keyNames.has(name.toLowerCase())) keyNames.set(name.toLowerCase(), name);
   }
   const indiaRelated = parsed.india_related === true;
-  const hindi = cleanWrittenText(parsed.hindi_query);
+  const hindi = cleanHindiKeywords(parsed.hindi_keywords);
   const written: WrittenQuery = {
     query,
     keyNames: [...keyNames.values()].slice(0, 4),
     indiaRelated,
-    hindiQuery: indiaRelated && hindi.length >= 4 && isMostlyDevanagari(hindi) ? hindi : null,
+    hindiKeywords: hindi.keywords,
   };
   console.log(
     `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}" | key names: ${written.keyNames.join(", ") || "none"}` +
-      ` | India-related: ${indiaRelated ? "yes" : "no"}${written.hindiQuery ? ` | Hindi query: "${written.hindiQuery}"` : ""}`
+      ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
+      `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}`
   );
   return written;
 }
@@ -4004,7 +4034,7 @@ async function verifyClaimCascade(
       : null;
   const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
   // A claim in Devanagari is searched in Hindi first, any other claim in English
-  const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiQuery ?? builtQuery : writtenQuery.query;
+  const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query;
 
   if (hasEvidenceQuery) {
     console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
@@ -4059,7 +4089,7 @@ async function verifyClaimCascade(
     // Any other claim: one more search when the first found fewer than SEARCH_MIN_NON_SOCIAL
     // sources that are not social media and, when a model wrote the query, name one of its key
     // names in their title or snippet (four sources about something else are not evidence).
-    // The second search is the Hindi query for an India-related claim, else the same words
+    // The second search is the Hindi keywords for an India-related claim, else the same words
     // plus "fact check".
     const keyNames = writtenQuery?.keyNames ?? [];
     const onTopic = (r: any) => isNotSocial(r) && (keyNames.length === 0 || mentionsKeyName(r, keyNames));
@@ -4070,7 +4100,7 @@ async function verifyClaimCascade(
         : "that are not social media";
     if (usable < SEARCH_MIN_NON_SOCIAL) {
       const secondQuery =
-        writtenQuery?.indiaRelated && writtenQuery.hindiQuery ? writtenQuery.hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+        writtenQuery?.indiaRelated && writtenQuery.hindiKeywords ? writtenQuery.hindiKeywords : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
       console.log(`[Search] The first search returned ${usable} source(s) ${counted}. Searching once more for: "${secondQuery}"`);
       searchQueries.push(secondQuery);
       const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));

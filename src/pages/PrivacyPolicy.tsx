@@ -84,8 +84,8 @@ const PROVIDERS: Provider[] = [
     sent: (
       <>
         A search query made from your claim or the text read from your link, written by a model for a social post or
-        a long claim (and its English translation for a Hindi claim, its Hindi version for a claim about India, or
-        the same words with &ldquo;fact check&rdquo; added).
+        a long claim (and its English translation for a Hindi claim, Hindi keywords for a claim about India, or the
+        same words with &ldquo;fact check&rdquo; added).
       </>
     ),
     terms: (

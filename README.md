@@ -48,15 +48,19 @@ this browser, and the server's configuration as reported by `GET /api/health`.
   posting account's name are left out, unless the post is the author's own statement. The
   quick model is Groq's smallest model, or Gemini's lite model when no Groq key is usable,
   with a 5-second limit; when it fails, the query is built from the text as before (for a
-  post: its author, first full sentence, and month and year).
+  post: its author, first full sentence, and month and year). The same call says whether the
+  claim is India-related (Indian people, places, organisations, government bodies, parties or
+  events; yes when unsure) and gives Hindi keywords: the key names in Devanagari, two or three
+  topic nouns and the month, with no verbs or outcome words such as "arrested" (any that come
+  back are removed).
 - **Web search:** Tavily first. SerpAPI is also called when Tavily has no key, fails,
   returns too few results, or has not answered within a short delay; the two result lists are
   then merged. When the first search finds fewer than two sources that are not social media
   (and, when a model wrote the query, whose title or snippet names one of the two to four key
-  names it picked out), the server searches once more: with the model's Hindi query for an
+  names it picked out), the server searches once more: with the model's Hindi keywords for an
   India-related claim, otherwise with "fact check" added. A claim in
-  Devanagari is searched in Hindi and, at the same time, in English (the written query, or a
-  translation by the same quick model).
+  Devanagari is searched in Hindi (the Hindi keywords, or the claim as written) and, at the
+  same time, in English (the written query, or a translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10
   matches, in parallel with the search.
 - Duplicate articles are dropped, and each source gets a type from its domain using a fixed
