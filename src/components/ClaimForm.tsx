@@ -11,6 +11,7 @@ import {
   ArrowRight,
   RotateCcw,
 } from "lucide-react";
+import { ACCEPTED_UPLOAD_TYPES } from "../lib/uploadTypes";
 import { SAMPLE_DOSSIERS } from "../data/sampleDossiers";
 
 interface ClaimFormProps {
@@ -204,7 +205,7 @@ export const ClaimForm: React.FC<ClaimFormProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,video/*"
+                accept={ACCEPTED_UPLOAD_TYPES}
                 onChange={handleFileChange}
                 className="hidden"
               />

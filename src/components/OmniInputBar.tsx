@@ -11,6 +11,7 @@ import {
   Globe,
   ExternalLink,
 } from "lucide-react";
+import { ACCEPTED_UPLOAD_TYPES } from "../lib/uploadTypes";
 
 interface OmniInputBarProps {
   onVerify: (data: {
@@ -82,12 +83,12 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
 
   return (
     <div className="w-full max-w-3xl mx-auto space-y-2">
-      {/* Hidden file input supporting images, videos, audio, and documents */}
+      {/* Hidden file input: the image, video and audio types the server accepts */}
       <input
         type="file"
         ref={fileInputRef}
         onChange={handleFileSelect}
-        accept="image/*,video/*,audio/*,.pdf"
+        accept={ACCEPTED_UPLOAD_TYPES}
         className="hidden"
       />
 
