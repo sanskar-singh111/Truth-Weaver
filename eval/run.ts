@@ -12,6 +12,12 @@ import fs from "fs";
 import path from "path";
 
 const BASE_URL = "http://localhost:3000";
+// When the server has an access password, the runner sends it from its own environment:
+//   ACCESS_USER=... ACCESS_PASSWORD=... npm run eval
+const ACCESS_USER = (process.env.ACCESS_USER ?? "").trim();
+const ACCESS_PASSWORD = (process.env.ACCESS_PASSWORD ?? "").trim();
+const AUTH_HEADERS: Record<string, string> =
+  ACCESS_USER && ACCESS_PASSWORD ? { Authorization: `Basic ${Buffer.from(`${ACCESS_USER}:${ACCESS_PASSWORD}`).toString("base64")}` } : {};
 const CLAIMS_FILE = path.join("eval", "claims.json");
 const RESULTS_DIR = path.join("eval", "results");
 // Where `npm run dev` output goes when the server is started for an evaluation run. When the
@@ -375,7 +381,7 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   try {
     const resp = await fetch(`${BASE_URL}/api/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...AUTH_HEADERS },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });

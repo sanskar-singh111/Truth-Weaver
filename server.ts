@@ -18,6 +18,7 @@ import { sniffMediaType } from "./server/mediaType";
 import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
+import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 
 const execFileAsync = promisify(execFile);
 
@@ -5041,6 +5042,22 @@ async function startServer() {
     next();
   });
 
+  // Optional access password for a test deployment (ACCESS_USER and ACCESS_PASSWORD, see
+  // server/accessAuth.ts). It covers every page, file and API route except the health check.
+  let accessConfig: AccessConfig | null;
+  try {
+    accessConfig = accessConfigFromEnv();
+  } catch (e: any) {
+    console.error(`[Access] ${e.message}`);
+    process.exit(1);
+  }
+  if (accessConfig) app.use(createAccessGuard(accessConfig));
+  console.log(
+    accessConfig
+      ? `[Access] Access password is on: every page and API route except ${ACCESS_EXEMPT_PATH} asks for it.`
+      : "[Access] Access password is off (ACCESS_USER and ACCESS_PASSWORD are not set)."
+  );
+
   // Requests carry a claim and a URL at most (a file comes as multipart, read by multer)
   app.use(express.json({ limit: "64kb" }));
   app.use(express.urlencoded({ extended: false, limit: "64kb" }));
@@ -5064,6 +5081,8 @@ async function startServer() {
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
+      // Whether the rest of the site asks for the access password
+      access_password_on: Boolean(accessConfig),
       models: {
         gemini: GEMINI_MODELS,
         groq: GROQ_MODELS,
