@@ -25,7 +25,8 @@ const MAX_ANCHORS = 6;
 const MAX_EVENT_WORDS = 24;
 const MAX_TERM_CHARS = 40;
 
-function normalize(text: string): string {
+/** NFC, lower case, runs of spaces as one: how both sides of a match are compared (the eval runner uses it too) */
+export function normalize(text: string): string {
   return text.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 }
 

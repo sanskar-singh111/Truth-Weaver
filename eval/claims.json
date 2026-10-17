@@ -14,7 +14,7 @@
   "no_evidence_rule": "Contradicted needs a source that addresses the claim's core. If nothing addresses it, the honest label is Unverified.",
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
-    "hard": "22 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name) and a political slogan."
+    "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model."
   },
   "items": [
     {
@@ -1376,10 +1376,11 @@
         "Supported"
       ],
       "relevant_terms": [
-        "kota",
-        "कोटा",
-        "toy pistol",
         "toy gun",
+        "toy pistol",
+        "टॉय गन",
+        "खिलौना बंदूक",
+        "नकली पिस्तौल",
         "sabal"
       ],
       "ground_truth": "False as stated. 'Allen' here is ALLEN Career Institute's Sabal campus in Kota, not a school in Allen, Texas. Police said no bullet was fired: a Class 11 student hit another with a metal toy pistol, injuring his head and face (NewsX, 17 October 2026).",
@@ -1389,6 +1390,58 @@
           "publisher": "NewsX",
           "date": "2026-10-17",
           "url": "https://www.newsx.com/regionals/watch-viral-video-student-pulls-pistol-at-kotas-allen-coaching-centre-brutal-clash-erupts-over-girl-dispute-284411/"
+        },
+        {
+          "title": "Kota Viral Video: 16-Year-Old JEE Aspirant Hit on Head With Toy Gun by Classmate Over Girl Dispute",
+          "publisher": "Asianet Newsable",
+          "date": "2026-10-17",
+          "url": "https://newsable.asianetnews.com/india/kota-viral-video-16-year-old-jee-aspirant-hit-on-head-with-toy-gun-by-classmate-over-girl-dispute-probe-on-watch-articleshow-4h7bui8"
+        },
+        {
+          "title": "कोटा के कोचिंग सेंटर में छात्रों के बीच हिंसक झड़प! टॉय गन की बट से सिर पर किया हमला, फायरिंग की अफवाह से मचा हड़कंप",
+          "publisher": "People's Update",
+          "date": "2026-10-17",
+          "url": "https://peoplesupdate.com/kota-allen-coaching-student-fight-toy-gun-attack-122950"
+        }
+      ]
+    },
+    {
+      "id": "x03",
+      "set": "hard",
+      "category": "true",
+      "tags": [
+        "source_quality",
+        "religion",
+        "recent"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Muslim persons banned at some garba events",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "shriraj nair",
+        "श्रीराज नायर"
+      ],
+      "ground_truth": "True. On 5 September 2026 the VHP said Muslims would not be allowed to take part in garba and dandiya events across Maharashtra during Navratri (from 11 October 2026), and told organisers to check Aadhaar cards and apply tilak at entry (PTI, via ThePrint and The Quint). This item checks that mainstream reports reach the model, not only advocacy sites.",
+      "sources": [
+        {
+          "title": "VHP bars participation of Muslims in garba, dandiya events in Maharashtra; sets rules for organisers",
+          "publisher": "ThePrint (PTI)",
+          "date": "2026-09-05",
+          "url": "https://theprint.in/india/vhp-bars-participation-of-muslims-in-garba-dandiya-events-in-maharashtra-sets-rules-for-organisers/3034433/"
+        },
+        {
+          "title": "VHP Bars Muslims From Garba, Dandiya Events Statewide In Maharashtra",
+          "publisher": "The Quint",
+          "date": "2026-09-05",
+          "url": "https://www.thequint.com/news/breaking-news/vhp-bars-muslims-garba-dandiya-maharashtra-guidelines"
         }
       ]
     }

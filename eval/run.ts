@@ -10,6 +10,7 @@
 
 import fs from "fs";
 import path from "path";
+import { normalize } from "../server/relevance";
 
 const BASE_URL = "http://localhost:3000";
 // When the server has an access password, the runner sends it from its own environment:
@@ -275,9 +276,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const textOrNull = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const numberOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-// Case-insensitive match of the item's relevant_terms against the given fields. Text is
-// NFC-normalized so a Hindi term matches however its letters were composed, and a URL is
-// also tried decoded, since non-Latin words in a path arrive percent-encoded.
+// Case-insensitive match of the item's relevant_terms against the given fields. Both sides
+// are normalized as the server's relevance check does (NFC, lower case, spaces collapsed; see
+// server/relevance.ts), so a Hindi term matches however its letters were composed, and a URL
+// is also tried decoded, since non-Latin words in a path arrive percent-encoded.
 function matchTerms(terms: string[], fields: unknown[]): string[] {
   const haystack = fields
     .flatMap((field) => {
@@ -289,10 +291,9 @@ function matchTerms(terms: string[], fields: unknown[]): string[] {
       } catch {}
       return decoded === text ? [text] : [text, decoded];
     })
-    .join("\n")
-    .normalize("NFC")
-    .toLowerCase();
-  return terms.filter((term) => haystack.includes(term.normalize("NFC").toLowerCase()));
+    .map(normalize)
+    .join("\n");
+  return terms.filter((term) => haystack.includes(normalize(term)));
 }
 
 function scoreSource(terms: string[], s: any, extraFields: unknown[] = []): ScoredSource {
