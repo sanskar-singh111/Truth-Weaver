@@ -1062,7 +1062,7 @@ Takeaway: ${ov.takeaway}`;
                             : "the post's image"}
                           ,{" "}
                           {visualNotes.query_writer
-                            ? `given to the query writer (${visualNotes.query_writer}) as clues for the search.`
+                            ? `given to the query writer, ${visualNotes.query_writer}, as clues for the search.`
                             : "given to the query writer, which wrote no query, so the search used the post's own text."}{" "}
                           They list what is visible, not what happened, and no verdict rests on them.
                         </p>
