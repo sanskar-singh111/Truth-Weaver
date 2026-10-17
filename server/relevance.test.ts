@@ -70,7 +70,20 @@ test("reads anchors and event words from the query writer's JSON, or null withou
       { en: "Kota", hi: "कोटा", ambiguous: false },
     ],
     eventWords: ["clash", "झगड़ा"],
+    dropped: [],
   });
   assert.equal(readRelevanceTerms({ key_names: ["ALLEN"] }), null);
   assert.equal(readRelevanceTerms(null), null);
+});
+
+test("drops event words that are anchors in any spelling, and words for people or roles", () => {
+  const read = readRelevanceTerms({
+    anchors: [
+      { en: "ALLEN", hi: "एलन", ambiguous: true },
+      { en: "Kota", hi: "कोटा", ambiguous: false },
+    ],
+    event_words: ["shot", "Allen", "कोटा", "student", "Classmate", "police", "छात्र", "सहपाठी", "पुलिस", "teacher", "women", "gun", "झगड़ा"],
+  });
+  assert.deepEqual(read?.eventWords, ["shot", "gun", "झगड़ा"]);
+  assert.deepEqual(read?.dropped, ["Allen", "कोटा", "student", "Classmate", "police", "छात्र", "सहपाठी", "पुलिस", "teacher", "women"]);
 });

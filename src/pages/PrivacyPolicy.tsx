@@ -42,10 +42,10 @@ const PROVIDERS: Provider[] = [
     sent: (
       <>
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
-        readings). Groq is never sent a file. Groq&apos;s smallest model is also sent the text of a linked social
+        readings). Groq is never sent a file. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
-        them, and the month it was posted), or of a long claim, to write the search query, and a claim in Hindi to
-        translate it into English for the search.
+        them, and the month it was posted), or of a long claim, to write the search query, and Groq&apos;s smallest
+        model a claim in Hindi to translate it into English for the search.
       </>
     ),
     terms: (

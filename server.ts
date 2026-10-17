@@ -3881,6 +3881,10 @@ const QUERY_WRITER_TIMEOUT_MS = 8_000;
 // Output room for the query writer's JSON (queries, anchors and event words in two scripts).
 // The Groq model reasons before it answers, and that counts against the same cap.
 const QUERY_WRITER_MAX_TOKENS = 2_500;
+// Groq models that write the query, in order: the larger one knows more places and
+// organisations, the smaller one is the fallback. Each attempt has QUERY_WRITER_TIMEOUT_MS.
+// Without a usable Groq key, Gemini's lite model writes it (see askQuickModel).
+const QUERY_WRITER_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const TRANSLATE_MAX_CHARS = 300;
 const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
@@ -3890,7 +3894,8 @@ type QuickModelReply = { who: string; text: string; detail?: string } | { who: s
 
 /**
  * One call to the quickest model configured here that does not draw on the top Gemini model's
- * quota: Groq's smallest model, or Gemini's lite model when there is no usable Groq key.
+ * quota: Groq's smallest model (or `groqModel` when given), or Gemini's lite model when there
+ * is no usable Groq key for it.
  * With `json` the answer is asked for as a JSON object. Never throws: a failed call, one that
  * takes longer than QUICK_MODEL_TIMEOUT_MS, or no usable key comes back as `error` (with
  * `who` null when there was no model to ask).
@@ -3898,10 +3903,10 @@ type QuickModelReply = { who: string; text: string; detail?: string } | { who: s
 async function askQuickModel(
   instruction: string,
   input: string,
-  options: { maxTokens: number; json?: boolean; timeoutMs?: number }
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string }
 ): Promise<QuickModelReply> {
   const timeoutMs = options.timeoutMs ?? QUICK_MODEL_TIMEOUT_MS;
-  const groqModel = GROQ_MODELS[GROQ_MODELS.length - 1];
+  const groqModel = options.groqModel ?? GROQ_MODELS[GROQ_MODELS.length - 1];
   const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
   const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
     pool.keys.findIndex((_key, i) => !activeCooldown(provider, model, i));
@@ -4027,16 +4032,17 @@ When the text states a view or a slogan rather than reporting an event, the quer
 
 Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Georgia" can be the US state or the country), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query".
 "second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
+Most posts checked here come from people in India. When a name could mean something in India and something elsewhere (for example "Hyderabad" can be the city in Telangana or the one in Sindh, Pakistan; "Salem" can be the city in Tamil Nadu or the one in Oregon, USA), and nothing in the post settles it (other place names, the language, the author's display name, bio or location), do not pick one: mark the name ambiguous, write "query" for one reading and "second_query" for the other, and give each reading the anchor that pins it down, such as its city or state, in its query and in "anchors" (marked not ambiguous). A bare name with no place does not settle it.
 
 "anchors": two to five names that pin the claim down: places, organisations and people, each as short as news headlines write it (a town's name alone, an organisation's short name). For each: "en", the name in English letters; "hi", the name as Hindi news writes it in Devanagari, or in English letters when Hindi news keeps it that way; "ambiguous": true when that short name could also mean other well-known places, people or organisations (a common first name or surname, a name shared by a town and a company), else false. Never a general body such as the police, the army, the government or a court, and no words for kinds of people (student, farmer, minister). Fewer than two only when the text names fewer.
 
 "event_words": six to twelve single words for what is said to have happened, as actions or objects, in English and in Hindi (Devanagari) as Hindi news writes them. Give the text's own words and also neutral words a report of the same event would use even if the claim turns out wrong. Example: for a claimed stabbing, "stabbed", "knife", "attack", "fight", "चाकू", "हमला", "झगड़ा". No names, no places, no words for people (student, police, victim) and no dates.
 
-"neutral_query" and "neutral_query_hi": the same event as a reporter would search for it before knowing whether the claim is true, at most 8 words each: the anchors, then neutral words for what happened. Leave out the claimed outcome (shot, killed, dead, arrested, booked, and the like) and any month, year or date. "neutral_query" is in English. "neutral_query_hi" is in Hindi (Devanagari), with each name written as Hindi news writes it, or kept in English letters when Hindi news keeps it that way. Example: for a post claiming that a bank manager in Indore was murdered by a colleague, write "Indore bank manager colleague attack" and "इंदौर बैंक मैनेजर सहकर्मी हमला".
+"neutral_query" and "neutral_query_hi": the same event as a reporter would search for it before knowing whether the claim is true, at most 8 words each: the anchors, then neutral words for what happened. Leave out the claimed outcome (shot, killed, dead, arrested, booked, and the like) and any month, year or date. "neutral_query" is in English. "neutral_query_hi" is in Hindi (Devanagari), with place and person names as Hindi news writes them and organisation and brand names kept in English letters. Example: for a post claiming that a bank manager in Indore was murdered by a colleague, write "Indore bank manager colleague attack" and "इंदौर बैंक मैनेजर सहकर्मी हमला".
 
 "india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a protest in Delhi, an Indian YouTuber, a ministry, a party). When unsure, true.
 
-"hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script: the anchors as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
+"hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script, except that organisation and brand names stay in English letters: the anchors as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
 
 // Text from the model with what a search engine should not get: emoji, hashtag and @ signs,
 // alert words and quotation marks
@@ -4085,7 +4091,7 @@ function cleanHindiKeywords(value: unknown): { keywords: string | null; removed:
 const NEUTRAL_QUERY_OUTCOME_WORDS = new Set(
   (
     "shot shoots shooting killed kills dead died dies death murdered murder arrested arrest booked convicted sentenced jailed " +
-    "गोली मौत मृत मारा मारी मारे हत्या गिरफ्तार गिरफ़्तार गिरफ्तारी गिरफ़्तारी दोषी सज़ा सजा"
+    "गोली गोलीबारी फायरिंग फ़ायरिंग मौत मृत मारा मारी मारे हत्या गिरफ्तार गिरफ़्तार गिरफ्तारी गिरफ़्तारी दोषी सज़ा सजा"
   )
     .split(" ")
     .map((word) => word.normalize("NFC").toLowerCase())
@@ -4149,18 +4155,40 @@ export async function writeSearchQuery(input: {
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
-  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: QUERY_WRITER_MAX_TOKENS, json: true, timeoutMs: QUERY_WRITER_TIMEOUT_MS });
-  const giveUp = (why: string): null => {
-    console.warn(`[Search] No written query (${why}). Searching with the query built from the text.`);
-    return null;
-  };
-  if ("error" in reply) return giveUp(reply.who ? `${reply.who} failed after ${secondsSince(startedAt)}s: ${reply.error}` : reply.error);
-
-  const parsed = cleanLlmJson(reply.text);
-  let query = cleanWrittenText(parsed?.query);
-  if (query.length < 4 || isMostlyDevanagari(query)) {
-    return giveUp(`${reply.who} gave no English query${reply.detail ? `; ${reply.detail}` : ""}; answer began: "${clipText(reply.text, 160)}"`);
+  // gpt-oss-120b, then gpt-oss-20b; a failed call or an answer without an English query moves
+  // on to the next. Without a Groq key, one attempt that askQuickModel gives to Gemini's lite model.
+  const failures: string[] = [];
+  let reply: { who: string; text: string; detail?: string } | null = null;
+  let parsed: any = null;
+  let query = "";
+  for (const groqModel of groqPool.hasKeys() ? QUERY_WRITER_GROQ_MODELS : [undefined]) {
+    const attemptStartedAt = Date.now();
+    const answer = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, {
+      maxTokens: QUERY_WRITER_MAX_TOKENS,
+      json: true,
+      timeoutMs: QUERY_WRITER_TIMEOUT_MS,
+      groqModel,
+    });
+    if ("error" in answer) {
+      failures.push(answer.who ? `${answer.who} failed after ${secondsSince(attemptStartedAt)}s: ${answer.error}` : answer.error);
+      continue;
+    }
+    const candidate = cleanLlmJson(answer.text);
+    const candidateQuery = cleanWrittenText(candidate?.query);
+    if (candidateQuery.length < 4 || isMostlyDevanagari(candidateQuery)) {
+      failures.push(`${answer.who} gave no English query${answer.detail ? `; ${answer.detail}` : ""}; answer began: "${clipText(answer.text, 160)}"`);
+      continue;
+    }
+    reply = answer;
+    parsed = candidate;
+    query = candidateQuery;
+    break;
   }
+  if (!reply) {
+    console.warn(`[Search] No written query (${failures.join("; ") || "no model was asked"}). Searching with the query built from the text.`);
+    return null;
+  }
+  if (failures.length > 0) console.warn(`[Search] Query writer fell back: ${failures.join("; ")}.`);
   // The month and year of the post, when the model left them out
   if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
 
@@ -4184,6 +4212,7 @@ export async function writeSearchQuery(input: {
     `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}"` +
       ` | anchors: ${written.relevance ? describeAnchors(written.relevance.anchors) : "none (no relevance check)"}` +
       ` | event words: ${written.relevance?.eventWords.join(", ") || "none"}` +
+      `${written.relevance?.dropped?.length ? ` (dropped: ${written.relevance.dropped.join(", ")})` : ""}` +
       ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
       `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}` +
       ` | second reading: ${written.secondQuery ? `"${written.secondQuery}"` : "none"}` +

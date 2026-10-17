@@ -19,6 +19,8 @@ export interface Anchor {
 export interface RelevanceTerms {
   anchors: Anchor[];
   eventWords: string[];
+  // Event words the model gave that were dropped: anchors, or words for people (for the log)
+  dropped?: string[];
 }
 
 const MAX_ANCHORS = 6;
@@ -53,6 +55,18 @@ export function isRelevantResult(source: { title?: unknown; snippet?: unknown },
   return terms.eventWords.length === 0 || terms.eventWords.some((word) => containsWord(text, word));
 }
 
+// Words for people or roles. They say who, not what happened, so they are never event words.
+const PEOPLE_WORDS = new Set(
+  (
+    "student students classmate classmates pupil pupils teacher teachers police policeman policemen cop cops officer officers " +
+    "man men woman women people person persons child children kid kids boy boys girl girls victim victims resident residents " +
+    "छात्र छात्रा छात्राएं छात्रों विद्यार्थी सहपाठी शिक्षक शिक्षिका अध्यापक पुलिस पुलिसकर्मी आदमी व्यक्ति युवक युवती महिला पुरुष " +
+    "लोग लोगों बच्चा बच्चे बच्ची बच्चों लड़का लड़के लड़की"
+  )
+    .split(" ")
+    .map(normalize)
+);
+
 // A term from the model: one line, no hashtag or @ sign, no quotation marks, not too long
 function cleanTerm(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -84,13 +98,22 @@ export function readRelevanceTerms(parsed: any): RelevanceTerms | null {
   }
   if (anchors.length === 0) return null;
 
+  // Event words that are also anchors (in any spelling) or words for people are dropped
+  const anchorSpellings = new Set(anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x)).map(normalize));
   const eventWords: string[] = [];
+  const dropped: string[] = [];
   for (const raw of Array.isArray(parsed?.event_words) ? parsed.event_words : []) {
     const word = cleanTerm(raw);
-    if (word && !eventWords.some((w) => normalize(w) === normalize(word))) eventWords.push(word);
+    if (!word) continue;
+    const key = normalize(word);
+    if (anchorSpellings.has(key) || PEOPLE_WORDS.has(key)) {
+      dropped.push(word);
+      continue;
+    }
+    if (!eventWords.some((w) => normalize(w) === key)) eventWords.push(word);
     if (eventWords.length >= MAX_EVENT_WORDS) break;
   }
-  return { anchors, eventWords };
+  return { anchors, eventWords, dropped };
 }
 
 /** The anchors as one line for the log: "Salem / सलेम (ambiguous), Tamil Nadu / तमिलनाडु" */

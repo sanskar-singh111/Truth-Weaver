@@ -47,8 +47,9 @@ this browser, and which services the server has keys for, as reported by `GET /a
   the query: the people and organisations named, spelled correctly (a hashtag gives the
   spelling), the core event, and the month and year of the post. Alert words, emoji and the
   posting account's name are left out, unless the post is the author's own statement. The
-  quick model is Groq's smallest model, or Gemini's lite model when no Groq key is usable,
-  with an 8-second limit; when it fails, the query is built from the text as before (for a
+  query writer is Groq's gpt-oss-120b, then gpt-oss-20b if that fails, or Gemini's lite model
+  when no Groq key is usable, with an 8-second limit per attempt; when they fail, the query is
+  built from the text as before (for a
   post: its author, first full sentence, and month and year). The same call says whether the
   claim is India-related (Indian people, places, organisations, government bodies, parties or
   events; yes when unsure) and gives Hindi keywords: the anchors in Devanagari, two or three
@@ -57,12 +58,17 @@ this browser, and which services the server has keys for, as reported by `GET /a
   when the unfurl API returns them. When a name could mean different well-known places, people
   or organisations ("Georgia": the US state or the country), it picks one from the post's other
   clues; when they leave it open, it writes a second query for the other reading, and both are
-  searched at the same time.
+  searched at the same time. Most posts checked here come from India, so when a name could
+  mean a place or organisation in India and one elsewhere ("Hyderabad": Telangana or Sindh) and
+  nothing in the post settles it, the name is marked ambiguous and each reading gets a query
+  with the anchor that pins it down (its city or state). In Hindi queries, organisation and
+  brand names stay in English letters.
 - **Relevance check:** the same call gives two short lists. *Anchors* are the names that pin
   the claim down (places, organisations, people), each in English and as Hindi news writes it,
   flagged when the name is ambiguous (a common surname, a name shared by a town and a company).
   *Event words* say what happened, as actions or objects, in both scripts, neutral words
-  included. A search result is relevant when its title or snippet has an event word and either
+  included; event words that are also anchors, or words for people and roles (student,
+  police, छात्र), are dropped in code. A search result is relevant when its title or snippet has an event word and either
   an unambiguous anchor or two different ambiguous anchors (two spellings of one anchor count
   once); without event words the anchors alone decide. Words are matched whole, without case,
   after NFC normalization ([`server/relevance.ts`](server/relevance.ts)). Without anchors, only
@@ -77,7 +83,7 @@ this browser, and which services the server has keys for, as reported by `GET /a
   model's Hindi neutral query (or its Hindi keywords) for an India-related claim, otherwise the
   query with "fact check" added. The news and Hindi searches use *neutral queries*, which the
   query writer also gives in English and Hindi: the anchors plus neutral words for what
-  happened, without the claimed outcome (shot, arrested, dead) and without month or year words
+  happened, without the claimed outcome (shot, arrested, dead, गोलीबारी, फायरिंग) and without month or year words
   (any that come back are removed). The first query is unchanged.
 - **Mainstream fallback:** when, after those searches, no kept result is a fact-checker, an
   official source or news, the Tavily news search runs with the neutral query (for a typed
