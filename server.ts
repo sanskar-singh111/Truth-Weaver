@@ -27,6 +27,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType } from "./server/sourceType";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
+import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 
 const execFileAsync = promisify(execFile);
 
@@ -3366,10 +3367,11 @@ function envMs(name: string, fallback: number): number {
 // Per-call ceilings, by tier. Answers are about 650 tokens, so a healthy model finishes well
 // inside these; a call that takes longer is treated as a timeout and the next model is tried.
 // Every call is also capped by the time left in the request budget.
-const GEMINI_CALL_TIMEOUT_MS = envMs("GEMINI_CALL_TIMEOUT_MS", 20_000);
+// Gemini's are never under its 10-second minimum deadline (see server/geminiDeadline.ts).
+const GEMINI_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_CALL_TIMEOUT_MS", 20_000));
 // A request that carries an uploaded image or video takes Gemini longer to answer, so its
 // calls get more time. Each call is still cut to the time left in the tier and the request.
-const GEMINI_MEDIA_CALL_TIMEOUT_MS = envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000);
+const GEMINI_MEDIA_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000));
 const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
 const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 45_000);
 // Most output OpenRouter may generate for one answer. The prompt asks for under 650 tokens,
@@ -3474,6 +3476,9 @@ interface TierSpec<M> {
   callTimeoutMs: number;
   // Time available for one call; zero or less means the tier is out of time
   timeLeft: () => number;
+  // When set, a call is made only with at least this much time available (Gemini refuses a
+  // deadline under 10 s); with less, the tier stops as out of time
+  callFits?: (timeLeftMs: number) => boolean;
   // Cooldown after a 429 that carries no retry delay
   rateLimitCooldownMs: number;
   // How this tier treats an overloaded model. When set, a 5xx is retried once after
@@ -3585,6 +3590,10 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
       const timeoutMs = spec.timeLeft();
       if (timeoutMs <= 0) {
         log("not tried: out of time", "leaving this tier");
+        return null;
+      }
+      if (spec.callFits && !spec.callFits(timeoutMs)) {
+        log(`not tried: only ${(timeoutMs / 1000).toFixed(1)}s of the budget left, less than a call to this provider needs`, "leaving this tier");
         return null;
       }
 
@@ -3899,11 +3908,17 @@ async function askQuickModel(
     }
     if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
-      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: timeoutMs } });
+      // Gemini is given its minimum deadline; a shorter wait of ours is ended here by the abort signal
+      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
       const response = await ai.models.generateContent({
         model: geminiModel,
         contents: [input],
-        config: { systemInstruction: instruction, temperature: 0, ...(options.json ? { responseMimeType: "application/json" } : {}) },
+        config: {
+          systemInstruction: instruction,
+          temperature: 0,
+          ...(options.json ? { responseMimeType: "application/json" } : {}),
+          abortSignal: AbortSignal.timeout(timeoutMs),
+        },
       });
       return { who, text: response.text || "" };
     }
@@ -4096,7 +4111,8 @@ function cleanNeutralQuery(value: unknown, hindi: boolean): { query: string | nu
 // They describe the media only: they go to the query writer, never to the answering model,
 // and no verdict rests on them.
 const VISUAL_NOTES_MODEL = "gemini-3.5-flash-lite";
-const VISUAL_NOTES_TIMEOUT_MS = 8_000;
+// Gemini's minimum deadline: it refuses a shorter one
+const VISUAL_NOTES_TIMEOUT_MS = GEMINI_MIN_DEADLINE_MS;
 // Longest the search waits for the media the notes are written from (the post's image, or
 // frames cut from its video); after that it goes ahead without notes
 const VISUAL_NOTES_MEDIA_WAIT_MS = 12_000;
@@ -4179,7 +4195,7 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
       contents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
     }
     contents.push("List what is visible in the images above, as instructed.");
-    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: VISUAL_NOTES_TIMEOUT_MS } });
+    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(VISUAL_NOTES_TIMEOUT_MS) } });
     const response = await ai.models.generateContent({
       model: VISUAL_NOTES_MODEL,
       contents,
@@ -5144,11 +5160,12 @@ async function verifyClaimCascade(
       keys: geminiPool.keys,
       callTimeoutMs: geminiCallTimeoutMs,
       timeLeft: () => callTimeout(geminiCallTimeoutMs, tier1Deadline),
+      callFits: geminiCallFits,
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS },
       attempt: async (model, key, timeoutMs) => {
         try {
-          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: timeoutMs } });
+          const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
           const response = await ai.models.generateContent({
             model,
             contents: userContents,

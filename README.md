@@ -48,7 +48,8 @@ this browser, and which services the server has keys for, as reported by `GET /a
   spelling), the core event, and the month and year of the post. Alert words, emoji and the
   posting account's name are left out, unless the post is the author's own statement. The
   query writer is Groq's gpt-oss-120b, then gpt-oss-20b if that fails, or Gemini's lite model
-  when no Groq key is usable, with an 8-second limit per attempt; when they fail, the query is
+  when no Groq key is usable, with an 8-second limit per attempt (Gemini is sent its 10-second
+  minimum deadline and the wait is ended here after 8); when they fail, the query is
   built from the text as before (for a
   post: its author, first full sentence, and month and year). The same call says whether the
   claim is India-related (Indian people, places, organisations, government bodies, parties or
@@ -64,7 +65,7 @@ this browser, and which services the server has keys for, as reported by `GET /a
   with the anchor that pins it down (its city or state). In Hindi queries, organisation and
   brand names stay in English letters.
 - **Visual notes:** for a social post with an image or a video, Gemini's lite model
-  (gemini-3.5-flash-lite, 8-second limit) is first shown the post's image or up to four
+  (gemini-3.5-flash-lite, 10-second limit, the shortest deadline Gemini accepts) is first shown the post's image or up to four
   frames cut from the video and lists only what is visible, in separate fields: a document's
   subject line or a screenshot's headline, the people and organisations named, the dates, the
   kind of place, up to five other pieces of readable text (signs, captions, letterheads), all
@@ -148,7 +149,8 @@ uploaded file) is not retried, and the model's cooldown doubles each time in a r
 120 s, ...). A Gemini 429 is read for the quota it names: a per-minute limit skips the model
 for a minute, and a per-day limit for an hour before it is tried again, while the next model
 answers (Google's retry delay for a daily quota can be many hours). One
-verification has a total budget of 120 seconds (`VERIFY_BUDGET_MS`). The report names the tier
+verification has a total budget of 120 seconds (`VERIFY_BUDGET_MS`); a Gemini model is not
+tried with less than 10 seconds of it left, since Gemini refuses a shorter deadline. The report names the tier
 and model that answered. `FORCE_TIER=2` or `3` skips the earlier tiers, for testing.
 
 ### 3. Evidence rules
