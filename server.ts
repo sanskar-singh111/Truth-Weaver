@@ -20,6 +20,7 @@ import { collectSecrets, installConsoleRedaction, redactJson } from "./server/re
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
+import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 
 const execFileAsync = promisify(execFile);
 
@@ -3886,12 +3887,17 @@ function isMostlyDevanagari(text: string): boolean {
 
 // A search for a claim that is not in Devanagari is followed by one more when it returned
 // fewer sources than this that are not social media and, when a model wrote the query (see
-// writeSearchQuery), name one of its key names: with fewer, a model has almost nothing on
+// writeSearchQuery), pass the relevance check (server/relevance.ts): with fewer, a model has almost nothing on
 // the event that it is allowed to rest a verdict on. (A Devanagari claim always gets an
 // English search.)
 const SEARCH_MIN_NON_SOCIAL = 2;
-// Longest a call to the quick model may take (translating a Hindi claim, writing a query)
+// Longest a call to the quick model may take (translating a Hindi claim); writing a query,
+// which asks for more output, may take QUERY_WRITER_TIMEOUT_MS
 const QUICK_MODEL_TIMEOUT_MS = 5_000;
+const QUERY_WRITER_TIMEOUT_MS = 8_000;
+// Output room for the query writer's JSON (queries, anchors and event words in two scripts).
+// The Groq model reasons before it answers, and that counts against the same cap.
+const QUERY_WRITER_MAX_TOKENS = 2_500;
 const TRANSLATE_MAX_CHARS = 300;
 const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
@@ -3906,7 +3912,12 @@ type QuickModelReply = { who: string; text: string; detail?: string } | { who: s
  * takes longer than QUICK_MODEL_TIMEOUT_MS, or no usable key comes back as `error` (with
  * `who` null when there was no model to ask).
  */
-async function askQuickModel(instruction: string, input: string, options: { maxTokens: number; json?: boolean }): Promise<QuickModelReply> {
+async function askQuickModel(
+  instruction: string,
+  input: string,
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number }
+): Promise<QuickModelReply> {
+  const timeoutMs = options.timeoutMs ?? QUICK_MODEL_TIMEOUT_MS;
   const groqModel = GROQ_MODELS[GROQ_MODELS.length - 1];
   const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
   const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
@@ -3932,7 +3943,7 @@ async function askQuickModel(instruction: string, input: string, options: { maxT
           ...(options.json ? { response_format: { type: "json_object" } } : {}),
           ...groqReasoningParams(groqModel),
         }),
-        signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
       const body = await resp.json();
@@ -3945,7 +3956,7 @@ async function askQuickModel(instruction: string, input: string, options: { maxT
     }
     if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
-      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: QUICK_MODEL_TIMEOUT_MS } });
+      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: timeoutMs } });
       const response = await ai.models.generateContent({
         model: geminiModel,
         contents: [input],
@@ -3955,7 +3966,7 @@ async function askQuickModel(instruction: string, input: string, options: { maxT
     }
     return { who: null, error: "no Groq or Gemini lite key is available for it" };
   } catch (err: any) {
-    return { who, error: describeLlmError(err, QUICK_MODEL_TIMEOUT_MS) };
+    return { who, error: describeLlmError(err, timeoutMs) };
   }
 }
 
@@ -4001,24 +4012,23 @@ function isLongOrNoisyClaim(text: string): boolean {
 export interface WrittenQuery {
   // English
   query: string;
-  // The people and organisations at the centre of the event, used to tell whether a search
-  // result is about it
-  keyNames: string[];
+  // The anchors (names that pin the claim down) and event words that tell whether a search
+  // result is about the event (see server/relevance.ts); null when the model gave no anchors
+  relevance: RelevanceTerms | null;
   indiaRelated: boolean;
   // Keywords in Hindi (names and topic nouns, no verbs or outcomes), for the Hindi search of an
   // India-related claim or a claim in Devanagari; null when none came back
   hindiKeywords: string | null;
   // A query for the other reading of a name that could mean different well-known places,
-  // people or organisations, when the text's clues do not settle which one it means, with that
-  // reading's key names. null (and an empty list) when the model gave none.
+  // people or organisations, when the text's clues do not settle which one it means; null
+  // when the model gave none
   secondQuery: string | null;
-  secondKeyNames: string[];
 }
 
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "second_key_names": ["<name>"]}
+{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>"}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
@@ -4027,14 +4037,16 @@ const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find 
 Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.
 When the text states a view or a slogan rather than reporting an event, the query is the author's name, the gist of what they say and the month and year. "query" is never empty.
 
-Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Allen" can be ALLEN Career Institute, the coaching institute in Kota, India, or the city of Allen, Texas), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query" and "key_names" ("ALLEN Career Institute Kota", not just "Allen").
-"second_query": when the clues still leave two readings open, a query for the other reading, built the same way, with its key names in "second_key_names". Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "" and "second_key_names" is [].
+Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Georgia" can be the US state or the country), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query".
+"second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
 
-"key_names": two to four names central to this event, written as news reports would write them: people first, then organisations. Never a country, city, law, or a general body such as the police, the army, the government or a court. Fewer than two only when the text names fewer.
+"anchors": two to five names that pin the claim down: places, organisations and people, each as short as news headlines write it (a town's name alone, an organisation's short name). For each: "en", the name in English letters; "hi", the name as Hindi news writes it in Devanagari, or in English letters when Hindi news keeps it that way; "ambiguous": true when that short name could also mean other well-known places, people or organisations (a common first name or surname, a name shared by a town and a company), else false. Never a general body such as the police, the army, the government or a court, and no words for kinds of people (student, farmer, minister). Fewer than two only when the text names fewer.
+
+"event_words": six to twelve single words for what is said to have happened, as actions or objects, in English and in Hindi (Devanagari) as Hindi news writes them. Give the text's own words and also neutral words a report of the same event would use even if the claim turns out wrong. Example: for a claimed stabbing, "stabbed", "knife", "attack", "fight", "चाकू", "हमला", "झगड़ा". No names, no places, no words for people (student, police, victim) and no dates.
 
 "india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a protest in Delhi, an Indian YouTuber, a ministry, a party). When unsure, true.
 
-"hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script: the key names as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
+"hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script: the anchors as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
 
 // Text from the model with what a search engine should not get: emoji, hashtag and @ signs,
 // alert words and quotation marks
@@ -4082,8 +4094,8 @@ function cleanHindiKeywords(value: unknown): { keywords: string | null; removed:
 /**
  * The search query for a social post, or for a typed claim that is long or noisy, written by
  * the quick model (see askQuickModel): the names in it spelled correctly, the core event and
- * the month and year of the post. The same call gives the key names that judge whether a
- * search result is about the event, whether the claim is India-related, and Hindi keywords
+ * the month and year of the post. The same call gives the anchors and event words that judge
+ * whether a search result is about the event, whether the claim is India-related, and Hindi keywords
  * for a Hindi search. null when the call fails, times out or gives no English query; the
  * caller then searches with the query built from the text.
  */
@@ -4107,7 +4119,7 @@ export async function writeSearchQuery(input: {
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
-  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: 1000, json: true });
+  const reply = await askQuickModel(QUERY_WRITER_INSTRUCTION, prompt, { maxTokens: QUERY_WRITER_MAX_TOKENS, json: true, timeoutMs: QUERY_WRITER_TIMEOUT_MS });
   const giveUp = (why: string): null => {
     console.warn(`[Search] No written query (${why}). Searching with the query built from the text.`);
     return null;
@@ -4122,14 +4134,6 @@ export async function writeSearchQuery(input: {
   // The month and year of the post, when the model left them out
   if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
 
-  const readNames = (value: unknown): string[] => {
-    const names = new Map<string, string>();
-    for (const raw of Array.isArray(value) ? value : []) {
-      const name = cleanWrittenText(raw);
-      if (name.length >= 2 && name.length <= 60 && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
-    }
-    return [...names.values()].slice(0, 4);
-  };
   const indiaRelated = parsed.india_related === true;
   const hindi = cleanHindiKeywords(parsed.hindi_keywords);
   let secondQuery: string | null = cleanWrittenText(parsed.second_query);
@@ -4137,26 +4141,20 @@ export async function writeSearchQuery(input: {
   else if (input.postedMonth && !secondQuery.includes(input.postedMonth.slice(-4))) secondQuery = `${secondQuery} ${input.postedMonth}`;
   const written: WrittenQuery = {
     query,
-    keyNames: readNames(parsed.key_names),
+    relevance: readRelevanceTerms(parsed),
     indiaRelated,
     hindiKeywords: hindi.keywords,
     secondQuery,
-    secondKeyNames: secondQuery ? readNames(parsed.second_key_names) : [],
   };
   console.log(
-    `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}" | key names: ${written.keyNames.join(", ") || "none"}` +
+    `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}"` +
+      ` | anchors: ${written.relevance ? describeAnchors(written.relevance.anchors) : "none (no relevance check)"}` +
+      ` | event words: ${written.relevance?.eventWords.join(", ") || "none"}` +
       ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
       `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}` +
-      ` | second reading: ${written.secondQuery ? `"${written.secondQuery}" (key names: ${written.secondKeyNames.join(", ") || "none"})` : "none"}`
+      ` | second reading: ${written.secondQuery ? `"${written.secondQuery}"` : "none"}`
   );
   return written;
-}
-
-// True when a search result's title or snippet names one of the key names (any case)
-function mentionsKeyName(source: { title?: unknown; snippet?: unknown }, keyNames: string[]): boolean {
-  const normalize = (text: string) => text.normalize("NFC").toLowerCase().replace(/\s+/g, " ");
-  const text = normalize(`${source.title ?? ""} ${source.snippet ?? ""}`);
-  return keyNames.some((name) => text.includes(normalize(name)));
 }
 
 async function verifyClaimCascade(
@@ -4312,14 +4310,13 @@ async function verifyClaimCascade(
     // post's date (posts are usually about the last few days), for each reading of the query.
     // When there are still too few, or for any other claim, the next search is the Hindi
     // keywords for an India-related claim, else the same words plus "fact check".
-    // With two readings of a name, a source about either one counts
-    const keyNames = [...(writtenQuery?.keyNames ?? []), ...(secondReadingQuery ? writtenQuery?.secondKeyNames ?? [] : [])];
-    const onTopic = (r: any) => isNotSocial(r) && (keyNames.length === 0 || mentionsKeyName(r, keyNames));
+    // Without anchors (no written query, or none came back) only the source type is checked
+    const relevance = writtenQuery?.relevance ?? null;
+    const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
     let usable = firstSearchResults.filter(onTopic).length;
-    const counted =
-      keyNames.length > 0
-        ? `that are not social media and name a key name (${keyNames.join(", ")}), of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
-        : "that are not social media";
+    const counted = relevance
+      ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
+      : "that are not social media";
     const newsWindow = isSocialPost && unfurled ? newsWindowAround(unfurled.publishedDate) : null;
     const runNewsSearch = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
     if (runNewsSearch && newsWindow) {
@@ -4341,7 +4338,7 @@ async function verifyClaimCascade(
       searchResults = mergeSearches(news, firstSearchResults);
       usable = searchResults.filter(onTopic).length;
       console.log(
-        `[Search] After the news search: ${usable} kept source(s) ${keyNames.length > 0 ? "are not social media and name a key name" : "are not social media"}, ` +
+        `[Search] After the news search: ${usable} kept source(s) ${relevance ? "are not social media and pass the relevance check" : "are not social media"}, ` +
           `${searchResults.filter((r) => /-n\d$/.test(String(r.id))).length} of ${searchResults.length} from the news search.`
       );
     }
@@ -4360,9 +4357,9 @@ async function verifyClaimCascade(
         `[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media, ` +
           `${searchResults.filter((r) => String(r.id).endsWith("-b")).length} of them from the second search.`
       );
-    } else if (keyNames.length > 0) {
+    } else if (relevance) {
       console.log(
-        `[Search] No ${runNewsSearch ? "further" : "second"} search: ${usable} source(s) ${runNewsSearch ? "after the news search" : "from the first search"} are not social media and name a key name.`
+        `[Search] No ${runNewsSearch ? "further" : "second"} search: ${usable} source(s) ${runNewsSearch ? "after the news search" : "from the first search"} are not social media and pass the relevance check.`
       );
     }
   }

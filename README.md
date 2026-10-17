@@ -48,21 +48,30 @@ this browser, and which services the server has keys for, as reported by `GET /a
   spelling), the core event, and the month and year of the post. Alert words, emoji and the
   posting account's name are left out, unless the post is the author's own statement. The
   quick model is Groq's smallest model, or Gemini's lite model when no Groq key is usable,
-  with a 5-second limit; when it fails, the query is built from the text as before (for a
+  with an 8-second limit; when it fails, the query is built from the text as before (for a
   post: its author, first full sentence, and month and year). The same call says whether the
   claim is India-related (Indian people, places, organisations, government bodies, parties or
-  events; yes when unsure) and gives Hindi keywords: the key names in Devanagari, two or three
+  events; yes when unsure) and gives Hindi keywords: the anchors in Devanagari, two or three
   topic nouns and the month, with no verbs or outcome words such as "arrested" (any that come
   back are removed). For a post, the model is also given the author's profile bio and location
   when the unfurl API returns them. When a name could mean different well-known places, people
-  or organisations ("Allen": ALLEN Career Institute in Kota, or Allen, Texas), it picks one from
-  the post's other clues; when they leave it open, it writes a second query for the other
-  reading, and both are searched at the same time.
+  or organisations ("Georgia": the US state or the country), it picks one from the post's other
+  clues; when they leave it open, it writes a second query for the other reading, and both are
+  searched at the same time.
+- **Relevance check:** the same call gives two short lists. *Anchors* are the names that pin
+  the claim down (places, organisations, people), each in English and as Hindi news writes it,
+  flagged when the name is ambiguous (a common surname, a name shared by a town and a company).
+  *Event words* say what happened, as actions or objects, in both scripts, neutral words
+  included. A search result is relevant when its title or snippet has an event word and either
+  an unambiguous anchor or two different ambiguous anchors (two spellings of one anchor count
+  once); without event words the anchors alone decide. Words are matched whole, without case,
+  after NFC normalization ([`server/relevance.ts`](server/relevance.ts)). Without anchors, only
+  the source type is checked.
 - **Web search:** Tavily first. SerpAPI is also called when Tavily has no key, fails,
   returns too few results, or has not answered within a short delay; the two result lists are
   then merged. When the first search finds fewer than two sources that are not social media
-  (and, when a model wrote the query, whose title or snippet names one of the two to four key
-  names it picked out), the server searches once more. For a social post that is a Tavily news
+  (and, when a model wrote the query, that pass the relevance check), the server searches once
+  more. For a social post that is a Tavily news
   search (`topic: "news"`) limited to articles dated from five days before the post to two days
   after it. When there are still too few, or for any other claim, the next search uses the
   model's Hindi keywords for an India-related claim, otherwise the query with "fact check"
