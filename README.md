@@ -67,6 +67,8 @@ this browser, and which services the server has keys for, as reported by `GET /a
   (gemini-3.5-flash-lite, 8-second limit) is first shown the post's image or up to four
   frames cut from the video and lists only what is visible: the kind of place, readable text
   (signs, logos, uniforms, captions) copied exactly with its language, and notable objects.
+  For a document or a screenshot, its subject line, headline and the lines naming who did
+  what come first; a letterhead, recipient lists and addresses only after them.
   The query writer gets the notes as clues for anchors and for choosing between readings of a
   name, never as facts about what happened. The model is told not to copy phone numbers, email
   addresses, street addresses, ID or account numbers or number plates, and the server removes
