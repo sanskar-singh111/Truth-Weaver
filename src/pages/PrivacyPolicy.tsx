@@ -19,8 +19,9 @@ const PROVIDERS: Provider[] = [
         and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, one
         frame cut from it; for a linked social post, its first image (scaled down when it is larger than 1536
         pixels). When no Groq key can be used, Gemini&apos;s smallest model is also sent the text of a
-        linked social post, or of a long claim, to write the search query, and a claim in Hindi to be translated
-        into English for the search.
+        linked social post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s
+        page gives them, and the month it was posted), or of a long claim, to write the search query, and a claim
+        in Hindi to be translated into English for the search.
       </>
     ),
     terms: (
@@ -42,8 +43,9 @@ const PROVIDERS: Provider[] = [
       <>
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
         readings). Groq is never sent a file. Groq&apos;s smallest model is also sent the text of a linked social
-        post (with its author&apos;s name and the month it was posted), or of a long claim, to write the search
-        query, and a claim in Hindi to translate it into English for the search.
+        post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
+        them, and the month it was posted), or of a long claim, to write the search query, and a claim in Hindi to
+        translate it into English for the search.
       </>
     ),
     terms: (
@@ -85,7 +87,8 @@ const PROVIDERS: Provider[] = [
       <>
         A search query made from your claim or the text read from your link, written by a model for a social post or
         a long claim (and its English translation for a Hindi claim, Hindi keywords for a claim about India, or the
-        same words with &ldquo;fact check&rdquo; added).
+        same words with &ldquo;fact check&rdquo; added). When a name in a social post could mean two different
+        places, people or organisations, a second query for the other meaning.
       </>
     ),
     terms: (

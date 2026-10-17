@@ -143,6 +143,10 @@ export interface UnfurledPost {
   platform: string;
   authorName?: string;
   authorHandle?: string;
+  // The author's profile bio and location, when the unfurl API returns them (FxTwitter does).
+  // They go to the query writer only, as clues to which place or organisation a name means.
+  authorBio?: string;
+  authorLocation?: string;
   verbatimContent: string;
   mediaUrls: string[];
   isVideo?: boolean;
@@ -483,6 +487,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 
               const author = tweet.author?.name || (user !== "i" ? user : "X User");
               const handle = `@${tweet.author?.screen_name || (user !== "i" ? user : "x")}`;
+              const profileText = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "") || undefined;
               console.log(`[Unfurl] FxTwitter extracted tweet from ${author}: "${tweet.text.slice(0, 60)}..." (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
 
               return {
@@ -490,6 +495,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 platform: "X (Twitter)",
                 authorName: author,
                 authorHandle: handle,
+                authorBio: profileText(tweet.author?.description),
+                authorLocation: profileText(tweet.author?.location),
                 verbatimContent: tweet.text.trim(),
                 mediaUrls: mediaList,
                 isVideo,
@@ -3901,12 +3908,17 @@ export interface WrittenQuery {
   // Keywords in Hindi (names and topic nouns, no verbs or outcomes), for the Hindi search of an
   // India-related claim or a claim in Devanagari; null when none came back
   hindiKeywords: string | null;
+  // A query for the other reading of a name that could mean different well-known places,
+  // people or organisations, when the text's clues do not settle which one it means, with that
+  // reading's key names. null (and an empty list) when the model gave none.
+  secondQuery: string | null;
+  secondKeyNames: string[];
 }
 
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>"}
+{"query": "<search query>", "key_names": ["<name>", "<name>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "second_key_names": ["<name>"]}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
@@ -3914,6 +3926,9 @@ const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find 
 - the month and year given under "Posted", when one is given.
 Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.
 When the text states a view or a slogan rather than reporting an event, the query is the author's name, the gist of what they say and the month and year. "query" is never empty.
+
+Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Allen" can be ALLEN Career Institute, the coaching institute in Kota, India, or the city of Allen, Texas), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query" and "key_names" ("ALLEN Career Institute Kota", not just "Allen").
+"second_query": when the clues still leave two readings open, a query for the other reading, built the same way, with its key names in "second_key_names". Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "" and "second_key_names" is [].
 
 "key_names": two to four names central to this event, written as news reports would write them: people first, then organisations. Never a country, city, law, or a general body such as the police, the army, the government or a court. Fewer than two only when the text names fewer.
 
@@ -3977,6 +3992,8 @@ export async function writeSearchQuery(input: {
   platform?: string;
   authorName?: string;
   authorHandle?: string;
+  authorBio?: string;
+  authorLocation?: string;
   postedMonth?: string | null;
 }): Promise<WrittenQuery | null> {
   const startedAt = Date.now();
@@ -3984,6 +4001,8 @@ export async function writeSearchQuery(input: {
     ? [
         `Source: a post on ${input.platform}`,
         `Posted by: ${[input.authorName, input.authorHandle ? `(${input.authorHandle})` : ""].filter(Boolean).join(" ") || "not known"}`,
+        `Author's bio: ${input.authorBio || "not given"}`,
+        `Author's location: ${input.authorLocation || "not given"}`,
         `Posted: ${input.postedMonth ?? "not known"}`,
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
@@ -4003,23 +4022,32 @@ export async function writeSearchQuery(input: {
   // The month and year of the post, when the model left them out
   if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
 
-  const keyNames = new Map<string, string>();
-  for (const raw of Array.isArray(parsed.key_names) ? parsed.key_names : []) {
-    const name = cleanWrittenText(raw);
-    if (name.length >= 2 && name.length <= 60 && !keyNames.has(name.toLowerCase())) keyNames.set(name.toLowerCase(), name);
-  }
+  const readNames = (value: unknown): string[] => {
+    const names = new Map<string, string>();
+    for (const raw of Array.isArray(value) ? value : []) {
+      const name = cleanWrittenText(raw);
+      if (name.length >= 2 && name.length <= 60 && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+    return [...names.values()].slice(0, 4);
+  };
   const indiaRelated = parsed.india_related === true;
   const hindi = cleanHindiKeywords(parsed.hindi_keywords);
+  let secondQuery: string | null = cleanWrittenText(parsed.second_query);
+  if (secondQuery.length < 4 || isMostlyDevanagari(secondQuery) || secondQuery.toLowerCase() === query.toLowerCase()) secondQuery = null;
+  else if (input.postedMonth && !secondQuery.includes(input.postedMonth.slice(-4))) secondQuery = `${secondQuery} ${input.postedMonth}`;
   const written: WrittenQuery = {
     query,
-    keyNames: [...keyNames.values()].slice(0, 4),
+    keyNames: readNames(parsed.key_names),
     indiaRelated,
     hindiKeywords: hindi.keywords,
+    secondQuery,
+    secondKeyNames: secondQuery ? readNames(parsed.second_key_names) : [],
   };
   console.log(
     `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}" | key names: ${written.keyNames.join(", ") || "none"}` +
       ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
-      `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}`
+      `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}` +
+      ` | second reading: ${written.secondQuery ? `"${written.secondQuery}" (key names: ${written.secondKeyNames.join(", ") || "none"})` : "none"}`
   );
   return written;
 }
@@ -4098,6 +4126,8 @@ async function verifyClaimCascade(
                 platform: unfurled.platform,
                 authorName: unfurled.authorName,
                 authorHandle: unfurled.authorHandle,
+                authorBio: unfurled.authorBio,
+                authorLocation: unfurled.authorLocation,
                 postedMonth: postedMonthYear(unfurled.publishedDate),
               }
             : { text: userText }
@@ -4130,9 +4160,18 @@ async function verifyClaimCascade(
     const results = await runLiveWebSearch(english, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now());
     return results.map((r) => ({ ...r, id: `${r.id}-en` }));
   };
-  const [firstSearchResults, englishSearchResults, factCheckLookup] = await Promise.all([
+  // A name the query writer could not pin down (see writeSearchQuery) is searched under its
+  // other reading too, at the same time, and the two result lists are merged
+  const secondReadingQuery = runSearch ? writtenQuery?.secondQuery ?? null : null;
+  if (secondReadingQuery) searchQueries.push(secondReadingQuery);
+  const [mainSearchResults, secondReadingResults, englishSearchResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
+      : Promise.resolve([] as any[]),
+    secondReadingQuery
+      ? runLiveWebSearch(secondReadingQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now()).then((results) =>
+          results.map((r) => ({ ...r, id: `${r.id}-r2` }))
+        )
       : Promise.resolve([] as any[]),
     searchInEnglish(),
     lookupPublishedFactChecks(
@@ -4146,6 +4185,15 @@ async function verifyClaimCascade(
   // only if neither list has anything else
   const mergeSearches = (first: any[], second: any[]) =>
     selectSearchSources(mergeSearchResults(first, second, first.length + second.length), DEFAULT_EVIDENCE_LIMITS.maxSources);
+  let firstSearchResults = mainSearchResults;
+  if (secondReadingResults.length > 0) {
+    firstSearchResults = mergeSearches(mainSearchResults, secondReadingResults);
+    console.log(
+      `[Search] Both readings' searches merged: ${firstSearchResults.length} source(s) kept, ` +
+        `${firstSearchResults.filter((r) => !String(r.id).endsWith("-r2")).length} from "${clipText(evidenceQuery, 60)}" and ` +
+        `${firstSearchResults.filter((r) => String(r.id).endsWith("-r2")).length} from "${clipText(secondReadingQuery, 60)}".`
+    );
+  }
   let searchResults = firstSearchResults;
   if (hindiClaim) {
     if (englishSearchResults.length > 0) {
@@ -4162,7 +4210,8 @@ async function verifyClaimCascade(
     // names in their title or snippet (four sources about something else are not evidence).
     // The second search is the Hindi keywords for an India-related claim, else the same words
     // plus "fact check".
-    const keyNames = writtenQuery?.keyNames ?? [];
+    // With two readings of a name, a source about either one counts
+    const keyNames = [...(writtenQuery?.keyNames ?? []), ...(secondReadingQuery ? writtenQuery?.secondKeyNames ?? [] : [])];
     const onTopic = (r: any) => isNotSocial(r) && (keyNames.length === 0 || mentionsKeyName(r, keyNames));
     const usable = firstSearchResults.filter(onTopic).length;
     const counted =
