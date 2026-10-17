@@ -1,0 +1,54 @@
+// The evidence rule: a decisive verdict must cite at least one numbered source that is not
+// social media. What attached media shows (an image, frames of a video) is the model's own
+// observation and carries no number, so it can describe the media but never by itself
+// carries a decisive verdict about a real-world event.
+
+// Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
+// nothing, so the citation rule must never turn it into "Unverified".
+export const DECISIVE_VERDICTS = ["Supported", "Contradicted", "Misleading", "Mixed"];
+
+// Every source number the model's answer cites, like [2] or [1, 4], in any text field
+export function citedSourceNumbers(data: any): Set<number> {
+  const texts: unknown[] = [
+    ...Object.values(data?.overall_verdict || {}),
+    data?.scores?.confidence_rationale,
+    ...(Array.isArray(data?.key_points) ? data.key_points : []),
+    ...Object.values(data?.context_limitations_significance || {}),
+    ...(Array.isArray(data?.atomic_claims) ? data.atomic_claims.map((a: any) => a?.reasoning) : []),
+    ...(Array.isArray(data?.text_audit?.incorrect_segments) ? data.text_audit.incorrect_segments.map((seg: any) => seg?.issue) : []),
+  ];
+  const numbers = new Set<number>();
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+      for (const n of match[1].split(",")) numbers.add(Number(n.trim()));
+    }
+  }
+  return numbers;
+}
+
+export type EvidenceRuleBreach =
+  // Every cited source is social media (their numbers)
+  | { kind: "only_social"; cited: number[] }
+  // The model was given sources but cited none of them
+  | { kind: "nothing_cited" }
+  // The model was given no sources to cite
+  | { kind: "no_sources" };
+
+/**
+ * Why `verdictLabel` breaks the evidence rule, or null when it does not: when it is not a
+ * decisive verdict, or when the answer cites a source that is not social media.
+ * `citations` are the numbered sources the model was given, with the type of each.
+ */
+export function evidenceRuleBreach(
+  verdictLabel: string,
+  data: any,
+  citations: Array<{ number: number; source_type: string }>
+): EvidenceRuleBreach | null {
+  if (!DECISIVE_VERDICTS.includes(verdictLabel)) return null;
+  const cited = citedSourceNumbers(data);
+  const citedSources = citations.filter((c) => cited.has(c.number));
+  if (citedSources.some((c) => c.source_type !== "social media")) return null;
+  if (citedSources.length > 0) return { kind: "only_social", cited: citedSources.map((c) => c.number) };
+  return citations.length > 0 ? { kind: "nothing_cited" } : { kind: "no_sources" };
+}

@@ -13,6 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
+import { evidenceRuleBreach } from "./server/evidenceRule";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
 import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
@@ -2653,7 +2654,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - If the user message says no sources were retrieved, and no media is attached, do not assess the claim from memory: set "verdict_label" to "Unverified", say in "takeaway" that no sources were retrieved so the claim could not be checked, and leave "atomic_claims", "incorrect_segments", "relevant_fact_checks" and "sources" empty.
 - Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified" (or "Opinion", when that is what the input is).
 - The details listed under PRIMARY SOURCE (platform, author, date posted, post text) were read from the platform for this request. Stating them needs no number; say that they come from the post itself.
-- A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows.
+- A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows. It can describe the media (what is visible, what text it carries), but it is not evidence of what happened in the world: a verdict of "Supported", "Contradicted", "Misleading" or "Mixed" about a real-world event must rest on at least one numbered source that is not social media. When only the media speaks to the event, the verdict is "Unverified", and what the media shows goes in the text fields.
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
 REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line that says which language each text field is written in. Follow it. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
@@ -2767,30 +2768,6 @@ interface Citation {
   publisher: string | null;
   title: string | null;
   source_type: SourceType;
-}
-
-// Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
-// nothing, so the citation rule below must never turn it into "Unverified".
-const DECISIVE_VERDICTS = ["Supported", "Contradicted", "Misleading", "Mixed"];
-
-// Every source number the model's answer cites, like [2] or [1, 4], in any text field
-function citedSourceNumbers(data: any): Set<number> {
-  const texts: unknown[] = [
-    ...Object.values(data?.overall_verdict || {}),
-    data?.scores?.confidence_rationale,
-    ...(Array.isArray(data?.key_points) ? data.key_points : []),
-    ...Object.values(data?.context_limitations_significance || {}),
-    ...(Array.isArray(data?.atomic_claims) ? data.atomic_claims.map((a: any) => a?.reasoning) : []),
-    ...(Array.isArray(data?.text_audit?.incorrect_segments) ? data.text_audit.incorrect_segments.map((seg: any) => seg?.issue) : []),
-  ];
-  const numbers = new Set<number>();
-  for (const text of texts) {
-    if (typeof text !== "string") continue;
-    for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
-      for (const n of match[1].split(",")) numbers.add(Number(n.trim()));
-    }
-  }
-  return numbers;
 }
 
 // The model returns the sources it relied on as { n, stance }. Replace each number with the
@@ -3056,37 +3033,35 @@ function formatVerificationResponse(
   // The prompt asks for this; this check enforces it. A verdict that fails is shown as
   // Unverified, and the response says what the model originally answered and why it changed.
   let verdictAdjustment: { original_verdict: string; reason: string } | null = null;
-  if (extras.answeredBy && DECISIVE_VERDICTS.includes(reportedVerdict.verdict_label)) {
-    const citations = extras.evidenceGiven?.citations ?? [];
-    const cited = citedSourceNumbers(data);
-    const citedSources = citations.filter((c) => cited.has(c.number));
-    const usable = citedSources.filter((c) => c.source_type !== "social media");
-    if (usable.length === 0) {
-      const original = reportedVerdict.verdict_label;
-      const why =
-        citedSources.length > 0
-          ? `it cited only social media posts (${citedSources.map((c) => `[${c.number}]`).join(", ")}), which can show that a claim is circulating but cannot confirm or refute it`
-          : citations.length > 0
-          ? "it did not cite any of the sources it was given"
-          : "it was given no sources to cite";
-      // The notice is written in Hindi for a claim in Devanagari, like the rest of the reply
-      const whyInHindi =
-        citedSources.length > 0
-          ? `उसने केवल सोशल मीडिया पोस्ट का हवाला दिया (${citedSources.map((c) => `[${c.number}]`).join(", ")}), जो यह तो दिखा सकती हैं कि दावा फैल रहा है, पर उसकी पुष्टि या खंडन नहीं कर सकतीं`
-          : citations.length > 0
-          ? "उसने दिए गए किसी भी स्रोत का हवाला नहीं दिया"
-          : "उसे हवाला देने के लिए कोई स्रोत नहीं दिया गया था";
-      verdictAdjustment = {
-        original_verdict: original,
-        reason: isMostlyDevanagari(extras.claimText ?? "")
-          ? `मॉडल ने "${original}" जवाब दिया था, लेकिन ${whyInHindi}। किसी भी निष्कर्ष के लिए कम से कम एक ऐसे स्रोत का हवाला ज़रूरी है जो सोशल मीडिया न हो, इसलिए यह नतीजा Unverified दिखाया गया है।`
-          : `The model answered "${original}", but ${why}. A verdict needs at least one cited source that is not social media, so this result is shown as Unverified.`,
-      };
-      reportedVerdict.verdict_label = "Unverified";
-      // Statements the model flagged as false rested on the same unsupported verdict
-      data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
-      console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
-    }
+  // What the model saw in attached media carries no number, so a verdict resting on it alone
+  // (with no source cited) fails here too (see server/evidenceRule.ts).
+  const breach = extras.answeredBy ? evidenceRuleBreach(reportedVerdict.verdict_label, data, extras.evidenceGiven?.citations ?? []) : null;
+  if (breach) {
+    const original = reportedVerdict.verdict_label;
+    const citedList = breach.kind === "only_social" ? breach.cited.map((n) => `[${n}]`).join(", ") : "";
+    const why =
+      breach.kind === "only_social"
+        ? `it cited only social media posts (${citedList}), which can show that a claim is circulating but cannot confirm or refute it`
+        : breach.kind === "nothing_cited"
+        ? "it did not cite any of the sources it was given"
+        : "it was given no sources to cite";
+    // The notice is written in Hindi for a claim in Devanagari, like the rest of the reply
+    const whyInHindi =
+      breach.kind === "only_social"
+        ? `उसने केवल सोशल मीडिया पोस्ट का हवाला दिया (${citedList}), जो यह तो दिखा सकती हैं कि दावा फैल रहा है, पर उसकी पुष्टि या खंडन नहीं कर सकतीं`
+        : breach.kind === "nothing_cited"
+        ? "उसने दिए गए किसी भी स्रोत का हवाला नहीं दिया"
+        : "उसे हवाला देने के लिए कोई स्रोत नहीं दिया गया था";
+    verdictAdjustment = {
+      original_verdict: original,
+      reason: isMostlyDevanagari(extras.claimText ?? "")
+        ? `मॉडल ने "${original}" जवाब दिया था, लेकिन ${whyInHindi}। किसी भी निष्कर्ष के लिए कम से कम एक ऐसे स्रोत का हवाला ज़रूरी है जो सोशल मीडिया न हो, इसलिए यह नतीजा Unverified दिखाया गया है।`
+        : `The model answered "${original}", but ${why}. A verdict needs at least one cited source that is not social media, so this result is shown as Unverified.`,
+    };
+    reportedVerdict.verdict_label = "Unverified";
+    // Statements the model flagged as false rested on the same unsupported verdict
+    data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
+    console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
   }
 
   // Investigative findings breakdown, falling back to the model's own verdict fields
@@ -5022,6 +4997,7 @@ async function verifyClaimCascade(
           modelFrames.length === 1
             ? `\n\nMEDIA ACCESS: One still frame sampled from the video, at ${modelFrameTimes[0]}, is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`
             : `\n\nMEDIA ACCESS: ${modelFrames.length} still frames sampled from the video are attached, in time order, at ${modelFrameTimes.join(", ")}. You have not seen the rest of the video or heard its audio. Do not describe anything beyond these frames, and do not describe motion or sound between them.`;
+        prompt += ` What the frames show is your own observation, not a numbered source: say that it is what the video's frames show. It can describe the video, but a decisive verdict about the event must rest on the numbered sources that are not social media.`;
       } else if (mediaInput === "post_image") {
         prompt +=
           `\n\nMEDIA ACCESS: The attached image is the post's image (the first image in the post${postImageChange ? `, ${postImageChange}` : ""}). ` +
