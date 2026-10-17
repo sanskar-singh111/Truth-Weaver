@@ -4,6 +4,7 @@ import type { VerificationResult } from "../types/verification";
 import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
+import { unmeasuredVisualScore } from "../lib/sensorLabels";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
@@ -94,18 +95,18 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     };
 
   // Media facts for the report: only what the server measured or read for this request
-  const percentOrUnmeasured = (v?: number | null) => (typeof v === "number" ? `${v}%` : NOT_MEASURED);
+  const percentOrUnmeasured = (v?: number | null, missing: string = NOT_MEASURED) => (typeof v === "number" ? `${v}%` : missing);
   const mediaRows: Array<{ label: string; value: string }> = [];
   if (inspection) {
     mediaRows.push({ label: "Model access to media", value: inspection.note });
     mediaRows.push({ label: "Visual sensor status", value: sensors?.manipulation_status || "Not checked" });
     mediaRows.push({
       label: "Sightengine AI-generated score",
-      value: percentOrUnmeasured(sensors?.visual_analysis?.ai_generated_score_percent),
+      value: percentOrUnmeasured(sensors?.visual_analysis?.ai_generated_score_percent, unmeasuredVisualScore(sensors?.manipulation_status)),
     });
     mediaRows.push({
       label: "Sightengine deepfake score",
-      value: percentOrUnmeasured(sensors?.visual_analysis?.deepfake_score_percent),
+      value: percentOrUnmeasured(sensors?.visual_analysis?.deepfake_score_percent, unmeasuredVisualScore(sensors?.manipulation_status)),
     });
     if (sensors?.visual_analysis?.details) {
       mediaRows.push({

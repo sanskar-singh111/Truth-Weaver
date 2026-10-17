@@ -25,7 +25,7 @@ import {
   lacksCameraMetadata,
   sightengineUsageText,
 } from "../lib/mediaFacts";
-import { SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel } from "../lib/sensorLabels";
+import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel, unmeasuredVisualScore } from "../lib/sensorLabels";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 
@@ -159,8 +159,12 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const sightengineUsage = sightengineUsageText(sensors);
   // Under a score: what that score signals. With no score: for a checked file, that this one
   // is missing; otherwise why the sensor did not run.
+  // When Sightengine's free limit is used up, that stands in for the score and the line under it
+  // says when Sightengine is called again
+  const limitUsedUp = visualStatus === SIGHTENGINE_LIMIT_STATUS;
   const visualScoreStatus = (kind: "AI-generation" | "deepfake", score: number | null) =>
-    scoreSignalLabel(kind, score) ?? (visualChecked ? "Sightengine returned no score for this" : visualStatus);
+    scoreSignalLabel(kind, score) ??
+    (visualChecked ? "Sightengine returned no score for this" : limitUsedUp ? visualDetails || visualStatus : visualStatus);
   // Some sampled frames score high and others low
   const mixedFrames =
     temporalFrames.some((f) => f.ai_generated >= SIGNAL_HIGH) && temporalFrames.some((f) => f.ai_generated < SIGNAL_MEDIUM);
@@ -458,12 +462,14 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               icon={<Scan className="w-3 h-3 text-sky-500" />}
               label="Sightengine AI-generated"
               score={aiScore}
+              missing={unmeasuredVisualScore(visualStatus)}
               status={visualScoreStatus("AI-generation", aiScore)}
             />
             <SensorScore
               icon={<Activity className="w-3 h-3 text-purple-500" />}
               label="Sightengine deepfake"
               score={deepfakeScore}
+              missing={unmeasuredVisualScore(visualStatus)}
               status={visualScoreStatus("deepfake", deepfakeScore)}
             />
             {isVideo && (
@@ -597,11 +603,14 @@ function SensorScore({
   icon,
   label,
   score,
+  missing = NOT_MEASURED,
   status,
 }: {
   icon: React.ReactNode;
   label: string;
   score: number | null;
+  // Shown in place of a score that does not exist
+  missing?: string;
   status?: string;
 }) {
   const measured = typeof score === "number";
@@ -616,7 +625,7 @@ function SensorScore({
             measured ? "text-[#2D2A26] dark:text-[#EDE8E1]" : "text-[#A8A095] dark:text-neutral-500"
           }`}
         >
-          {measured ? `${score}%` : NOT_MEASURED}
+          {measured ? `${score}%` : missing}
         </span>
       </div>
       {measured && (

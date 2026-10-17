@@ -7,6 +7,11 @@
 //   npm run eval -- --only=t01,o01 --delay=5
 //   npm run eval -- --limit=3
 //   npm run eval -- --compare=eval/results/2026-10-13_11-42.json   (also lists what changed since that run)
+//   npm run eval -- --sightengine   (allow a server that sends media to Sightengine)
+//
+// The server is expected to run with SIGHTENGINE_DISABLED=true, so an evaluation does not spend
+// the Sightengine allowance the live site shares. Unless --sightengine is given, the run stops
+// when the server says Sightengine is on.
 
 import fs from "fs";
 import path from "path";
@@ -134,10 +139,20 @@ function fail(message: string): never {
 }
 
 function readArgs(argv: string[]) {
-  const args = { only: null as string[] | null, limit: null as number | null, delaySeconds: DEFAULT_DELAY_SECONDS, compare: null as string | null };
+  const args = {
+    only: null as string[] | null,
+    limit: null as number | null,
+    delaySeconds: DEFAULT_DELAY_SECONDS,
+    compare: null as string | null,
+    sightengine: false,
+  };
   for (const arg of argv) {
+    if (arg === "--sightengine") {
+      args.sightengine = true;
+      continue;
+    }
     const match = arg.match(/^--(only|limit|delay|compare)=(.+)$/);
-    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01, --limit=<n>, --delay=<seconds> or --compare=<results file>.`);
+    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01, --limit=<n>, --delay=<seconds>, --compare=<results file> or --sightengine.`);
     const [, name, value] = match;
     if (name === "compare") {
       args.compare = value.trim();
@@ -663,6 +678,13 @@ async function main() {
   const earlier = args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
   const engine = await readEngineInfo();
+  // Checked before anything is sent, like the rest above
+  if (engine?.sightengine_configured === true && !args.sightengine) {
+    fail(
+      "The server sends media to Sightengine, whose allowance the live site shares. Restart it with " +
+        "SIGHTENGINE_DISABLED=true, or run this again with --sightengine to spend it on purpose."
+    );
+  }
 
   const startedAt = new Date();
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
@@ -699,6 +721,7 @@ async function main() {
 
   console.log(`Server is up at ${BASE_URL}. Running ${items.length} item(s), ${args.delaySeconds}s apart.`);
   if (!engine) console.log("Note: GET /api/engine did not answer, so the server's configuration is not recorded.");
+  else if (engine.sightengine_configured === true) console.log("Note: --sightengine is set and the server sends media to Sightengine.");
   else if (engine.force_tier) console.log(`Note: the server has FORCE_TIER=${engine.force_tier} set, so earlier tiers are skipped.`);
   if (logSize() === null) console.log(`Note: ${SERVER_LOG_FILE} not found, so search queries will not be recorded.`);
   console.log("");

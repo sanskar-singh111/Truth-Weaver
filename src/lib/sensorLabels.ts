@@ -7,6 +7,15 @@
 export const SIGNAL_HIGH = 70;
 export const SIGNAL_MEDIUM = 40;
 
+// Status of a Sightengine check that was not sent because Sightengine answered that the
+// account's free usage limit is reached. It stands in for the scores wherever they are shown.
+export const SIGHTENGINE_LIMIT_STATUS = "Sightengine's free limit is used up";
+
+// What is shown in place of a Sightengine score that does not exist, given the check's status
+export function unmeasuredVisualScore(status?: string | null): string {
+  return status === SIGHTENGINE_LIMIT_STATUS ? SIGHTENGINE_LIMIT_STATUS : "Not measured";
+}
+
 export type SignalKind = "AI-generation" | "deepfake";
 export type SignalLevel = "high" | "medium" | "low";
 

@@ -136,7 +136,7 @@ const PROVIDERS: Provider[] = [
     name: "Sightengine (AI-generated and deepfake detection)",
     sent: (
       <>
-        An uploaded image; an image downloaded from a link you submit; and a few frames cut from an uploaded or linked
+        An uploaded image; an image downloaded from a link you submit; and two frames cut from an uploaded or linked
         video.
       </>
     ),
@@ -263,8 +263,8 @@ export default function PrivacyPolicy() {
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Rate-limit counters:</span> to enforce the
             limits in the terms, the server keeps, in memory only, the times of each IP address&apos;s requests in the
             last minute and its number of requests that day. The daily counts are cleared at 00:00 UTC, and all of them
-            when the server restarts. A server-wide count for the day (a date and a number, no IP address) and the day&apos;s
-            Sightengine usage are saved to small files so a restart does not reset them.
+            when the server restarts. A server-wide count for the day (a date and a number, no IP address) is saved to a small
+            file so a restart does not reset it.
           </li>
           <li>
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Uploaded files:</span> held in memory

@@ -11,7 +11,7 @@ import os from "os";
 import exifr from "exifr";
 import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
-import { SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
+import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import { evidenceRuleBreach } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
@@ -1436,7 +1436,8 @@ const SENSOR_ERROR = "Not checked (sensor error)";
 const SENSOR_UNAVAILABLE = "Not checked (sensor unavailable)";
 const SENSOR_NO_SCORE = "Not checked (sensor returned no score)";
 const SENSOR_UPLOAD_UNSUPPORTED = "Not checked (uploaded files are not sent to this sensor)";
-const SENSOR_QUOTA_REACHED = "Not checked (daily sensor quota reached)";
+const SENSOR_QUOTA_REACHED = SIGHTENGINE_LIMIT_STATUS;
+const SENSOR_TURNED_OFF = "Not checked (Sightengine is turned off on this server)";
 
 // Locate a media tool: explicit env override first, then the directories on PATH
 function resolveBinary(name: string, envVar: string): string | null {
@@ -1738,16 +1739,21 @@ export async function analyze_acoustic_forensics(media_url?: string | null): Pro
 // Sightengine counts usage in operations. Its FAQ ("What is an operation?") prices the genai
 // and deepfake models at 5 operations each per image, so one check.json call with both is
 // documented as 10, and a video costs that once per frame checked. The free plan allows 2,000
-// operations a month, 500 a day and 1 request a second. At the default of 4 frames a video is
-// documented as 40 operations: 12 videos a day, 50 a month.
-// The count logged and returned for a request is the one Sightengine itself reports.
+// operations a month, 500 a day and 1 request a second. An image is documented as 10
+// operations and, at the default of 2 frames, a video as 20.
+// The count logged and returned for a request is the one Sightengine itself reports. This
+// server keeps no running total: other servers on the same account spend from the same
+// allowance, and only Sightengine sees all of it (see sightengineLimitUntil).
 const SIGHTENGINE_CHECK_URL = "https://api.sightengine.com/1.0/check.json";
 const SIGHTENGINE_MODELS = "genai,deepfake";
 const SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK = 10;
-const SIGHTENGINE_MAX_VIDEO_FRAMES = Math.min(10, envMs("SIGHTENGINE_MAX_VIDEO_FRAMES", 4));
-// Operations this server may spend in one day (the free plan's cap is 500). A check that would
-// go past it is skipped.
-const SIGHTENGINE_DAILY_OPERATION_LIMIT = envMs("SIGHTENGINE_DAILY_OPERATION_LIMIT", 500);
+// Frames of a video checked, spread across it, taken from the frames cut for the answering model
+const SIGHTENGINE_MAX_VIDEO_FRAMES = Math.min(10, envMs("SIGHTENGINE_MAX_VIDEO_FRAMES", 2));
+// After Sightengine answers that a usage limit is reached, it is not called again for this long
+const SIGHTENGINE_LIMIT_COOLDOWN_MS = 60 * 60_000;
+// SIGHTENGINE_DISABLED turns Sightengine off on this server even when its keys are set, so a
+// local or evaluation server does not spend the live site's allowance
+const SIGHTENGINE_DISABLED = /^(1|true|yes|on)$/i.test(String(process.env.SIGHTENGINE_DISABLED ?? "").trim());
 // Calls are spaced out to stay under the free plan's 1 request a second
 const SIGHTENGINE_MIN_INTERVAL_MS = 1100;
 const SIGHTENGINE_CALL_TIMEOUT_MS = 15_000;
@@ -1810,6 +1816,15 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
 }
 
 const SIGHTENGINE_KEYS_MISSING = "Sightengine keys are not set (SIGHTENGINE_API_USER and SIGHTENGINE_API_SECRET).";
+
+// Why Sightengine is not called on this server at all, as a not-measured result; null when it may be
+function sightengineOff(): VisualForensicsResult | null {
+  if (SIGHTENGINE_DISABLED) {
+    return visualNotMeasured(SENSOR_TURNED_OFF, { detail: "SIGHTENGINE_DISABLED is set on this server, so media is not sent to Sightengine." });
+  }
+  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) return visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING });
+  return null;
+}
 
 // Image formats sent to Sightengine as they are, keyed by the format read from the file's
 // bytes. HEIC is not on Sightengine's list of accepted formats, so it is decoded first; a GIF
@@ -1986,75 +2001,23 @@ async function convertFirstFrameToJpeg(buffer: Buffer, expected: ImageMetadata["
   });
 }
 
-// Operations spent today. The day is the UTC date, so the count starts again at 00:00 UTC,
-// which is 05:30 in India (IST). The count is saved to a small JSON file after every check and
-// read back at startup, so a restart does not lose it. `reserved` holds the documented cost of
-// checks that are in flight, so two requests arriving together cannot both take the last of
-// the day's allowance; it is not saved.
-const SIGHTENGINE_USAGE_FILE = path.join(process.cwd(), ".data", "sightengine-usage.json");
+// Sightengine's own count is the only one that sees every server on the account, so this server
+// keeps none of its own. When Sightengine answers that a usage limit is reached (the free plan
+// allows 500 operations a day and 2,000 a month), it is not called again until this time. The
+// pause is kept in memory: after a restart the first call finds out again.
+let sightengineLimitUntil = 0;
 
-// The saved count, if the file exists and is for a real date; otherwise an empty day
-function loadSightengineDay(): { date: string; used: number; reserved: number } {
-  try {
-    const saved = JSON.parse(fs.readFileSync(SIGHTENGINE_USAGE_FILE, "utf8"));
-    if (/^\d{4}-\d{2}-\d{2}$/.test(saved?.date) && Number.isFinite(saved?.used) && saved.used >= 0) {
-      console.log(`[Sightengine] Loaded saved usage: ${saved.used} operation(s) counted on ${saved.date} (UTC).`);
-      return { date: saved.date, used: Math.floor(saved.used), reserved: 0 };
-    }
-    console.warn(`[Sightengine] ${SIGHTENGINE_USAGE_FILE} is not a usage record; starting the count at 0.`);
-  } catch (e: any) {
-    if (e?.code !== "ENOENT") console.warn(`[Sightengine] Could not read ${SIGHTENGINE_USAGE_FILE} (${e.message}); starting the count at 0.`);
-  }
-  return { date: "", used: 0, reserved: 0 };
-}
-
-// Written to a temp file and renamed, so a crash mid-write cannot leave a broken record
-function saveSightengineDay() {
-  try {
-    fs.mkdirSync(path.dirname(SIGHTENGINE_USAGE_FILE), { recursive: true });
-    const tmp = `${SIGHTENGINE_USAGE_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ date: sightengineDay.date, used: sightengineDay.used }) + "\n");
-    fs.renameSync(tmp, SIGHTENGINE_USAGE_FILE);
-  } catch (e: any) {
-    console.warn(`[Sightengine] Could not save the daily usage count (${e.message}); it is kept in memory only.`);
-  }
-}
-
-const sightengineDay = loadSightengineDay();
-function sightengineToday() {
-  const today = new Date().toISOString().slice(0, 10);
-  if (sightengineDay.date !== today) {
-    sightengineDay.date = today;
-    sightengineDay.used = 0;
-    sightengineDay.reserved = 0;
-  }
-  return sightengineDay;
-}
-
-// Sets aside the cost of one check, or returns false when it would go past the daily limit
-function reserveSightengineCheck(): boolean {
-  const day = sightengineToday();
-  if (day.used + day.reserved + SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK > SIGHTENGINE_DAILY_OPERATION_LIMIT) return false;
-  day.reserved += SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK;
-  return true;
-}
-
-// Replaces a reservation with what the call cost: the count Sightengine reported, or the
-// documented cost when a successful response carried no count
-function settleSightengineCheck(reportedOperations: number | null, succeeded: boolean) {
-  const day = sightengineToday();
-  day.reserved = Math.max(0, day.reserved - SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK);
-  const spent = reportedOperations ?? (succeeded ? SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK : 0);
-  day.used += spent;
-  if (spent > 0) saveSightengineDay();
-}
-
-function sightengineQuotaDetail(): string {
-  const day = sightengineToday();
+function sightengineLimitDetail(): string {
   return (
-    `Sightengine operations counted today: ${day.used} of the ${SIGHTENGINE_DAILY_OPERATION_LIMIT} allowed (SIGHTENGINE_DAILY_OPERATION_LIMIT). ` +
-    `Another check costs ${SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK}, so it was skipped. The count restarts at 00:00 UTC (05:30 in India).`
+    "Sightengine answered that this account's usage limit is reached (its free plan allows 500 operations a day and 2,000 a month). " +
+    `It is not called again until ${new Date(sightengineLimitUntil).toISOString().slice(11, 16)} UTC.`
   );
+}
+
+// Whether a failed Sightengine response says a usage limit is reached, as opposed to the
+// one-request-a-second throttle (a plain 429, retried once)
+function isSightengineLimitError(body: any): boolean {
+  return /usage[_ ]limit|limit (?:is )?reached|quota/i.test(`${body?.error?.type ?? ""} ${body?.error?.message ?? ""}`);
 }
 
 // Calls made to Sightengine for one request, and the operations it reported for them
@@ -2069,7 +2032,7 @@ interface SightengineCheck {
   deepfake: number | null;
   // Why there is no score at all; null when at least one score came back
   error: string | null;
-  // true when the check was not sent because the daily operation limit was reached
+  // true when Sightengine said a usage limit is reached, now or within the last hour
   quotaReached?: boolean;
   // true when Sightengine answered 401, 402 or 403: the account cannot be used at all, and
   // `error` is the plain reason (see sensorUnavailableReason)
@@ -2087,8 +2050,8 @@ async function sightengineSlot(): Promise<void> {
 
 /**
  * Sends one image (a picture, or a frame of a video) to Sightengine's check.json as multipart
- * "media". Every Sightengine call goes through here, so each one is counted against the daily
- * limit and spaced from the last. Never throws: a failure comes back as `error`, with no score.
+ * "media". Every Sightengine call goes through here, so each one is spaced from the last and
+ * none is sent while Sightengine's usage limit is reached. Never throws: a failure comes back as `error`, with no score.
  */
 async function sightengineCheckImage(
   image: Buffer,
@@ -2105,9 +2068,7 @@ async function sightengineCheckImage(
   });
 
   for (let attempt = 1; ; attempt++) {
-    if (!reserveSightengineCheck()) return { ...failed(sightengineQuotaDetail()), quotaReached: true };
-    let reported: number | null = null;
-    let succeeded = false;
+    if (Date.now() < sightengineLimitUntil) return { ...failed(sightengineLimitDetail()), quotaReached: true };
     try {
       await sightengineSlot();
       const timeoutMs = Math.min(SIGHTENGINE_CALL_TIMEOUT_MS, deadlineAt - Date.now());
@@ -2123,12 +2084,19 @@ async function sightengineCheckImage(
       const resp = await fetch(SIGHTENGINE_CHECK_URL, { method: "POST", body: form, signal: AbortSignal.timeout(timeoutMs) });
       const body: any = await resp.json().catch(() => null);
       if (typeof body?.request?.operations === "number") {
-        reported = body.request.operations;
         usage.operations = (usage.operations ?? 0) + body.request.operations;
       } else {
         usage.unreported++;
       }
 
+      if (!resp.ok && isSightengineLimitError(body)) {
+        sightengineLimitUntil = Date.now() + SIGHTENGINE_LIMIT_COOLDOWN_MS;
+        console.warn(
+          `[Sightengine] Usage limit reached: HTTP ${resp.status} (${String(body?.error?.message ?? body?.error?.type ?? "").replace(/\s+/g, " ").slice(0, 200)}). ` +
+            `Not called again for ${SIGHTENGINE_LIMIT_COOLDOWN_MS / 60_000} minutes.`
+        );
+        return { ...failed(sightengineLimitDetail()), quotaReached: true };
+      }
       if (resp.status === 429 && attempt === 1 && deadlineAt - Date.now() > SIGHTENGINE_THROTTLE_RETRY_MS + 2000) {
         console.warn(`[Sightengine] HTTP 429 (throttled); retrying once in ${SIGHTENGINE_THROTTLE_RETRY_MS / 1000}s.`);
         sightengineNextSlotAt = Date.now() + SIGHTENGINE_THROTTLE_RETRY_MS;
@@ -2144,15 +2112,12 @@ async function sightengineCheckImage(
         // The response names the error type only: the upstream message stays in the log
         return failed(`Sightengine HTTP ${resp.status} (${typeof body?.error?.type === "string" ? body.error.type.slice(0, 60) : "error"})`);
       }
-      succeeded = true;
       const { ai, deepfake } = sightengineScores(body);
       return ai === null && deepfake === null
         ? failed("Sightengine answered without an AI-generated or deepfake score")
         : { ai, deepfake, error: null };
     } catch (err: any) {
       return failed(`Sightengine request failed (${describeSensorError(err)})`);
-    } finally {
-      settleSightengineCheck(reported, succeeded);
     }
   }
 }
@@ -2188,9 +2153,8 @@ async function checkImageBytes(buffer: Buffer, mime: string | undefined, deadlin
       })
     );
   }
-  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
-    return done(visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING }));
-  }
+  const off = sightengineOff();
+  if (off) return done(off);
 
   const format = imageMetadata.format ?? (mime === "image/jpeg" ? "jpg" : mime?.slice("image/".length) || "unknown");
   let toSend = buffer;
@@ -2423,9 +2387,8 @@ async function sampleVideoFrames(input: string, durationSeconds: number | null, 
  * SIGHTENGINE_MAX_VIDEO_FRAMES of them, evenly spread.
  */
 async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usage: SightengineUsage): Promise<VisualForensicsResult> {
-  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
-    return visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING });
-  }
+  const off = sightengineOff();
+  if (off) return off;
   const frames = spreadPick(sampled, SIGHTENGINE_MAX_VIDEO_FRAMES);
   console.log(`[Sightengine] Video: checking ${frames.length} frame(s) at ${frames.map((f) => `${f.seconds.toFixed(1)}s`).join(", ")}.`);
 
@@ -2441,7 +2404,7 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
     if (check.quotaReached) {
       // The rest of the frames would be refused too
       quotaReached = true;
-      failures.push(check.error ?? "daily sensor quota reached");
+      failures.push(check.error ?? "Sightengine's usage limit is reached");
       break;
     }
     if (check.unavailable) {
@@ -2485,7 +2448,7 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
     detail:
       unchecked > 0
         ? quotaReached
-          ? `${unchecked} of ${frames.length} sampled frame(s) were not checked: daily sensor quota reached. ${failures[failures.length - 1]}`
+          ? `${unchecked} of ${frames.length} sampled frame(s) were not checked: Sightengine's free limit is used up. ${failures[failures.length - 1]}`
           : unavailable
           ? `${unchecked} of ${frames.length} sampled frame(s) were not checked: ${unavailable}`
           : `${unchecked} of ${frames.length} sampled frame(s) were not scored (${failures[0]}).`
@@ -2541,14 +2504,16 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
         })
       );
     } else {
-      const image = !SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET ? null : await (source.download ?? downloadLinkedImage(source.url, deadlineAt));
-      if (!image) {
-        analysis = { visual: visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING }), probe: null, imageMetadata: null };
-      } else if ("error" in image) {
-        analysis = { visual: visualNotMeasured(SENSOR_ERROR, { detail: image.error }), probe: null, imageMetadata: null };
+      const off = sightengineOff();
+      if (off) {
+        analysis = { visual: off, probe: null, imageMetadata: null };
       } else {
-        // File facts are reported for uploads only, so a linked image's metadata is not kept
-        analysis = { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null };
+        const image = await (source.download ?? downloadLinkedImage(source.url, deadlineAt));
+        analysis =
+          "error" in image
+            ? { visual: visualNotMeasured(SENSOR_ERROR, { detail: image.error }), probe: null, imageMetadata: null }
+            : // File facts are reported for uploads only, so a linked image's metadata is not kept
+              { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null };
       }
     }
   } catch (err: any) {
@@ -2562,15 +2527,13 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
   analysis.visual.sightengine_checks = usage.checks;
   analysis.visual.sightengine_operations = usage.operations;
 
-  const day = sightengineToday();
-  const today = `today ${day.used} of ${SIGHTENGINE_DAILY_OPERATION_LIMIT}`;
   if (usage.checks === 0) {
-    console.log(`[Sightengine] Operations used for this request: 0 (no check was sent: ${analysis.visual.manipulation_status}; ${today}).`);
+    console.log(`[Sightengine] Operations used for this request: 0 (no check was sent: ${analysis.visual.manipulation_status}).`);
   } else {
     console.log(
       `[Sightengine] Operations used for this request: ${usage.operations ?? "not reported by Sightengine"} ` +
         `(${usage.checks} check.json call(s) with models ${SIGHTENGINE_MODELS}; documented cost ${SIGHTENGINE_DOCUMENTED_OPS_PER_CHECK} per successful call` +
-        `${usage.unreported > 0 ? `; ${usage.unreported} response(s) carried no operations count` : ""}; ${today}).`
+        `${usage.unreported > 0 ? `; ${usage.unreported} response(s) carried no operations count` : ""}).`
     );
   }
   return analysis;
@@ -5755,7 +5718,9 @@ async function startServer() {
       factcheck_configured: Boolean(GOOGLE_FACTCHECK_API_KEY),
       // 0 when the cascade runs normally; 2 or 3 when FORCE_TIER is skipping earlier tiers
       force_tier: FORCE_TIER > 1 ? FORCE_TIER : 0,
-      sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET),
+      // false when the keys are missing or SIGHTENGINE_DISABLED turns it off
+      sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET) && !SIGHTENGINE_DISABLED,
+      sightengine_turned_off: SIGHTENGINE_DISABLED,
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),

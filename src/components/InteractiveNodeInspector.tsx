@@ -2,6 +2,7 @@ import React from "react";
 import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 import { OPINION_NOTE, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
+import { unmeasuredVisualScore } from "../lib/sensorLabels";
 
 export type NodeId =
   | "claim_core"
@@ -255,11 +256,11 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
         { label: "Visual status", value: sensors?.manipulation_status || "Not checked" },
         {
           label: "AI-generated score",
-          value: percent(sensors?.visual_analysis?.ai_generated_score_percent, "Not measured"),
+          value: percent(sensors?.visual_analysis?.ai_generated_score_percent, unmeasuredVisualScore(sensors?.manipulation_status)),
         },
         {
           label: "Deepfake score",
-          value: percent(sensors?.visual_analysis?.deepfake_score_percent, "Not measured"),
+          value: percent(sensors?.visual_analysis?.deepfake_score_percent, unmeasuredVisualScore(sensors?.manipulation_status)),
         },
         { label: "Voice status", value: sensors?.voice_clone_likelihood || "Not checked" },
       ],

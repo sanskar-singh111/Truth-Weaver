@@ -182,13 +182,16 @@ downgraded verdict.
 | SHA-256, size, type | Computed from the bytes | Not read |
 | Image dimensions and EXIF (camera make and model, date taken, whether GPS is present; coordinates are never shown) | Read on the server | Not read |
 | Video duration, frame rate, resolution, codec, audio track | ffprobe | From the post's API when it gives them |
-| Sightengine AI-generated and deepfake scores | Images; videos as up to 4 sampled frames (ffmpeg) | Images (downloaded through the URL guard); videos as sampled frames |
+| Sightengine AI-generated and deepfake scores | Images; videos as 2 sampled frames (ffmpeg) | Images (downloaded through the URL guard); videos as 2 sampled frames |
 | Resemble AI synthetic-voice score | Not sent | Media reachable by URL |
 | Sent to the answering model | Gemini gets the file; OpenRouter's vision models get images; Groq gets no media | A social post's first image goes to Gemini and OpenRouter's vision models, scaled down to at most 1536 px on its longest side; Gemini gets up to four frames sampled across a linked video; Groq gets no media. The report says what the model was given |
 
-Detector scores are shown as signals with their caveat, never as proof. Sightengine use is
-capped per day (`SIGHTENGINE_DAILY_OPERATION_LIMIT`, default 500 operations); a check that
-would pass the cap is skipped and shown as not checked. The app does not check C2PA content
+Detector scores are shown as signals with their caveat, never as proof. Sightengine's free
+plan allows 2,000 operations a month and 500 a day; a check costs 10 per image and, at 2
+frames, 20 per video. The server keeps no count of its own, since other servers on the same
+account spend from the same allowance: when Sightengine answers that a limit is reached, the
+report shows "Sightengine's free limit is used up" in place of the scores and Sightengine is
+not called again for an hour. `SIGHTENGINE_DISABLED=true` turns it off on a server. The app does not check C2PA content
 credentials, perceptual hashes or error-level analysis.
 
 ### 6. The report
@@ -246,8 +249,8 @@ is logged at startup.
 | `SERPAPI_API_KEYS` / `SERPAPI_API_KEY` | Web search (fallback) |
 | `GOOGLE_FACTCHECK_API_KEY` | Published fact-checks |
 | `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | AI-generated and deepfake scores |
-| `SIGHTENGINE_MAX_VIDEO_FRAMES` | Frames sampled per video (default 4, at most 10) |
-| `SIGHTENGINE_DAILY_OPERATION_LIMIT` | Sightengine operations allowed per UTC day (default 500) |
+| `SIGHTENGINE_MAX_VIDEO_FRAMES` | Frames of a video sent to Sightengine (default 2, at most 10) |
+| `SIGHTENGINE_DISABLED` | `true` sends nothing to Sightengine, keys or not (evaluation and local servers) |
 | `RESEMBLE_API_KEY` | Synthetic-voice score |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
 | `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, nothing is limited |
@@ -306,8 +309,8 @@ settings are set as environment variables on Render.
   allowance runs out.
 - **Spin-down and restarts.** The service stops after 15 minutes without traffic and takes up
   to a minute to start again, and Render may restart it at any time. The filesystem does not
-  survive a restart, so the server-wide daily count of verifications and the Sightengine
-  operation count in `.data/` start again at zero, as do the per-IP counts kept in memory.
+  survive a restart, so the server-wide daily count of verifications in `.data/` starts again
+  at zero, as do the per-IP counts kept in memory.
   The daily caps hold for each run of the server, not for each day; the access password is
   what keeps others out.
 - **Logs** are kept for 7 days on the Hobby workspace.
@@ -460,11 +463,16 @@ media the answering model was sent (the uploaded file, a video frame or the post
 16 seconds per item plus a 10-second gap; around 18 minutes for all 40).
 
 ```bash
-VERIFY_RATE_LIMITS_DISABLED=true npm run dev > eval/results/server.log 2>&1   # in one terminal
+VERIFY_RATE_LIMITS_DISABLED=true SIGHTENGINE_DISABLED=true npm run dev > eval/results/server.log 2>&1   # in one terminal
 npm run eval                                                                  # in another
 npm run eval -- --only=t01,o01 --delay=5
 npm run eval -- --compare=eval/results/<earlier run>.json
 ```
+
+The evaluation server runs without Sightengine, so a run does not spend the allowance the live
+site shares. The runner stops before sending anything when the server says Sightengine is on;
+to include it on purpose, start the server without `SIGHTENGINE_DISABLED` and add
+`--sightengine`.
 
 Results go to `eval/results/` (not committed): a JSON file per run and, when the server log
 is captured as above, the log lines of each item.
