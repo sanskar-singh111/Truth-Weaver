@@ -21,6 +21,7 @@ import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./se
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
+import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 
 const execFileAsync = promisify(execFile);
 
@@ -887,19 +888,13 @@ interface SearchOutcome {
   error: string | null;
 }
 
-// Tavily's news search: its "news" topic, limited to articles published (or updated) between
-// two dates, given as YYYY-MM-DD
-interface TavilyNewsWindow {
-  startDate: string;
-  endDate: string;
-}
-
 async function runTavilySearch(
   query: string,
   maxResults: number,
   deadlineAt: number,
   cancel: AbortSignal,
-  news?: TavilyNewsWindow
+  // Tavily's news search: its "news" topic, limited to articles published (or updated) in this window
+  news?: NewsWindow
 ): Promise<SearchOutcome> {
   if (!tavilyPool.hasKeys()) {
     return { results: [], error: "no key configured" };
@@ -931,7 +926,9 @@ async function runTavilySearch(
           search_depth: "basic",
           include_answer: false,
           max_results: maxResults,
-          ...(news ? { topic: "news", start_date: news.startDate, end_date: news.endDate } : {}),
+          ...(news
+            ? { topic: "news", ...("timeRange" in news ? { time_range: news.timeRange } : { start_date: news.startDate, end_date: news.endDate }) }
+            : {}),
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
@@ -941,7 +938,7 @@ async function runTavilySearch(
         const results = data.results || [];
         tavilyRequestCount++;
         console.log(
-          `[Search] Tavily ${news ? `news search (${news.startDate} to ${news.endDate}) ` : ""}request ${tavilyRequestCount} since the server started ` +
+          `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : ""}request ${tavilyRequestCount} since the server started ` +
             `returned ${results.length} result(s) for "${clipText(query, 80)}".`
         );
         const mapped = results.map((r: any, idx: number) => {
@@ -1192,27 +1189,12 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
   return keep(first.results, second.results);
 }
 
-// The news window for a post: from NEWS_WINDOW_DAYS_BEFORE days before the day it was posted to
-// NEWS_WINDOW_DAYS_AFTER days after, about a week. A post is usually about the last few days,
-// so most of the window comes before it.
-const NEWS_WINDOW_DAYS_BEFORE = 5;
-const NEWS_WINDOW_DAYS_AFTER = 2;
-
-// The news window around a post's publishedDate ("2026-10-16 20:22 UTC"), or null without one
-function newsWindowAround(publishedDate?: string): TavilyNewsWindow | null {
-  const match = publishedDate?.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const day = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  return { startDate: ymd(day - NEWS_WINDOW_DAYS_BEFORE * 86_400_000), endDate: ymd(day + NEWS_WINDOW_DAYS_AFTER * 86_400_000) };
-}
-
 /**
  * Tavily's news search within a date window, for a post whose first search found too little
  * on the event. Tavily only (SerpAPI is not asked); social media is handled as in
  * runLiveWebSearch. An empty list when there is no Tavily key or the call fails.
  */
-async function runTavilyNewsSearch(query: string, window: TavilyNewsWindow, maxResults: number, timeoutMs: number): Promise<any[]> {
+async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults: number, timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
   const startedAt = Date.now();
   const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, window);
@@ -4318,9 +4300,12 @@ async function verifyClaimCascade(
   // query is the written one, or else a translation; the English search waits only for its
   // own translation, never for the Hindi search.
   const searchQueries = runSearch ? [evidenceQuery] : [];
+  // The English query a Devanagari claim was searched with, when there was one
+  let englishQuery: string | null = null;
   const searchInEnglish = async (): Promise<any[]> => {
     if (!hindiClaim) return [];
     const english = writtenQuery?.query ?? (await translateClaimToEnglish(evidenceQuery));
+    englishQuery = english;
     if (!english) {
       console.log("[Search] No English search: there is no English rendering of the claim to search with.");
       return [];
@@ -4364,6 +4349,8 @@ async function verifyClaimCascade(
     );
   }
   let searchResults = firstSearchResults;
+  // The news search runs at most once per request
+  let newsSearchRan = false;
   if (hindiClaim) {
     if (englishSearchResults.length > 0) {
       searchResults = mergeSearches(firstSearchResults, englishSearchResults);
@@ -4389,15 +4376,16 @@ async function verifyClaimCascade(
     const counted = relevance
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
       : "that are not social media";
-    const newsWindow = isSocialPost && unfurled ? newsWindowAround(unfurled.publishedDate) : null;
+    const newsWindow = isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null;
     const runNewsSearch = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
     if (runNewsSearch && newsWindow) {
       const newsQuery = writtenQuery?.neutralQuery ?? evidenceQuery;
       console.log(
         `[Search] The first search returned ${usable} source(s) ${counted}. ` +
-          `Tavily news search (${newsWindow.startDate} to ${newsWindow.endDate}) for: "${newsQuery}"`
+          `Tavily news search (${describeNewsWindow(newsWindow)}) for: "${newsQuery}"`
       );
-      searchQueries.push(`${newsQuery} [news ${newsWindow.startDate} to ${newsWindow.endDate}]`);
+      searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(newsWindow)}]`);
+      newsSearchRan = true;
       const news = (await runTavilyNewsSearch(newsQuery, newsWindow, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({
         ...r,
         id: `${r.id}-n`,
@@ -4430,6 +4418,37 @@ async function verifyClaimCascade(
       console.log(
         `[Search] No ${runNewsSearch ? "further" : "second"} search: ${usable} source(s) ${runNewsSearch ? "after the news search" : "from the first search"} are not social media and pass the relevance check.`
       );
+    }
+  }
+
+  // Mainstream fallback: when, after the searches above, no result is a fact-checker, an
+  // official source or news (only advocacy sites, blogs or videos, say), the news search is
+  // run with the neutral query, if it has not run yet. Its window is the days around the post,
+  // else the date the claim names, else the last 12 months.
+  const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
+  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
+    const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
+    const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
+    const window: NewsWindow =
+      (isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null) ?? newsWindowForClaimDate(claimText) ?? { timeRange: "year" };
+    if (newsQuery && deadline - Date.now() > 0) {
+      console.log(
+        `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept). ` +
+          `Tavily news search (${describeNewsWindow(window)}) for: "${newsQuery}"`
+      );
+      searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(window)}]`);
+      newsSearchRan = true;
+      const news = (await runTavilyNewsSearch(newsQuery, window, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({
+        ...r,
+        id: `${r.id}-m`,
+      }));
+      searchResults = mergeSearches(news, searchResults);
+      console.log(
+        `[Search] After the mainstream news search: ${searchResults.filter(mainstream).length} of ${searchResults.length} kept source(s) are a fact-checker, official or news, ` +
+          `${searchResults.filter((r) => String(r.id).endsWith("-m")).length} from that search.`
+      );
+    } else {
+      console.log("[Search] No kept source is a fact-checker, official or news, but there is no English query or time left for a news search.");
     }
   }
 

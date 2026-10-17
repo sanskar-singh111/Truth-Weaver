@@ -91,7 +91,9 @@ const PROVIDERS: Provider[] = [
         places, people or organisations, a second query for the other meaning. When the first search finds too
         little: a model-written neutral version of the query in English (names and what happened, without the
         claimed outcome or the date) as a news search with a date range around the day of the post, and the same
-        in Hindi for a claim about India.
+        in Hindi for a claim about India. When no result comes from a fact-checker, an official source or a news
+        outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
+        the post or the claim, or the last 12 months.
       </>
     ),
     terms: (

@@ -78,7 +78,14 @@ this browser, and which services the server has keys for, as reported by `GET /a
   query with "fact check" added. The news and Hindi searches use *neutral queries*, which the
   query writer also gives in English and Hindi: the anchors plus neutral words for what
   happened, without the claimed outcome (shot, arrested, dead) and without month or year words
-  (any that come back are removed). The first query is unchanged. A claim in
+  (any that come back are removed). The first query is unchanged.
+- **Mainstream fallback:** when, after those searches, no kept result is a fact-checker, an
+  official source or news, the Tavily news search runs with the neutral query (for a typed
+  claim without a written query, the claim itself), unless it has already run: the news search
+  runs at most once per request. Its window is the days around the post, else the date the
+  claim names (a day: a week on each side; a month: that month plus a week; a year: that
+  year), else the last 12 months (`time_range: "year"`).
+  ([`server/newsWindow.ts`](server/newsWindow.ts)) A claim in
   Devanagari is searched in Hindi (the Hindi keywords, or the claim as written) and, at the
   same time, in English (the written query, or a translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10
