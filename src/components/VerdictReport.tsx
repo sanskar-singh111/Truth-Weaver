@@ -1105,7 +1105,7 @@ Takeaway: ${ov.takeaway}`;
                       </>
                     ) : (
                       <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
-                        Nothing. No notes were made ({visualNotes.error || "reason not recorded"}), so the search query was written from the post's text alone.
+                        The notes step failed, so the search used the post&apos;s text alone.
                       </p>
                     )}
                   </div>
