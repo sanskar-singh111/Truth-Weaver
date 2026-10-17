@@ -172,7 +172,7 @@ downgraded verdict.
 | Video duration, frame rate, resolution, codec, audio track | ffprobe | From the post's API when it gives them |
 | Sightengine AI-generated and deepfake scores | Images; videos as up to 4 sampled frames (ffmpeg) | Images (downloaded through the URL guard); videos as sampled frames |
 | Resemble AI synthetic-voice score | Not sent | Media reachable by URL |
-| Sent to the answering model | Gemini gets the file; OpenRouter's vision models get images; Groq gets no media | A social post's first image goes to Gemini and OpenRouter's vision models, scaled down to at most 1536 px on its longest side; Gemini gets one sampled frame of a linked video; Groq gets no media. The report says what the model was given |
+| Sent to the answering model | Gemini gets the file; OpenRouter's vision models get images; Groq gets no media | A social post's first image goes to Gemini and OpenRouter's vision models, scaled down to at most 1536 px on its longest side; Gemini gets up to four frames sampled across a linked video; Groq gets no media. The report says what the model was given |
 
 Detector scores are shown as signals with their caveat, never as proof. Sightengine use is
 capped per day (`SIGHTENGINE_DAILY_OPERATION_LIMIT`, default 500 operations); a check that
@@ -490,7 +490,7 @@ covered only three items, so it is not counted here.
   resized, re-shared or screenshotted media. Resemble AI is not run on uploaded files.
 - Linked images and videos are not downloaded for file facts. Of a linked post's media, the
   answering model is given only the first image (by Gemini and OpenRouter's vision models)
-  or one sampled frame of a video (by Gemini only); other links' images are not sent.
+  or up to four frames sampled across a video (by Gemini only); other links' images are not sent.
 - Hindi is the only language other than English with its own handling (an English search and
   Hindi replies).
 - With the default limits the whole server allows 25 verifications a day.

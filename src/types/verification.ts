@@ -215,6 +215,9 @@ export interface MediaInspection {
   media_source: "upload" | "url";
   model_saw_media: boolean;
   model_input: "uploaded_file" | "sampled_frame" | "post_image" | "none";
+  // How many video frames the model was sent (null unless it was sent frames; absent in
+  // results saved before the field existed, when it was always one)
+  frames_sent?: number | null;
   answered_by: string | null;
   note: string;
 }

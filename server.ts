@@ -1477,7 +1477,6 @@ export interface VisualForensicsResult {
   peak_ai_percent: number | null;
   detected_timestamps: string[];
   temporal_breakdown: TemporalBreakdownItem[];
-  peak_frame_buffer?: Buffer;
   raw_response?: any;
   // How many check.json calls were made for this request, and the operations Sightengine
   // reported for them (null when it reported none)
@@ -2169,6 +2168,8 @@ interface MediaAnalysis {
   imageMetadata: ImageMetadata | null;
   // A linked image's bytes, when they were downloaded for the check
   linkedImage?: { buffer: Buffer; mime: string };
+  // The frames ffmpeg cut from a video, in time order, whether or not Sightengine scored them
+  videoFrames?: SampledFrame[];
 }
 
 /**
@@ -2365,9 +2366,27 @@ async function prepareImageForModel(buffer: Buffer): Promise<ModelImage | { erro
   return { error: `the ${format.toUpperCase()} image (${width}x${height}) could not be ${directMime ? "scaled down" : "converted to JPEG"}${FFMPEG_BIN ? "" : " (ffmpeg not found)"}` };
 }
 
+// A still cut from a video by ffmpeg, and where in the video it was cut
+export interface SampledFrame {
+  seconds: number;
+  buffer: Buffer;
+}
+
+// Frames of a linked video sent to an answering model, spread across the video. They are taken
+// from the frames sampled for Sightengine, so the video is cut max(this, Sightengine's count)
+// times, as many processes at once as VIDEO_FRAME_CONCURRENCY allows.
+const MODEL_VIDEO_FRAMES = 4;
+
+// `count` of the items, evenly spread from first to last (all of them when there are no more)
+export function spreadPick<T>(items: T[], count: number): T[] {
+  if (items.length <= count) return items;
+  if (count <= 0) return [];
+  return Array.from({ length: count }, (_, i) => items[Math.floor(((i + 0.5) * items.length) / count)]);
+}
+
 // Timestamps to sample from a video: evenly spread, one per equal slice of its length
 function frameTimestamps(durationSeconds: number | null): number[] {
-  const count = SIGHTENGINE_MAX_VIDEO_FRAMES;
+  const count = Math.max(SIGHTENGINE_MAX_VIDEO_FRAMES, MODEL_VIDEO_FRAMES);
   const raw = durationSeconds
     ? Array.from({ length: count }, (_, i) => (durationSeconds * (i + 0.5)) / count)
     : // Length unknown: early timestamps. One past the end simply yields no frame.
@@ -2376,35 +2395,37 @@ function frameTimestamps(durationSeconds: number | null): number[] {
 }
 
 /**
- * Samples frames from a video with ffmpeg and checks them with Sightengine one at a time.
- * `input` is anything ffmpeg can open: the path of an uploaded file, or a linked video's URL.
- * Frames are written to `dir`, which the caller removes.
+ * Samples frames from a video with ffmpeg, evenly spread across it. `input` is anything ffmpeg
+ * can open: the path of an uploaded file, or a linked video's URL. Frames are written to `dir`,
+ * which the caller removes. Returns the frames in time order, or why none could be cut.
  */
-async function checkVideoFrames(
-  input: string,
-  durationSeconds: number | null,
-  dir: string,
-  deadlineAt: number,
-  usage: SightengineUsage
-): Promise<VisualForensicsResult> {
-  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
-    return visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING });
-  }
+async function sampleVideoFrames(input: string, durationSeconds: number | null, dir: string): Promise<SampledFrame[] | VisualForensicsResult> {
   if (!FFMPEG_BIN) {
     return visualNotMeasured("Not checked (ffmpeg not found)", {
       detail: "ffmpeg is needed to sample frames from a video, and it was not found on this server.",
     });
   }
-
   const timestamps = frameTimestamps(durationSeconds);
   const frames = (
     await mapLimited(timestamps, VIDEO_FRAME_CONCURRENCY, async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(input, seconds, dir) }))
-  ).filter((f): f is { seconds: number; buffer: Buffer } => Boolean(f.buffer && f.buffer.length > 1000));
+  ).filter((f): f is SampledFrame => Boolean(f.buffer && f.buffer.length > 1000));
   if (frames.length === 0) {
     return visualNotMeasured("Not checked (no frame could be sampled)", {
       detail: "ffmpeg could not extract a frame from the video.",
     });
   }
+  return frames;
+}
+
+/**
+ * Checks sampled frames of a video with Sightengine one at a time: up to
+ * SIGHTENGINE_MAX_VIDEO_FRAMES of them, evenly spread.
+ */
+async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usage: SightengineUsage): Promise<VisualForensicsResult> {
+  if (!SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET) {
+    return visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING });
+  }
+  const frames = spreadPick(sampled, SIGHTENGINE_MAX_VIDEO_FRAMES);
   console.log(`[Sightengine] Video: checking ${frames.length} frame(s) at ${frames.map((f) => `${f.seconds.toFixed(1)}s`).join(", ")}.`);
 
   // One frame at a time: the free plan allows 1 request a second
@@ -2444,12 +2465,11 @@ async function checkVideoFrames(
   }
 
   if (scored.length === 0) {
-    // A real frame is kept for the vision model even though no sensor reading exists
     return quotaReached
-      ? visualNotMeasured(SENSOR_QUOTA_REACHED, { detail: failures[0], peak_frame_buffer: frames[0].buffer })
+      ? visualNotMeasured(SENSOR_QUOTA_REACHED, { detail: failures[0] })
       : unavailable
-      ? visualNotMeasured(SENSOR_UNAVAILABLE, { detail: unavailable, peak_frame_buffer: frames[0].buffer })
-      : visualNotMeasured(SENSOR_ERROR, { detail: `No sampled frame was scored. ${failures[0]}`, peak_frame_buffer: frames[0].buffer });
+      ? visualNotMeasured(SENSOR_UNAVAILABLE, { detail: unavailable })
+      : visualNotMeasured(SENSOR_ERROR, { detail: `No sampled frame was scored. ${failures[0]}` });
   }
 
   const peakAi = Math.max(...scored.map((f) => f.ai_generated));
@@ -2476,7 +2496,6 @@ async function checkVideoFrames(
       .filter((f) => f.ai_generated >= SIGNAL_HIGH || (f.deepfake !== null && f.deepfake >= SIGNAL_HIGH))
       .map((f) => f.timestamp),
     temporal_breakdown: scored.map(({ buffer: _frame, ...item }) => item),
-    peak_frame_buffer: scored.reduce((best, f) => (f.ai_generated > best.ai_generated ? f : best)).buffer,
   };
 }
 
@@ -2501,8 +2520,9 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
         const videoPath = path.join(dir, `upload${extension}`);
         await fs.promises.writeFile(videoPath, source.buffer);
         const probe = await probeVideoFile(videoPath);
-        const visual = await checkVideoFrames(videoPath, probe?.duration_seconds ?? null, dir, deadlineAt, usage);
-        return { visual, probe, imageMetadata: null };
+        const sampled = await sampleVideoFrames(videoPath, probe?.duration_seconds ?? null, dir);
+        if (!Array.isArray(sampled)) return { visual: sampled, probe, imageMetadata: null };
+        return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe, imageMetadata: null, videoFrames: sampled };
       });
     } else if (source.isVideo) {
       // ffprobe and ffmpeg read the linked video through the media relay, which fetches it
@@ -2511,8 +2531,9 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
         withMediaRelay(source.url, async (relayUrl) => {
           // The length decides which frames to sample: the post's own figure, else ffprobe on the URL
           const duration = source.durationSeconds ?? (await probeVideoFile(relayUrl))?.duration_seconds ?? null;
-          const visual = await checkVideoFrames(relayUrl, duration, dir, deadlineAt, usage);
-          return { visual, probe: null, imageMetadata: null };
+          const sampled = await sampleVideoFrames(relayUrl, duration, dir);
+          if (!Array.isArray(sampled)) return { visual: sampled, probe: null, imageMetadata: null };
+          return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe: null, imageMetadata: null, videoFrames: sampled };
         })
       );
     } else {
@@ -2717,6 +2738,8 @@ interface ResponseExtras {
   modelMediaInput?: ModelMediaInput;
   // How the post's image was changed before it was sent ("scaled down from ..."); null when it was not
   postImageChange?: string | null;
+  // Where the video frames sent to a model were cut ("2.5s"), in time order
+  modelFrameTimes?: string[];
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
   isFallback?: boolean;
@@ -3276,7 +3299,11 @@ function formatVerificationResponse(
     } else if (input === "uploaded_file") {
       note = `${who} received the uploaded ${kind}. Anything it says about the ${kind} is a model assessment, not a forensic measurement.`;
     } else if (input === "sampled_frame") {
-      note = `${who} received one still frame sampled from the video, not the full video or its audio.`;
+      const times = extras.modelFrameTimes ?? [];
+      note =
+        times.length > 1
+          ? `${who} received ${times.length} still frames sampled from the video, at ${times.join(", ")}, not the full video or its audio. Anything it says about the video is a model assessment of those frames, not a forensic measurement.`
+          : `${who} received one still frame sampled from the video${times.length === 1 ? `, at ${times[0]}` : ""}, not the full video or its audio. Anything it says about the video is a model assessment of that frame, not a forensic measurement.`;
     } else if (input === "post_image") {
       note = `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
     } else if (isUploadedMedia) {
@@ -3289,6 +3316,8 @@ function formatVerificationResponse(
       media_source: isUploadedMedia ? "upload" : "url",
       model_saw_media: input !== "none",
       model_input: input,
+      // How many video frames the model was sent; null unless it was sent frames
+      frames_sent: input === "sampled_frame" ? (extras.modelFrameTimes ?? []).length : null,
       answered_by: who ?? null,
       note,
     };
@@ -4610,6 +4639,12 @@ async function verifyClaimCascade(
   ]);
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
+  // The frames of a video that the answering model is sent, in time order
+  const modelFrames = spreadPick<SampledFrame>(mediaAnalysis?.videoFrames ?? [], MODEL_VIDEO_FRAMES);
+  const modelFrameTimes = modelFrames.map((f) => `${f.seconds.toFixed(1)}s`);
+  if (modelFrames.length > 0) {
+    console.log(`[Media] ${modelFrames.length} frame(s) of the video go to models that accept images: ${modelFrameTimes.join(", ")}.`);
+  }
 
   let postImage: ModelImage | null = null;
   // How the image was changed before it was sent, for the prompt and the report; null when it was sent as downloaded
@@ -4755,7 +4790,10 @@ async function verifyClaimCascade(
       if (mediaInput === "uploaded_file") {
         prompt += `\n\nMEDIA ACCESS: The uploaded file is attached to this request.`;
       } else if (mediaInput === "sampled_frame") {
-        prompt += `\n\nMEDIA ACCESS: One still frame sampled from the video is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`;
+        prompt +=
+          modelFrames.length === 1
+            ? `\n\nMEDIA ACCESS: One still frame sampled from the video, at ${modelFrameTimes[0]}, is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`
+            : `\n\nMEDIA ACCESS: ${modelFrames.length} still frames sampled from the video are attached, in time order, at ${modelFrameTimes.join(", ")}. You have not seen the rest of the video or heard its audio. Do not describe anything beyond these frames, and do not describe motion or sound between them.`;
       } else if (mediaInput === "post_image") {
         prompt +=
           `\n\nMEDIA ACCESS: The attached image is the post's image (the first image in the post${postImageChange ? `, ${postImageChange}` : ""}). ` +
@@ -4778,7 +4816,7 @@ async function verifyClaimCascade(
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange };
+  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange, modelFrameTimes };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {
@@ -4911,9 +4949,9 @@ async function verifyClaimCascade(
   // Model first: each model is tried on every key before the next model (see runTier).
   // --------------------------------------------------------------------------
   if (geminiPool.hasKeys() && FORCE_TIER <= 1) {
-    // What Gemini is actually sent: the uploaded file, else one frame sampled from a linked video
+    // What Gemini is actually sent: the uploaded file, else frames sampled from a linked video
     const geminiMediaInput: ModelMediaInput =
-      mediaBuffer && mediaMime ? "uploaded_file" : visualForensicData.peak_frame_buffer ? "sampled_frame" : postImage ? "post_image" : "none";
+      mediaBuffer && mediaMime ? "uploaded_file" : modelFrames.length > 0 ? "sampled_frame" : postImage ? "post_image" : "none";
     const geminiPrompt = buildUserPrompt(geminiMediaInput);
     console.info(
       `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
@@ -4927,13 +4965,15 @@ async function verifyClaimCascade(
     const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
     console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${mediaBuffer && mediaMime ? "request with uploaded media" : "no uploaded media"}).`);
 
-    // Contents payload: uploaded media, one extracted video frame or the post's image, then the prompt
+    // Contents payload: uploaded media, the frames sampled from a linked video (each after a line
+    // saying where it was cut) or the post's image, then the prompt
     const userContents: any[] = [];
     if (mediaBuffer && mediaMime) {
       userContents.push({ inlineData: { mimeType: mediaMime, data: mediaBuffer.toString("base64") } });
-    } else if (visualForensicData?.peak_frame_buffer) {
-      userContents.push({
-        inlineData: { mimeType: "image/jpeg", data: visualForensicData.peak_frame_buffer.toString("base64") },
+    } else if (modelFrames.length > 0) {
+      modelFrames.forEach((frame, i) => {
+        userContents.push(`Video frame ${i + 1} of ${modelFrames.length}, at ${modelFrameTimes[i]}:`);
+        userContents.push({ inlineData: { mimeType: "image/jpeg", data: frame.buffer.toString("base64") } });
       });
     } else if (postImage) {
       userContents.push({ inlineData: { mimeType: postImage.mime, data: postImage.buffer.toString("base64") } });

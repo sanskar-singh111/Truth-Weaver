@@ -16,8 +16,8 @@ const PROVIDERS: Provider[] = [
     sent: (
       <>
         The text you submit, the text read from a link you submit, the search results and fact-checks found for it,
-        and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, one
-        frame cut from it; for a linked social post, its first image (scaled down when it is larger than 1536
+        and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, up to
+        four frames cut from it, spread across its length; for a linked social post, its first image (scaled down when it is larger than 1536
         pixels). When no Groq key can be used, Gemini&apos;s smallest model is also sent the text of a
         linked social post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s
         page gives them, and the month it was posted), or of a long claim, to write the search query, and a claim
