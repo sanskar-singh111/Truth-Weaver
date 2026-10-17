@@ -74,8 +74,11 @@ this browser, and which services the server has keys for, as reported by `GET /a
   more. For a social post that is a Tavily news
   search (`topic: "news"`) limited to articles dated from five days before the post to two days
   after it. When there are still too few, or for any other claim, the next search uses the
-  model's Hindi keywords for an India-related claim, otherwise the query with "fact check"
-  added. A claim in
+  model's Hindi neutral query (or its Hindi keywords) for an India-related claim, otherwise the
+  query with "fact check" added. The news and Hindi searches use *neutral queries*, which the
+  query writer also gives in English and Hindi: the anchors plus neutral words for what
+  happened, without the claimed outcome (shot, arrested, dead) and without month or year words
+  (any that come back are removed). The first query is unchanged. A claim in
   Devanagari is searched in Hindi (the Hindi keywords, or the claim as written) and, at the
   same time, in English (the written query, or a translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10

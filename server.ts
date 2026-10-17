@@ -4023,12 +4023,17 @@ export interface WrittenQuery {
   // people or organisations, when the text's clues do not settle which one it means; null
   // when the model gave none
   secondQuery: string | null;
+  // The event in neutral words, in English and in Hindi: anchors plus what happened, without
+  // the claimed outcome and without month or year words. The news search and the Hindi search
+  // use them. null when none came back.
+  neutralQuery: string | null;
+  neutralQueryHindi: string | null;
 }
 
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>"}
+{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>"}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
@@ -4043,6 +4048,8 @@ Ambiguous names: when a name in the text could mean different well-known places,
 "anchors": two to five names that pin the claim down: places, organisations and people, each as short as news headlines write it (a town's name alone, an organisation's short name). For each: "en", the name in English letters; "hi", the name as Hindi news writes it in Devanagari, or in English letters when Hindi news keeps it that way; "ambiguous": true when that short name could also mean other well-known places, people or organisations (a common first name or surname, a name shared by a town and a company), else false. Never a general body such as the police, the army, the government or a court, and no words for kinds of people (student, farmer, minister). Fewer than two only when the text names fewer.
 
 "event_words": six to twelve single words for what is said to have happened, as actions or objects, in English and in Hindi (Devanagari) as Hindi news writes them. Give the text's own words and also neutral words a report of the same event would use even if the claim turns out wrong. Example: for a claimed stabbing, "stabbed", "knife", "attack", "fight", "चाकू", "हमला", "झगड़ा". No names, no places, no words for people (student, police, victim) and no dates.
+
+"neutral_query" and "neutral_query_hi": the same event as a reporter would search for it before knowing whether the claim is true, at most 8 words each: the anchors, then neutral words for what happened. Leave out the claimed outcome (shot, killed, dead, arrested, booked, and the like) and any month, year or date. "neutral_query" is in English. "neutral_query_hi" is in Hindi (Devanagari), with each name written as Hindi news writes it, or kept in English letters when Hindi news keeps it that way. Example: for a post claiming that a bank manager in Indore was murdered by a colleague, write "Indore bank manager colleague attack" and "इंदौर बैंक मैनेजर सहकर्मी हमला".
 
 "india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a protest in Delhi, an Indian YouTuber, a ministry, a party). When unsure, true.
 
@@ -4089,6 +4096,46 @@ function cleanHindiKeywords(value: unknown): { keywords: string | null; removed:
     });
   const keywords = kept.join(" ");
   return { keywords: kept.length >= 2 && isMostlyDevanagari(keywords) ? keywords : null, removed };
+}
+
+// Words a neutral event query must not carry: claimed outcomes (in English and Hindi)
+const NEUTRAL_QUERY_OUTCOME_WORDS = new Set(
+  (
+    "shot shoots shooting killed kills dead died dies death murdered murder arrested arrest booked convicted sentenced jailed " +
+    "गोली मौत मृत मारा मारी मारे हत्या गिरफ्तार गिरफ़्तार गिरफ्तारी गिरफ़्तारी दोषी सज़ा सजा"
+  )
+    .split(" ")
+    .map((word) => word.normalize("NFC").toLowerCase())
+);
+const MONTH_WORDS =
+  "january|february|march|april|may|june|july|august|september|october|november|december|" +
+  "जनवरी|फरवरी|फ़रवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर";
+// Month names that are also everyday words ("march", "may", मार्च) go only when next to a number
+const MONTH_ALSO_A_WORD = new Set(["march", "may", "मार्च", "मई"]);
+
+/**
+ * A neutral event query from the model with any month, year, date or claimed-outcome word
+ * taken out; null when fewer than two words are left. `hindi` asks for at least one word in
+ * Devanagari (names may stay in English letters).
+ */
+function cleanNeutralQuery(value: unknown, hindi: boolean): { query: string | null; removed: string[] } {
+  const removed: string[] = [];
+  const words = cleanWrittenText(value).replace(/[,;|\u0964]+/g, " ").split(/\s+/).filter(Boolean);
+  const isNumber = (word: string | undefined) => Boolean(word && /^\d{1,4}(st|nd|rd|th)?$/i.test(word));
+  const month = new RegExp(`^(${MONTH_WORDS})$`, "iu");
+  const kept = words.filter((word, i) => {
+    const plain = word.normalize("NFC").toLowerCase();
+    const drop =
+      /^(19|20)\d{2}$/.test(plain) ||
+      (isNumber(plain) && (month.test(words[i - 1] ?? "") || month.test(words[i + 1] ?? ""))) ||
+      (month.test(plain) && (!MONTH_ALSO_A_WORD.has(plain) || isNumber(words[i - 1]) || isNumber(words[i + 1]))) ||
+      NEUTRAL_QUERY_OUTCOME_WORDS.has(plain);
+    if (drop) removed.push(word);
+    return !drop;
+  });
+  const query = kept.join(" ");
+  const usable = kept.length >= 2 && (hindi ? /\p{Script=Devanagari}/u.test(query) : !isMostlyDevanagari(query));
+  return { query: usable ? query : null, removed };
 }
 
 /**
@@ -4139,8 +4186,12 @@ export async function writeSearchQuery(input: {
   let secondQuery: string | null = cleanWrittenText(parsed.second_query);
   if (secondQuery.length < 4 || isMostlyDevanagari(secondQuery) || secondQuery.toLowerCase() === query.toLowerCase()) secondQuery = null;
   else if (input.postedMonth && !secondQuery.includes(input.postedMonth.slice(-4))) secondQuery = `${secondQuery} ${input.postedMonth}`;
+  const neutral = cleanNeutralQuery(parsed.neutral_query, false);
+  const neutralHindi = cleanNeutralQuery(parsed.neutral_query_hi, true);
   const written: WrittenQuery = {
     query,
+    neutralQuery: neutral.query,
+    neutralQueryHindi: neutralHindi.query,
     relevance: readRelevanceTerms(parsed),
     indiaRelated,
     hindiKeywords: hindi.keywords,
@@ -4152,7 +4203,9 @@ export async function writeSearchQuery(input: {
       ` | event words: ${written.relevance?.eventWords.join(", ") || "none"}` +
       ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
       `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}` +
-      ` | second reading: ${written.secondQuery ? `"${written.secondQuery}"` : "none"}`
+      ` | second reading: ${written.secondQuery ? `"${written.secondQuery}"` : "none"}` +
+      ` | neutral: ${written.neutralQuery ? `"${written.neutralQuery}"` : "none"} / ${written.neutralQueryHindi ? `"${written.neutralQueryHindi}"` : "none"}` +
+      `${[...neutral.removed, ...neutralHindi.removed].length > 0 ? ` (removed: ${[...neutral.removed, ...neutralHindi.removed].join(", ")})` : ""}`
   );
   return written;
 }
@@ -4304,12 +4357,13 @@ async function verifyClaimCascade(
     }
   } else if (runSearch) {
     // Any other claim: one more search when the first found fewer than SEARCH_MIN_NON_SOCIAL
-    // sources that are not social media and, when a model wrote the query, name one of its key
-    // names in their title or snippet (four sources about something else are not evidence).
-    // For a social post that search is first a Tavily news search within about a week of the
-    // post's date (posts are usually about the last few days), for each reading of the query.
-    // When there are still too few, or for any other claim, the next search is the Hindi
-    // keywords for an India-related claim, else the same words plus "fact check".
+    // sources that are not social media and, when a model wrote the query, pass the relevance
+    // check (four sources about something else are not evidence). For a social post that
+    // search is first a Tavily news search within about a week of the post's date (posts are
+    // usually about the last few days). When there are still too few, or for any other claim,
+    // the next search is the Hindi neutral query (or the Hindi keywords) for an India-related
+    // claim, else the first query plus "fact check". The news and Hindi searches use the
+    // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
     const relevance = writtenQuery?.relevance ?? null;
     const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
@@ -4320,31 +4374,27 @@ async function verifyClaimCascade(
     const newsWindow = isSocialPost && unfurled ? newsWindowAround(unfurled.publishedDate) : null;
     const runNewsSearch = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
     if (runNewsSearch && newsWindow) {
-      const newsQueries = [evidenceQuery, ...(secondReadingQuery ? [secondReadingQuery] : [])];
+      const newsQuery = writtenQuery?.neutralQuery ?? evidenceQuery;
       console.log(
         `[Search] The first search returned ${usable} source(s) ${counted}. ` +
-          `Tavily news search (${newsWindow.startDate} to ${newsWindow.endDate}) for: ${newsQueries.map((q) => `"${q}"`).join(" and ")}`
+          `Tavily news search (${newsWindow.startDate} to ${newsWindow.endDate}) for: "${newsQuery}"`
       );
-      searchQueries.push(...newsQueries.map((q) => `${q} [news ${newsWindow.startDate} to ${newsWindow.endDate}]`));
-      const newsLists = await Promise.all(
-        newsQueries.map((q, i) =>
-          runTavilyNewsSearch(q, newsWindow, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now()).then((results) =>
-            results.map((r) => ({ ...r, id: `${r.id}-n${i + 1}` }))
-          )
-        )
-      );
-      const news = newsLists.length > 1 ? mergeSearchResults(newsLists[0], newsLists[1], newsLists[0].length + newsLists[1].length) : newsLists[0];
+      searchQueries.push(`${newsQuery} [news ${newsWindow.startDate} to ${newsWindow.endDate}]`);
+      const news = (await runTavilyNewsSearch(newsQuery, newsWindow, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({
+        ...r,
+        id: `${r.id}-n`,
+      }));
       // News results lead: they are the ones dated near the post
       searchResults = mergeSearches(news, firstSearchResults);
       usable = searchResults.filter(onTopic).length;
       console.log(
         `[Search] After the news search: ${usable} kept source(s) ${relevance ? "are not social media and pass the relevance check" : "are not social media"}, ` +
-          `${searchResults.filter((r) => /-n\d$/.test(String(r.id))).length} of ${searchResults.length} from the news search.`
+          `${searchResults.filter((r) => String(r.id).endsWith("-n")).length} of ${searchResults.length} from the news search.`
       );
     }
     if (usable < SEARCH_MIN_NON_SOCIAL) {
-      const secondQuery =
-        writtenQuery?.indiaRelated && writtenQuery.hindiKeywords ? writtenQuery.hindiKeywords : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+      const hindiQuery = writtenQuery?.neutralQueryHindi ?? writtenQuery?.hindiKeywords ?? null;
+      const secondQuery = writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
       console.log(
         runNewsSearch
           ? `[Search] With the news search there are still ${usable} source(s) that count. Searching once more for: "${secondQuery}"`
@@ -4354,8 +4404,9 @@ async function verifyClaimCascade(
       const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
       searchResults = mergeSearches(searchResults, more);
       console.log(
-        `[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media, ` +
-          `${searchResults.filter((r) => String(r.id).endsWith("-b")).length} of them from the second search.`
+        `[Search] After the second search: ${searchResults.filter(onTopic).length} of ${searchResults.length} kept source(s) ` +
+          `${relevance ? "are not social media and pass the relevance check" : "are not social media"}, ` +
+          `${searchResults.filter((r) => String(r.id).endsWith("-b")).length} of all kept from the second search.`
       );
     } else if (relevance) {
       console.log(

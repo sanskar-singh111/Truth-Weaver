@@ -88,8 +88,10 @@ const PROVIDERS: Provider[] = [
         A search query made from your claim or the text read from your link, written by a model for a social post or
         a long claim (and its English translation for a Hindi claim, Hindi keywords for a claim about India, or the
         same words with &ldquo;fact check&rdquo; added). When a name in a social post could mean two different
-        places, people or organisations, a second query for the other meaning. For a social post whose first search
-        finds too little, the same query again as a news search, with a date range around the day of the post.
+        places, people or organisations, a second query for the other meaning. When the first search finds too
+        little: a model-written neutral version of the query in English (names and what happened, without the
+        claimed outcome or the date) as a news search with a date range around the day of the post, and the same
+        in Hindi for a claim about India.
       </>
     ),
     terms: (
