@@ -3593,9 +3593,11 @@ function geminiRetryDelayMs(err: any): number | null {
  *   429            this key is out of quota for this model: cool that pair down, try the next key
  *   401 / 402 / 403  the key is bad: skip it for every model in this request
  *   5xx / timeout  the model is overloaded: cool it down on all keys, go to the next model.
- *                  A tier with `overload` set first retries a 5xx once, on the next usable key
- *                  (the same key when there is no other), and cools the model down only if
- *                  that fails too. A timeout is never retried.
+ *                  A tier with `overload` set first retries a 5xx other than 504 once, on the
+ *                  next usable key (the same key when there is no other), and cools the model
+ *                  down only if that fails too. A 504 or a timeout is never retried: the call
+ *                  already used its whole time, so the model goes on the cooldown ladder and
+ *                  the next model is tried.
  *   404, or a 400 about the model: the model is unavailable: go to the next model
  *   200 with an answer that was cut off: retry the same model once, asking for a shorter
  *                  answer, on the next usable key (a provider can limit output tokens per
@@ -3723,8 +3725,9 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
           }
           if (status >= 500 || status === 408) {
             // One more try on the next key that is usable, or on this key when no other is.
-            // Skipped when the tier has no time left for the wait and a call after it.
-            if (spec.overload && status >= 500 && !retriedAfter5xx && spec.timeLeft() > spec.overload.retryDelayMs) {
+            // Skipped for a 504 (a gateway timeout: the call already used its time), and when
+            // the tier has no time left for the wait and a call after it.
+            if (spec.overload && status >= 500 && status !== 504 && !retriedAfter5xx && spec.timeLeft() > spec.overload.retryDelayMs) {
               retriedAfter5xx = true;
               let retryKey = k;
               for (let i = k + 1; i < numKeys; i++) {

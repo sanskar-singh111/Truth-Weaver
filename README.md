@@ -121,7 +121,10 @@ If nothing is retrieved and no media is attached, **no model is asked**. The res
 
 The server tries each model in turn and falls through to the next when a tier has no key, a
 call fails, times out or is rate-limited. Each provider has one key; a model that answers 429,
-5xx or times out is put on a cooldown and skipped, and the next model is tried. One
+5xx or times out is put on a cooldown and skipped, and the next model is tried. Gemini gets
+one retry after a 5xx other than 504; a 504 or a timeout (20 seconds per attempt, 40 with an
+uploaded file) is not retried, and the model's cooldown doubles each time in a row (60 s,
+120 s, ...). One
 verification has a total budget of 120 seconds (`VERIFY_BUDGET_MS`). The report names the tier
 and model that answered. `FORCE_TIER=2` or `3` skips the earlier tiers, for testing.
 
