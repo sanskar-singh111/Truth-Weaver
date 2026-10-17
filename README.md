@@ -94,9 +94,13 @@ this browser, and which services the server has keys for, as reported by `GET /a
   list. "Official" is government, courts, police, parliaments and bodies such as the UN or WHO;
   academic domains (.edu, .ac.in) are "other". A result of the Tavily news search whose domain
   is on no list counts as news. Social media sources are marked: they can show that a claim is circulating, but are
-  never accepted as proof. Search results are numbered and given to the model in type order
-  (fact-checkers, official, news, other, social media), best search score first within a type;
-  the Fact Check API's matches follow them.
+  never accepted as proof. Search results are numbered and given to the model in this order:
+  results that pass the relevance check, then results that fail it from the first search,
+  then results that fail it from the extra searches; within each group by type (fact-checkers,
+  official, news, other, social media), then best search score. Without a relevance check it is
+  type, then score. The list is cut to the source limit only after this ordering, so an extra
+  search cannot push out an on-topic first-search result. The Fact Check API's matches follow
+  ([`server/sourceOrder.ts`](server/sourceOrder.ts)).
 
 If nothing is retrieved and no media is attached, **no model is asked**. The result is
 "Unverified" with an explanation of what the search and the fact-check lookup returned.

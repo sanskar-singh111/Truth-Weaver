@@ -1,0 +1,41 @@
+// The order search results are numbered and shown to a model in.
+//
+// With a relevance check (the query writer gave anchors, see server/relevance.ts):
+//   1. results that pass it, in type order, then by search score;
+//   2. results that fail it and came from the first search, in type order, then by score;
+//   3. results that fail it and came from an extra search (news, Hindi, "fact check",
+//      mainstream fallback), in type order, then by score.
+// Without one: type order, then score.
+// Type order is fact-checker, official, news, other, social media. Within a group, results
+// with a search score come first, best first; results without one (SerpAPI gives none) follow
+// in the order they arrived.
+
+export type SourceType = "fact-checker" | "news" | "official" | "social media" | "other";
+
+export const SOURCE_TYPE_ORDER: SourceType[] = ["fact-checker", "official", "news", "other", "social media"];
+
+export interface OrderOptions<T> {
+  typeOf: (source: T) => SourceType;
+  // null when there is no relevance check: then only type and score decide
+  isRelevant: ((source: T) => boolean) | null;
+  // true for a result that came from a search after the first one
+  isExtra: (source: T) => boolean;
+}
+
+export function orderSources<T extends { score?: unknown }>(sources: T[], options: OrderOptions<T>): T[] {
+  const group = (s: T) => (!options.isRelevant ? 0 : options.isRelevant(s) ? 0 : options.isExtra(s) ? 2 : 1);
+  const rank = (s: T) => SOURCE_TYPE_ORDER.indexOf(options.typeOf(s));
+  const score = (s: T) => (typeof s.score === "number" ? s.score : null);
+  return sources
+    .map((source, arrived) => ({ source, arrived, group: group(source), rank: rank(source) }))
+    .sort((a, b) => {
+      if (a.group !== b.group) return a.group - b.group;
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      const sa = score(a.source);
+      const sb = score(b.source);
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1;
+      return a.arrived - b.arrived;
+    })
+    .map((entry) => entry.source);
+}

@@ -22,6 +22,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
+import { orderSources, type SourceType } from "./server/sourceOrder";
 
 const execFileAsync = promisify(execFile);
 
@@ -1214,7 +1215,6 @@ async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults
 
 // Every source is given a type from its domain, using the fixed lists below. It is a label
 // derived from the URL, not a judgement of the article. A domain on no list is "other".
-type SourceType = "fact-checker" | "news" | "official" | "social media" | "other";
 
 const SOCIAL_MEDIA_DOMAINS = [
   "facebook.com", "fb.com", "fb.watch", "x.com", "twitter.com", "instagram.com", "threads.net", "tiktok.com",
@@ -1286,30 +1286,10 @@ function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFact
   return type === "other" && source.news_search === true ? "news" : type;
 }
 
-// The order sources are numbered and shown to a model in: fact-checkers, official, news,
-// other, social media
-const SOURCE_TYPE_ORDER: SourceType[] = ["fact-checker", "official", "news", "other", "social media"];
-
-/**
- * Search results in SOURCE_TYPE_ORDER. Within a type, results with a search score come first,
- * best score first; results without one (SerpAPI gives none) follow in the order they arrived.
- */
-function orderSourcesByType<T extends { url?: unknown; score?: unknown; news_search?: unknown }>(sources: T[]): T[] {
-  const rank = (s: T) => SOURCE_TYPE_ORDER.indexOf(sourceTypeOf(s));
-  const score = (s: T) => (typeof s.score === "number" ? s.score : null);
-  return sources
-    .map((source, arrived) => ({ source, arrived }))
-    .sort((a, b) => {
-      const byType = rank(a.source) - rank(b.source);
-      if (byType !== 0) return byType;
-      const sa = score(a.source);
-      const sb = score(b.source);
-      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
-      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1;
-      return a.arrived - b.arrived;
-    })
-    .map((entry) => entry.source);
-}
+// A result of a search after the first one (news, Hindi or "fact check", mainstream fallback).
+// The first search, a second reading's search and the English search of a Devanagari claim
+// all run at the start, and count as the first search.
+const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m)$/.test(String(source.id ?? ""));
 
 // ==============================================================================
 // 3.2 PUBLISHED FACT-CHECKS (Google Fact Check Tools API)
@@ -4338,10 +4318,12 @@ async function verifyClaimCascade(
   ]);
 
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
-  // Two result lists as one: alternated, duplicates dropped by URL, and social media kept
-  // only if neither list has anything else
+  // Two result lists as one: alternated, duplicates dropped by URL, and results on the dropped
+  // social domains kept only if neither list has anything else. Nothing is cut here: the
+  // results are put in order and cut to the source limit once all searches are done, so an
+  // extra search cannot push out an on-topic result of the first.
   const mergeSearches = (first: any[], second: any[]) =>
-    selectSearchSources(mergeSearchResults(first, second, first.length + second.length), DEFAULT_EVIDENCE_LIMITS.maxSources);
+    selectSearchSources(mergeSearchResults(first, second, first.length + second.length), Number.POSITIVE_INFINITY);
   let firstSearchResults = mainSearchResults;
   if (secondReadingResults.length > 0) {
     firstSearchResults = mergeSearches(mainSearchResults, secondReadingResults);
@@ -4354,6 +4336,8 @@ async function verifyClaimCascade(
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
+  // The anchors and event words that judge whether a result is about the event; null without them
+  const relevance = writtenQuery?.relevance ?? null;
   if (hindiClaim) {
     if (englishSearchResults.length > 0) {
       searchResults = mergeSearches(firstSearchResults, englishSearchResults);
@@ -4373,7 +4357,6 @@ async function verifyClaimCascade(
     // claim, else the first query plus "fact check". The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
-    const relevance = writtenQuery?.relevance ?? null;
     const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
     let usable = firstSearchResults.filter(onTopic).length;
     const counted = relevance
@@ -4456,17 +4439,29 @@ async function verifyClaimCascade(
   }
 
   // A search result that is one of the published fact-checks is listed once, as the fact-check.
-  // The rest are put in source-type order (see orderSourcesByType) before they are numbered.
+  // The rest are put in order (see server/sourceOrder.ts: results that pass the relevance
+  // check first, then failing first-search results, then failing extra-search results, each
+  // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
-  const liveSources = orderSourcesByType(
+  const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
+  const orderedSources = orderSources(
     searchResults.filter((s) => {
       const duplicate = factCheckKeys.has(urlKey(s.url));
       if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
       return !duplicate;
-    })
+    }),
+    { typeOf: (r: any) => sourceTypeOf(r), isRelevant: passesRelevance, isExtra: isExtraSearchResult }
   );
-  if (liveSources.length > 0) {
-    console.log(`[Search] Source order for the model: ${liveSources.map((s, i) => `[${i + 1}] ${sourceTypeOf(s)} ${siteOf(s.url)}`).join(" | ")}`);
+  const liveSources = orderedSources.slice(0, DEFAULT_EVIDENCE_LIMITS.maxSources);
+  if (orderedSources.length > 0) {
+    const describe = (r: any, i: number) =>
+      `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)}${passesRelevance ? (passesRelevance(r) ? " (relevant)" : "") : ""}${isExtraSearchResult(r) ? " (extra search)" : ""}`;
+    console.log(
+      `[Search] Source order for the model: ${liveSources.map(describe).join(" | ")}` +
+        (orderedSources.length > liveSources.length
+          ? `; left out over the limit of ${liveSources.length}: ${orderedSources.slice(liveSources.length).map((r) => siteOf(r.url)).join(", ")}`
+          : "")
+    );
   }
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
