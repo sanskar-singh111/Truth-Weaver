@@ -1436,6 +1436,7 @@ const SENSOR_NOT_APPLICABLE = "N/A - Text Claim";
 const SENSOR_NO_AUDIO = "N/A - Not a video";
 const SENSOR_NOT_CHECKED = "Not checked (no API key)";
 const SENSOR_ERROR = "Not checked (sensor error)";
+const SENSOR_UNAVAILABLE = "Not checked (sensor unavailable)";
 const SENSOR_NO_SCORE = "Not checked (sensor returned no score)";
 const SENSOR_UPLOAD_UNSUPPORTED = "Not checked (uploaded files are not sent to this sensor)";
 const SENSOR_QUOTA_REACHED = "Not checked (daily sensor quota reached)";
@@ -1633,6 +1634,16 @@ async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
   }
 }
 
+// A plain reason for an HTTP status that means the sensor cannot be used with this server's
+// account at all (key refused, no credits, access denied), or null for any other status.
+// Such a sensor is reported as unavailable, not as a sensor error.
+function sensorUnavailableReason(service: string, status: number): string | null {
+  if (status === 401) return `${service} did not accept this server's API key (HTTP 401).`;
+  if (status === 402) return `${service} reports that this server's account has no credits left (HTTP 402).`;
+  if (status === 403) return `${service} refused access for this server's account (HTTP 403).`;
+  return null;
+}
+
 function describeSensorError(err: any): string {
   if (err?.name === "TimeoutError" || err?.name === "AbortError") return "Request timed out";
   return String(err?.message || err).replace(/\s+/g, " ").slice(0, 120);
@@ -1669,8 +1680,10 @@ export async function analyze_acoustic_forensics(media_url?: string | null): Pro
     });
 
     if (!resp.ok) {
-      console.warn(`[Forensics: Resemble AI] HTTP ${resp.status} received from endpoint.`);
-      return acousticNotMeasured(SENSOR_ERROR, `Resemble AI HTTP ${resp.status}`);
+      await resp.body?.cancel().catch(() => {});
+      const unavailable = sensorUnavailableReason("Resemble AI", resp.status);
+      console.warn(`[Forensics: Resemble AI] HTTP ${resp.status} received from endpoint${unavailable ? "; reporting the sensor as unavailable" : ""}.`);
+      return unavailable ? acousticNotMeasured(SENSOR_UNAVAILABLE, unavailable) : acousticNotMeasured(SENSOR_ERROR, `Resemble AI HTTP ${resp.status}`);
     }
 
     const data = await resp.json();
@@ -2062,6 +2075,9 @@ interface SightengineCheck {
   error: string | null;
   // true when the check was not sent because the daily operation limit was reached
   quotaReached?: boolean;
+  // true when Sightengine answered 401, 402 or 403: the account cannot be used at all, and
+  // `error` is the plain reason (see sensorUnavailableReason)
+  unavailable?: boolean;
 }
 
 let sightengineNextSlotAt = 0;
@@ -2127,6 +2143,8 @@ async function sightengineCheckImage(
           ? `${body.error.type ?? "error"}: ${body.error.message ?? "no message"}`
           : "no error detail in the response";
         console.warn(`[Sightengine] Check failed: HTTP ${resp.status} (${String(why).replace(/\s+/g, " ").slice(0, 300)})`);
+        const unavailable = sensorUnavailableReason("Sightengine", resp.status);
+        if (unavailable) return { ...failed(unavailable), unavailable: true };
         // The response names the error type only: the upstream message stays in the log
         return failed(`Sightengine HTTP ${resp.status} (${typeof body?.error?.type === "string" ? body.error.type.slice(0, 60) : "error"})`);
       }
@@ -2217,6 +2235,7 @@ async function checkImageBytes(buffer: Buffer, mime: string | undefined, deadlin
   // The original file name stays here: Sightengine is sent the bytes under a generic name
   const check = await sightengineCheckImage(toSend, sendMime, `image.${sendMime === "image/jpeg" ? "jpg" : format}`, deadlineAt, usage);
   if (check.quotaReached) return done(visualNotMeasured(SENSOR_QUOTA_REACHED, { detail: check.error ?? undefined }));
+  if (check.unavailable) return done(visualNotMeasured(SENSOR_UNAVAILABLE, { detail: check.error ?? undefined }));
   if (check.error) return done(visualNotMeasured(SENSOR_ERROR, { detail: check.error }));
 
   return done({
@@ -2397,6 +2416,8 @@ async function checkVideoFrames(
   const scored: Array<TemporalBreakdownItem & { buffer: Buffer }> = [];
   const failures: string[] = [];
   let quotaReached = false;
+  // Set when Sightengine answered 401, 402 or 403: the plain reason
+  let unavailable: string | null = null;
   for (const frame of frames) {
     const timestamp = `${frame.seconds.toFixed(1)}s`;
     const check = await sightengineCheckImage(frame.buffer, "image/jpeg", "frame.jpg", deadlineAt, usage);
@@ -2404,6 +2425,11 @@ async function checkVideoFrames(
       // The rest of the frames would be refused too
       quotaReached = true;
       failures.push(check.error ?? "daily sensor quota reached");
+      break;
+    }
+    if (check.unavailable) {
+      // Every other frame would be refused the same way
+      unavailable = check.error;
       break;
     }
     if (check.ai === null) {
@@ -2426,6 +2452,8 @@ async function checkVideoFrames(
     // A real frame is kept for the vision model even though no sensor reading exists
     return quotaReached
       ? visualNotMeasured(SENSOR_QUOTA_REACHED, { detail: failures[0], peak_frame_buffer: frames[0].buffer })
+      : unavailable
+      ? visualNotMeasured(SENSOR_UNAVAILABLE, { detail: unavailable, peak_frame_buffer: frames[0].buffer })
       : visualNotMeasured(SENSOR_ERROR, { detail: `No sampled frame was scored. ${failures[0]}`, peak_frame_buffer: frames[0].buffer });
   }
 
@@ -2442,6 +2470,8 @@ async function checkVideoFrames(
       unchecked > 0
         ? quotaReached
           ? `${unchecked} of ${frames.length} sampled frame(s) were not checked: daily sensor quota reached. ${failures[failures.length - 1]}`
+          : unavailable
+          ? `${unchecked} of ${frames.length} sampled frame(s) were not checked: ${unavailable}`
           : `${unchecked} of ${frames.length} sampled frame(s) were not scored (${failures[0]}).`
         : undefined,
     frames_analyzed: scored.length,
