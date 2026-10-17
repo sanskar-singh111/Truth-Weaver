@@ -53,13 +53,20 @@ this browser, and the server's configuration as reported by `GET /api/health`.
   claim is India-related (Indian people, places, organisations, government bodies, parties or
   events; yes when unsure) and gives Hindi keywords: the key names in Devanagari, two or three
   topic nouns and the month, with no verbs or outcome words such as "arrested" (any that come
-  back are removed).
+  back are removed). For a post, the model is also given the author's profile bio and location
+  when the unfurl API returns them. When a name could mean different well-known places, people
+  or organisations ("Allen": ALLEN Career Institute in Kota, or Allen, Texas), it picks one from
+  the post's other clues; when they leave it open, it writes a second query for the other
+  reading, and both are searched at the same time.
 - **Web search:** Tavily first. SerpAPI is also called when Tavily has no key, fails,
   returns too few results, or has not answered within a short delay; the two result lists are
   then merged. When the first search finds fewer than two sources that are not social media
   (and, when a model wrote the query, whose title or snippet names one of the two to four key
-  names it picked out), the server searches once more: with the model's Hindi keywords for an
-  India-related claim, otherwise with "fact check" added. A claim in
+  names it picked out), the server searches once more. For a social post that is a Tavily news
+  search (`topic: "news"`) limited to articles dated from five days before the post to two days
+  after it. When there are still too few, or for any other claim, the next search uses the
+  model's Hindi keywords for an India-related claim, otherwise the query with "fact check"
+  added. A claim in
   Devanagari is searched in Hindi (the Hindi keywords, or the claim as written) and, at the
   same time, in English (the written query, or a translation by the same quick model).
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10

@@ -886,11 +886,19 @@ interface SearchOutcome {
   error: string | null;
 }
 
+// Tavily's news search: its "news" topic, limited to articles published (or updated) between
+// two dates, given as YYYY-MM-DD
+interface TavilyNewsWindow {
+  startDate: string;
+  endDate: string;
+}
+
 async function runTavilySearch(
   query: string,
   maxResults: number,
   deadlineAt: number,
-  cancel: AbortSignal
+  cancel: AbortSignal,
+  news?: TavilyNewsWindow
 ): Promise<SearchOutcome> {
   if (!tavilyPool.hasKeys()) {
     return { results: [], error: "no key configured" };
@@ -922,6 +930,7 @@ async function runTavilySearch(
           search_depth: "basic",
           include_answer: false,
           max_results: maxResults,
+          ...(news ? { topic: "news", start_date: news.startDate, end_date: news.endDate } : {}),
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
@@ -930,7 +939,10 @@ async function runTavilySearch(
         const data = await resp.json();
         const results = data.results || [];
         tavilyRequestCount++;
-        console.log(`[Search] Tavily request ${tavilyRequestCount} since the server started returned ${results.length} result(s) for "${clipText(query, 80)}".`);
+        console.log(
+          `[Search] Tavily ${news ? `news search (${news.startDate} to ${news.endDate}) ` : ""}request ${tavilyRequestCount} since the server started ` +
+            `returned ${results.length} result(s) for "${clipText(query, 80)}".`
+        );
         const mapped = results.map((r: any, idx: number) => {
           let domain = "web-source";
           try {
@@ -1175,6 +1187,39 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
   }
   console.log(`[Search] Used ${first.provider}${second.results.length > 0 ? ` + ${second.provider}` : " only"}. ${describe(first)}; ${describe(second)} (within the grace period).`);
   return keep(first.results, second.results);
+}
+
+// The news window for a post: from NEWS_WINDOW_DAYS_BEFORE days before the day it was posted to
+// NEWS_WINDOW_DAYS_AFTER days after, about a week. A post is usually about the last few days,
+// so most of the window comes before it.
+const NEWS_WINDOW_DAYS_BEFORE = 5;
+const NEWS_WINDOW_DAYS_AFTER = 2;
+
+// The news window around a post's publishedDate ("2026-10-16 20:22 UTC"), or null without one
+function newsWindowAround(publishedDate?: string): TavilyNewsWindow | null {
+  const match = publishedDate?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const day = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return { startDate: ymd(day - NEWS_WINDOW_DAYS_BEFORE * 86_400_000), endDate: ymd(day + NEWS_WINDOW_DAYS_AFTER * 86_400_000) };
+}
+
+/**
+ * Tavily's news search within a date window, for a post whose first search found too little
+ * on the event. Tavily only (SerpAPI is not asked); social media is handled as in
+ * runLiveWebSearch. An empty list when there is no Tavily key or the call fails.
+ */
+async function runTavilyNewsSearch(query: string, window: TavilyNewsWindow, maxResults: number, timeoutMs: number): Promise<any[]> {
+  if (!tavilyPool.hasKeys()) return [];
+  const startedAt = Date.now();
+  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, window);
+  if (outcome.error && outcome.results.length === 0) {
+    console.warn(`[Search] Tavily news search failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+    return [];
+  }
+  const kept = selectSearchSources(mergeSearchResults(outcome.results, [], outcome.results.length), maxResults);
+  console.log(`[Search] Kept ${kept.length} of ${outcome.results.length} news result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`);
+  return kept;
 }
 
 // ==============================================================================
@@ -4208,29 +4253,62 @@ async function verifyClaimCascade(
     // Any other claim: one more search when the first found fewer than SEARCH_MIN_NON_SOCIAL
     // sources that are not social media and, when a model wrote the query, name one of its key
     // names in their title or snippet (four sources about something else are not evidence).
-    // The second search is the Hindi keywords for an India-related claim, else the same words
-    // plus "fact check".
+    // For a social post that search is first a Tavily news search within about a week of the
+    // post's date (posts are usually about the last few days), for each reading of the query.
+    // When there are still too few, or for any other claim, the next search is the Hindi
+    // keywords for an India-related claim, else the same words plus "fact check".
     // With two readings of a name, a source about either one counts
     const keyNames = [...(writtenQuery?.keyNames ?? []), ...(secondReadingQuery ? writtenQuery?.secondKeyNames ?? [] : [])];
     const onTopic = (r: any) => isNotSocial(r) && (keyNames.length === 0 || mentionsKeyName(r, keyNames));
-    const usable = firstSearchResults.filter(onTopic).length;
+    let usable = firstSearchResults.filter(onTopic).length;
     const counted =
       keyNames.length > 0
         ? `that are not social media and name a key name (${keyNames.join(", ")}), of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
         : "that are not social media";
+    const newsWindow = isSocialPost && unfurled ? newsWindowAround(unfurled.publishedDate) : null;
+    const runNewsSearch = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
+    if (runNewsSearch && newsWindow) {
+      const newsQueries = [evidenceQuery, ...(secondReadingQuery ? [secondReadingQuery] : [])];
+      console.log(
+        `[Search] The first search returned ${usable} source(s) ${counted}. ` +
+          `Tavily news search (${newsWindow.startDate} to ${newsWindow.endDate}) for: ${newsQueries.map((q) => `"${q}"`).join(" and ")}`
+      );
+      searchQueries.push(...newsQueries.map((q) => `${q} [news ${newsWindow.startDate} to ${newsWindow.endDate}]`));
+      const newsLists = await Promise.all(
+        newsQueries.map((q, i) =>
+          runTavilyNewsSearch(q, newsWindow, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now()).then((results) =>
+            results.map((r) => ({ ...r, id: `${r.id}-n${i + 1}` }))
+          )
+        )
+      );
+      const news = newsLists.length > 1 ? mergeSearchResults(newsLists[0], newsLists[1], newsLists[0].length + newsLists[1].length) : newsLists[0];
+      // News results lead: they are the ones dated near the post
+      searchResults = mergeSearches(news, firstSearchResults);
+      usable = searchResults.filter(onTopic).length;
+      console.log(
+        `[Search] After the news search: ${usable} kept source(s) ${keyNames.length > 0 ? "are not social media and name a key name" : "are not social media"}, ` +
+          `${searchResults.filter((r) => /-n\d$/.test(String(r.id))).length} of ${searchResults.length} from the news search.`
+      );
+    }
     if (usable < SEARCH_MIN_NON_SOCIAL) {
       const secondQuery =
         writtenQuery?.indiaRelated && writtenQuery.hindiKeywords ? writtenQuery.hindiKeywords : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
-      console.log(`[Search] The first search returned ${usable} source(s) ${counted}. Searching once more for: "${secondQuery}"`);
+      console.log(
+        runNewsSearch
+          ? `[Search] With the news search there are still ${usable} source(s) that count. Searching once more for: "${secondQuery}"`
+          : `[Search] The first search returned ${usable} source(s) ${counted}. Searching once more for: "${secondQuery}"`
+      );
       searchQueries.push(secondQuery);
       const more = (await runLiveWebSearch(secondQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({ ...r, id: `${r.id}-b` }));
-      searchResults = mergeSearches(firstSearchResults, more);
+      searchResults = mergeSearches(searchResults, more);
       console.log(
         `[Search] After the second search: ${searchResults.filter(isNotSocial).length} of ${searchResults.length} kept source(s) are not social media, ` +
           `${searchResults.filter((r) => String(r.id).endsWith("-b")).length} of them from the second search.`
       );
     } else if (keyNames.length > 0) {
-      console.log(`[Search] No second search: ${usable} source(s) from the first search are not social media and name a key name.`);
+      console.log(
+        `[Search] No ${runNewsSearch ? "further" : "second"} search: ${usable} source(s) ${runNewsSearch ? "after the news search" : "from the first search"} are not social media and name a key name.`
+      );
     }
   }
 
