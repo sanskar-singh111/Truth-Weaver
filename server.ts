@@ -28,6 +28,7 @@ import { assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType } from "./server/sourceType";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
+import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 
 const execFileAsync = promisify(execFile);
 
@@ -1695,27 +1696,26 @@ const MEDIA_SENSOR_BUDGET_MS = 45_000;
 const LINKED_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 const LINKED_IMAGE_TIMEOUT_MS = 10_000;
 
-// Settings for a server with little memory, such as a 512 MB instance. Unset (the default),
-// ffmpeg picks its own thread count, a video's frames are cut all at once, and HEIC images of
-// any size are decoded. None of them changes a frame or a decoded image, only whether and how
-// it is made.
-// FFMPEG_THREADS: decoder threads per ffmpeg process. ffmpeg's own choice follows the machine's
-// core count, not the container's CPU share: one 4K HEVC frame took 640 MB with 8 threads and
-// 203 MB with one, and came out byte for byte the same.
-const FFMPEG_THREADS = envMs("FFMPEG_THREADS", 0);
+// Settings for a server with little memory, such as a 512 MB instance. Unset, ffmpeg uses one
+// thread and HEIC images are not decoded (both safe on 512 MB; see server/memorySettings.ts),
+// while a video's frames are cut all at once. None of them changes a frame or a decoded image,
+// only whether and how it is made.
+// FFMPEG_THREADS: decoder threads per ffmpeg process; 0 leaves the count to ffmpeg, whose own
+// choice follows the machine's core count, not the container's CPU share: one 4K HEVC frame
+// took 640 MB with 8 threads and 203 MB with one, and came out byte for byte the same.
+const FFMPEG_THREADS_SETTING = readFfmpegThreads(process.env.FFMPEG_THREADS);
+const FFMPEG_THREADS = FFMPEG_THREADS_SETTING.value;
 const FFMPEG_THREAD_ARGS = FFMPEG_THREADS > 0 ? ["-threads", String(FFMPEG_THREADS)] : [];
 // VIDEO_FRAME_CONCURRENCY: how many of a video's sampled frames are cut at the same time, each by
 // its own ffmpeg process (unset: all of them)
 const VIDEO_FRAME_CONCURRENCY = envMs("VIDEO_FRAME_CONCURRENCY", 0);
 // HEIC_MAX_DECODE_MEGAPIXELS: largest HEIC image decoded to JPEG (for Sightengine, which does not
-// accept HEIC, or for a model), in megapixels; 0 decodes none. The decoder needs about 30 MB per
-// megapixel (12 MP took 440 MB) and keeps part of it afterwards. A larger image is reported as
-// not checked; a model that accepts HEIC is still sent the file itself.
-const HEIC_MAX_DECODE_MEGAPIXELS = (() => {
-  const raw = (process.env.HEIC_MAX_DECODE_MEGAPIXELS ?? "").trim();
-  const n = Number(raw);
-  return raw && Number.isFinite(n) && n >= 0 ? n : null;
-})();
+// accept HEIC, or for a model), in megapixels; 0 (the default) decodes none, "any" sets no limit
+// (null). The decoder needs about 30 MB per megapixel (12 MP took 440 MB) and keeps part of it
+// afterwards. A larger image is reported as not checked; a model that accepts HEIC is still
+// sent the file itself.
+const HEIC_MAX_DECODE_SETTING = readHeicMaxDecodeMegapixels(process.env.HEIC_MAX_DECODE_MEGAPIXELS);
+const HEIC_MAX_DECODE_MEGAPIXELS = HEIC_MAX_DECODE_SETTING.value;
 
 /** Why a HEIC image of this size is not decoded on this server, or null when it may be. */
 function heicDecodeRefusal(dimensions: { width: number; height: number } | null | undefined): string | null {
@@ -5639,6 +5639,9 @@ async function startServer() {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set("trust proxy", trustProxy);
   console.log(`[Server] trust proxy: ${JSON.stringify(trustProxy)}`);
+  for (const warning of [FFMPEG_THREADS_SETTING.warning, HEIC_MAX_DECODE_SETTING.warning]) {
+    if (warning) console.warn(`[Media] ${warning}`);
+  }
   console.log(
     `[Media] Upload limit ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB; ffmpeg threads: ${FFMPEG_THREADS || "ffmpeg's choice"}; ` +
       `video frames cut at once: ${VIDEO_FRAME_CONCURRENCY || "all"}; HEIC decoding: ${

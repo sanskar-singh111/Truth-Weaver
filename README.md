@@ -262,7 +262,7 @@ is logged at startup.
 | `SIGHTENGINE_DISABLED` | `true` sends nothing to Sightengine, keys or not (evaluation and local servers) |
 | `RESEMBLE_API_KEY` | Synthetic-voice score |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
-| `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, nothing is limited |
+| `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, ffmpeg uses one thread and HEIC images are not decoded, and the other two are not limited. `FFMPEG_THREADS=0` leaves the threads to ffmpeg and `HEIC_MAX_DECODE_MEGAPIXELS=any` lifts the HEIC limit, for a larger server. A value that cannot be read keeps the default and is reported in the log |
 | `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
 | `OPENROUTER_MAX_OUTPUT_TOKENS` | Output cap for OpenRouter (default 4000) |
 | `VERIFY_BUDGET_MS` | Time budget for one verification (default 120000) |
@@ -370,9 +370,9 @@ Names only; the values go in Render's environment settings.
 | `TRUST_PROXY` | Yes, `3` | Proxy hops in front of the app, so the rate limits see each client's address (next section) |
 | `STREAM_PROXY_DISABLED` | Yes, `true` | Turns the X video proxy off; results show the thumbnail and a link to the post |
 | `UPLOAD_MAX_MB` | Yes, `10` | Largest upload, in MB (memory) |
-| `FFMPEG_THREADS` | Yes, `1` | Decoder threads per ffmpeg process (memory) |
+| `FFMPEG_THREADS` | `1`, the default; setting it makes it explicit | Decoder threads per ffmpeg process (memory). `0` or a value that is not a whole number gives "ffmpeg's choice" in older builds |
 | `VIDEO_FRAME_CONCURRENCY` | Yes, `1` | Video frames cut at the same time (memory) |
-| `HEIC_MAX_DECODE_MEGAPIXELS` | Yes, `0` | Largest HEIC decoded for Sightengine; 0 decodes none (memory) |
+| `HEIC_MAX_DECODE_MEGAPIXELS` | `0`, the default; setting it makes it explicit | Largest HEIC decoded for Sightengine; 0 decodes none (memory). Older builds read an unset or unreadable value (such as `"0"` with quotes) as "any size" |
 | `MEDIA_PROXY_SECRET` | Optional while the proxy is off | Signs media-proxy links. Needed once the proxy is turned on, or links break at every restart |
 | `NODE_ENV` | Optional | The image already sets `production`. If you add it, it must be `production`: any other value makes the server load Vite, which the image does not have |
 | `VERIFY_RATE_LIMIT_PER_MINUTE` | Optional | Verifications a minute per client IP (default 3) |
