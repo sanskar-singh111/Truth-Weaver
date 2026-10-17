@@ -140,7 +140,9 @@ call fails, times out or is rate-limited. Each provider has one key; a model tha
 5xx or times out is put on a cooldown and skipped, and the next model is tried. Gemini gets
 one retry after a 5xx other than 504; a 504 or a timeout (20 seconds per attempt, 40 with an
 uploaded file) is not retried, and the model's cooldown doubles each time in a row (60 s,
-120 s, ...). One
+120 s, ...). A Gemini 429 is read for the quota it names: a per-minute limit skips the model
+for a minute, and a per-day limit for an hour before it is tried again, while the next model
+answers (Google's retry delay for a daily quota can be many hours). One
 verification has a total budget of 120 seconds (`VERIFY_BUDGET_MS`). The report names the tier
 and model that answered. `FORCE_TIER=2` or `3` skips the earlier tiers, for testing.
 
@@ -257,7 +259,7 @@ is logged at startup.
 | `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
 | `OPENROUTER_MAX_OUTPUT_TOKENS` | Output cap for OpenRouter (default 4000) |
 | `VERIFY_BUDGET_MS` | Time budget for one verification (default 120000) |
-| `GEMINI_QUOTA_COOLDOWN_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS` | How long a rate-limited or failing model is skipped |
+| `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS` | How long a rate-limited or failing model is skipped |
 | `GROQ_TPM_LIMIT`, `GROQ_MAX_OUTPUT_TOKENS` | Groq prompt and answer sizing for your plan |
 | `SEARCH_SNIPPET_MAX_CHARS` | Longest snippet put into a prompt (default 500) |
 | `FORCE_TIER` | Testing only: skip to tier 2 or 3 |

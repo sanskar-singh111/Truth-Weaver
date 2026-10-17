@@ -25,6 +25,7 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { assembleSources, type SourceType } from "./server/sourceOrder";
+import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 
 const execFileAsync = promisify(execFile);
 
@@ -3482,8 +3483,15 @@ function describeLlmError(err: any, timeoutMs: number): string {
 // Provider cooldowns, held in memory per provider, model and key. A model that just failed
 // in a way that will repeat (rate limit, overload) is skipped until its cooldown ends, so a
 // request does not spend time on calls that are known to fail. Restarting the server clears them.
-// A 429 uses the retry delay the API returns; these are the fallbacks when it returns none.
+// A Groq or OpenRouter 429 uses the retry delay the API returns, or RATE_LIMIT_COOLDOWN_MS
+// when it returns none. A Gemini 429 is cooled down by the quota it names (see
+// server/geminiQuota.ts): a per-minute limit for GEMINI_MINUTE_QUOTA_COOLDOWN_MS, a per-day
+// limit until GEMINI_DAY_QUOTA_RETRY_MS has passed (Google's delay for a daily quota can be
+// many hours and has proved longer than needed; a 429 comes back fast), and a 429 that names
+// neither for Google's delay, at most GEMINI_QUOTA_COOLDOWN_MS.
 const GEMINI_QUOTA_COOLDOWN_MS = envMs("GEMINI_QUOTA_COOLDOWN_MS", 60 * 60_000);
+const GEMINI_MINUTE_QUOTA_COOLDOWN_MS = envMs("GEMINI_MINUTE_QUOTA_COOLDOWN_MS", 60_000);
+const GEMINI_DAY_QUOTA_RETRY_MS = envMs("GEMINI_DAY_QUOTA_RETRY_MS", 60 * 60_000);
 const RATE_LIMIT_COOLDOWN_MS = envMs("RATE_LIMIT_COOLDOWN_MS", 60_000);
 // After a 5xx or a timeout the model is treated as overloaded on every key. Groq and
 // OpenRouter models are cooled down for this long; for Gemini it is the longest cooldown.
@@ -3519,7 +3527,8 @@ function activeCooldown(provider: string, model: string, keyIdx: number): { seco
 // Result of one model call, reduced to what the cascade needs to decide its next step
 type AttemptOutcome =
   | { kind: "ok"; parsed: any; note?: string; meta?: any }
-  | { kind: "http"; status: number; detail: string; retryAfterMs?: number | null }
+  // `cooldown`, when set, is how long to skip the model after a 429, decided by the tier
+  | { kind: "http"; status: number; detail: string; retryAfterMs?: number | null; cooldown?: { ms: number; why: string } }
   | { kind: "bad_json"; detail: string }
   // The answer stopped before its JSON was complete (the output token cap was reached)
   | { kind: "truncated"; detail: string }
@@ -3563,13 +3572,38 @@ function retryAfterHeaderMs(resp: globalThis.Response): number | null {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
 }
 
-// Gemini puts its retry delay in the error body: details[].retryDelay = "34s"
-function geminiRetryDelayMs(err: any): number | null {
-  const text = String(err?.message || "");
-  const match = text.match(/"retryDelay"\s*:\s*"([\d.]+)s"/) || text.match(/retry in ([\d.]+)\s*s/i);
-  if (!match) return null;
-  const seconds = parseFloat(match[1]);
-  return Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;
+// Gemini quotas already logged today, per model and quota type (see firstQuotaLogToday)
+const geminiQuotaLogged = new Map<string, string>();
+
+/**
+ * After a Gemini 429 on `model`: how long to skip it on this key, by the quota the error names.
+ * Logs the quota type, Google's retry delay and the time once per model, type and day.
+ */
+function geminiRateLimitCooldown(model: string, err: any): { ms: number; why: string } {
+  const quota = readGeminiQuota429(String(err?.message || err));
+  const cooldown = geminiQuotaCooldown(quota, {
+    minuteMs: GEMINI_MINUTE_QUOTA_COOLDOWN_MS,
+    dayRetryMs: GEMINI_DAY_QUOTA_RETRY_MS,
+    unknownMaxMs: GEMINI_QUOTA_COOLDOWN_MS,
+  });
+  const now = new Date();
+  if (firstQuotaLogToday(geminiQuotaLogged, model, quota.kind, now)) {
+    console.warn(
+      `[Gemini quota] ${model}: HTTP 429 at ${now.toISOString()} | quota type: ${quota.kind.replace("_", "-")}` +
+        `${quota.quotaIds.length ? ` (${quota.quotaIds.join(", ")})` : ""} | Google's retry delay: ` +
+        `${quota.retryDelayMs !== null ? `${Math.round(quota.retryDelayMs / 1000)}s` : "not given"} | ` +
+        `skipped for ${Math.round(cooldown.ms / 1000)}s (logged once per model, quota type and UTC day)`
+    );
+  }
+  return cooldown;
+}
+
+// For Gemini calls outside the cascade (the quick model, visual notes): a 429 cools that
+// model down on that key, as it would in the cascade, so the cascade does not repeat the call
+function coolGeminiAfter429(model: string, keyIdx: number, err: any) {
+  const status = Number(err?.status) || Number(String(err?.message || "").match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
+  if (status !== 429) return;
+  setCooldown("gemini", model, keyIdx, geminiRateLimitCooldown(model, err).ms, "HTTP 429");
 }
 
 /**
@@ -3700,9 +3734,12 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
           const { status, detail } = outcome;
           if (status === 429) {
             const fromApi = typeof outcome.retryAfterMs === "number" && outcome.retryAfterMs > 0;
-            const ms = Math.min(24 * 60 * 60_000, Math.max(1000, fromApi ? outcome.retryAfterMs! : spec.rateLimitCooldownMs));
+            const ms = outcome.cooldown
+              ? outcome.cooldown.ms
+              : Math.min(24 * 60 * 60_000, Math.max(1000, fromApi ? outcome.retryAfterMs! : spec.rateLimitCooldownMs));
+            const why = outcome.cooldown ? outcome.cooldown.why : fromApi ? "retry delay from the API" : "default";
             setCooldown(spec.provider, id, k, ms, "HTTP 429");
-            log(detail, `cooling this model on this key for ${Math.round(ms / 1000)}s (${fromApi ? "retry delay from the API" : "default"}); ${nextKey}`);
+            log(detail, `cooling this model on this key for ${Math.round(ms / 1000)}s (${why}); ${nextKey}`);
             continue;
           }
           if (status === 401 || status === 402 || status === 403) {
@@ -3944,6 +3981,7 @@ async function askQuickModel(
     }
     return { who: null, error: "no Groq or Gemini lite key is available for it" };
   } catch (err: any) {
+    if (who?.startsWith("Gemini")) coolGeminiAfter429(geminiModel, geminiKey, err);
     return { who, error: describeLlmError(err, timeoutMs) };
   }
 }
@@ -4234,6 +4272,7 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
   } catch (err: any) {
     notes.seconds = Number(secondsSince(startedAt));
     notes.error = describeLlmError(err, VISUAL_NOTES_TIMEOUT_MS);
+    coolGeminiAfter429(VISUAL_NOTES_MODEL, keyIdx, err);
     return notes;
   }
 }
@@ -5190,7 +5229,12 @@ async function verifyClaimCascade(
             return { kind: "timeout", detail: `timed out after ${(timeoutMs / 1000).toFixed(1)}s (Gemini returned 504 DEADLINE_EXCEEDED)` };
           }
           if (status >= 400) {
-            return { kind: "http", status, detail: describeLlmError(err, timeoutMs), retryAfterMs: geminiRetryDelayMs(err) };
+            return {
+              kind: "http",
+              status,
+              detail: describeLlmError(err, timeoutMs),
+              ...(status === 429 ? { cooldown: geminiRateLimitCooldown(model, err) } : {}),
+            };
           }
           return isTimeoutError(err)
             ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
