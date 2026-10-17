@@ -1,0 +1,49 @@
+// Tests for source types. Run with: npm test
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { classifySourceType } from "./sourceType";
+
+test("dedicated fact-checkers are fact-checkers", () => {
+  for (const url of [
+    "https://quoteinvestigator.com/2020/01/01/some-quote/",
+    "https://www.altnews.in/some-story/",
+    "https://hindi.altnews.in/some-story/",
+    "https://www.boomlive.in/fact-check/some-story",
+    "https://factly.in/some-story/",
+    "https://www.vishvasnews.com/viral/some-story/",
+    "https://newschecker.in/fact-check/some-story",
+    "https://youturn.in/factcheck/some-story.html",
+  ]) {
+    assert.equal(classifySourceType(url), "fact-checker", url);
+  }
+});
+
+test("a fact-check desk under a news site's path is a fact-checker", () => {
+  for (const url of [
+    "https://www.reuters.com/fact-check/some-story-2026-10-01/",
+    "https://www.indiatoday.in/fact-check/story/some-story-123",
+    "https://apnews.com/hub/ap-fact-check",
+    "https://timesofindia.indiatimes.com/times-fact-check/news/some-story/articleshow/1.cms",
+    "https://www.theguardian.com/news/reality-check/2020/jan/01/some-story",
+  ]) {
+    assert.equal(classifySourceType(url), "fact-checker", url);
+  }
+});
+
+test("the rest of a news site that has a desk stays news", () => {
+  assert.equal(classifySourceType("https://www.reuters.com/world/some-story-2026-10-01/"), "news");
+  assert.equal(classifySourceType("https://apnews.com/hub/politics"), "news");
+  assert.equal(classifySourceType("https://apnews.com/hub/ap-fact-checking-elsewhere"), "news");
+  assert.equal(classifySourceType("https://timesofindia.indiatimes.com/india/some-story/articleshow/1.cms"), "news");
+});
+
+test("a fact-checker's post on a social platform is social media", () => {
+  assert.equal(classifySourceType("https://x.com/altnews/status/1"), "social media");
+});
+
+test("results from the fact-check API are fact-checkers, and bad URLs are other", () => {
+  assert.equal(classifySourceType("https://example.org/a", true), "fact-checker");
+  assert.equal(classifySourceType("not a url"), "other");
+  assert.equal(classifySourceType("https://example.org/a"), "other");
+});

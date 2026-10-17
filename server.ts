@@ -25,6 +25,7 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { assembleSources, type SourceType } from "./server/sourceOrder";
+import { classifySourceType } from "./server/sourceType";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 
 const execFileAsync = promisify(execFile);
@@ -1216,81 +1217,8 @@ async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults
 // 3.1 SOURCE TYPES
 // ==============================================================================
 
-// Every source is given a type from its domain, using the fixed lists below. It is a label
-// derived from the URL, not a judgement of the article. A domain on no list is "other".
-
-const SOCIAL_MEDIA_DOMAINS = [
-  "facebook.com", "fb.com", "fb.watch", "x.com", "twitter.com", "instagram.com", "threads.net", "tiktok.com",
-  "youtube.com", "youtu.be", "reddit.com", "linkedin.com", "pinterest.com", "tumblr.com", "snapchat.com",
-  "t.me", "telegram.org", "whatsapp.com", "quora.com", "vk.com", "weibo.com", "bsky.app", "mastodon.social",
-  "sharechat.com", "koo.in",
-];
-const FACT_CHECK_DOMAINS = [
-  "snopes.com", "factcheck.org", "politifact.com", "fullfact.org", "leadstories.com", "checkyourfact.com",
-  "truthorfiction.com", "africacheck.org", "factcheck.afp.com", "altnews.in", "boomlive.in", "factly.in",
-  "factcrescendo.com", "vishvasnews.com", "newschecker.in", "factchecker.in", "dfrac.org", "smhoaxslayer.com",
-];
-// Government, courts, police, parliaments, bodies such as the UN or WHO, and sports governing
-// bodies. Most government sites are caught by their domain ending (see classifySourceType);
-// these are the ones that are not.
-const OFFICIAL_DOMAINS = [
-  "un.org", "unesco.org", "who.int", "europa.eu", "worldbank.org", "imf.org", "oecd.org", "wto.org",
-  "nato.int", "esa.int", "icj-cij.org", "interpol.int", "unicef.org", "unhcr.org", "ohchr.org",
-  "sansad.in", "parliament.uk", "judiciary.uk", "police.uk",
-  // Sports governing bodies
-  "icc-cricket.com", "bcci.tv", "fifa.com", "uefa.com", "olympics.com", "worldathletics.org", "itftennis.com",
-  "fiba.basketball", "worldrugby.org", "the-aiff.com", "fih.hockey",
-];
-const NEWS_DOMAINS = [
-  "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
-  "wsj.com", "ft.com", "bloomberg.com", "economist.com", "cnn.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com",
-  "npr.org", "pbs.org", "usatoday.com", "latimes.com", "time.com", "aljazeera.com", "dw.com", "france24.com",
-  "cnbc.com", "thehindu.com", "indianexpress.com", "hindustantimes.com", "indiatimes.com", "ndtv.com",
-  "indiatoday.in", "news18.com", "thequint.com", "scroll.in", "thewire.in", "theprint.in", "livemint.com",
-  "firstpost.com", "deccanherald.com", "telegraphindia.com", "business-standard.com", "newsmobile.in",
-  "ptinews.com", "aninews.in", "india.com", "zeenews.india.com", "timesofindia.indiatimes.com", "thehansindia.com",
-  "aajtak.in", "bhaskar.com", "jagran.com", "amarujala.com", "abplive.com", "livehindustan.com", "news24online.com",
-  "oneindia.com", "tribuneindia.com", "newindianexpress.com", "freepressjournal.in", "outlookindia.com",
-  "economictimes.com", "financialexpress.com", "moneycontrol.com", "republicworld.com", "wionews.com",
-  "dnaindia.com", "mid-day.com", "siasat.com", "thestatesman.com", "abc.net.au", "cbc.ca", "straitstimes.com", "scmp.com", "japantimes.co.jp",
-  "foxnews.com", "nypost.com", "axios.com", "politico.com", "politico.eu", "thehill.com", "newsweek.com", "msnbc.com",
-  "independent.co.uk", "telegraph.co.uk", "thetimes.co.uk", "sky.com", "euronews.com", "afp.com", "rfi.fr", "lemonde.fr",
-  "spiegel.de", "nikkei.com", "etvbharat.com", "asianetnews.com", "timesnownews.com", "timesnowhindi.com", "newsx.com",
-  "lokmat.com", "patrika.com", "deccanchronicle.com", "theweek.in", "newsbytesapp.com", "livelaw.in", "barandbench.com",
-  // Sports
-  "espncricinfo.com", "cricinfo.com", "cricbuzz.com", "espn.com", "espn.in", "espn.co.uk", "skysports.com", "goal.com",
-  "theathletic.com", "cbssports.com", "si.com", "eurosport.com", "marca.com", "lequipe.fr", "sportingnews.com",
-  // Business
-  "forbes.com", "fortune.com", "businessinsider.com", "marketwatch.com", "barrons.com", "businesstoday.in",
-  "thehindubusinessline.com", "finance.yahoo.com",
-];
-
-function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
-  if (fromFactCheckApi) return "fact-checker";
-  let host = "";
-  let pathName = "";
-  try {
-    const u = new URL(String(rawUrl));
-    host = u.hostname.toLowerCase().replace(/^www\./, "");
-    pathName = u.pathname.toLowerCase();
-  } catch {
-    return "other";
-  }
-  const onDomain = (list: string[]) => list.some((d) => host === d || host.endsWith(`.${d}`));
-
-  // A post on a social platform is social media whoever wrote it, including a fact-checker
-  if (onDomain(SOCIAL_MEDIA_DOMAINS)) return "social media";
-  if (onDomain(FACT_CHECK_DOMAINS) || /fact-?check/.test(host) || /\/(fact-?check|fact-?checker|nm-fact-checker|webqoof)(\/|$)/.test(pathName)) {
-    return "fact-checker";
-  }
-  // Academic domains (.edu, .ac.in, .ac.uk) are not official: a university or a private
-  // institute can hold one. They fall through to "other".
-  if (/\.(gov|mil|int)(\.[a-z]{2})?$/.test(host) || /\.(gouv|govt|nic)\.[a-z]{2}$/.test(host) || onDomain(OFFICIAL_DOMAINS)) {
-    return "official";
-  }
-  if (onDomain(NEWS_DOMAINS) || /(^|[.-])news([.-]|$)/.test(host)) return "news";
-  return "other";
-}
+// Every source is given a type from its address, using the fixed lists in server/sourceType.ts.
+// It is a label derived from the URL, not a judgement of the article.
 
 // A search result's type: from its domain, except that a result of Tavily's news search whose
 // domain is on no list counts as "news"
