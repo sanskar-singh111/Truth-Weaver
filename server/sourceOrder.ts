@@ -39,3 +39,49 @@ export function orderSources<T extends { score?: unknown }>(sources: T[], option
     })
     .map((entry) => entry.source);
 }
+
+export interface AssembleOptions<T> extends OrderOptions<T> {
+  // How many sources the searches may fill
+  maxSources: number;
+  // How many results of the mainstream fallback may be added on top of them
+  maxAdded: number;
+  // true when two results are the same article (see isSameSource in server.ts)
+  isSame: (a: T, b: T) => boolean;
+}
+
+const MAINSTREAM_TYPES: SourceType[] = ["fact-checker", "official", "news"];
+
+/**
+ * The sources a model is given. `searched` (every search but the mainstream fallback) is put
+ * in order (see orderSources) and cut to maxSources. Then up to maxAdded results of the
+ * mainstream fallback are added on top: fact-checkers, official sources and news only, none
+ * that is already listed, those that pass the relevance check first, then by search score.
+ * The fallback never takes a slot from another search.
+ */
+export function assembleSources<T extends { score?: unknown }>(
+  searched: T[],
+  fallback: T[],
+  options: AssembleOptions<T>
+): { kept: T[]; added: T[]; leftOut: T[] } {
+  const ordered = orderSources(searched, options);
+  const kept = ordered.slice(0, options.maxSources);
+  const score = (s: T) => (typeof s.score === "number" ? s.score : null);
+  const candidates = fallback
+    .map((source, arrived) => ({ source, arrived, relevant: options.isRelevant ? options.isRelevant(source) : false }))
+    .filter(({ source }) => MAINSTREAM_TYPES.includes(options.typeOf(source)))
+    .filter(({ source }) => !kept.some((k) => options.isSame(k, source)))
+    .sort((a, b) => {
+      if (a.relevant !== b.relevant) return a.relevant ? -1 : 1;
+      const sa = score(a.source);
+      const sb = score(b.source);
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1;
+      return a.arrived - b.arrived;
+    });
+  const added: T[] = [];
+  for (const { source } of candidates) {
+    if (added.length >= options.maxAdded) break;
+    if (!added.some((a) => options.isSame(a, source))) added.push(source);
+  }
+  return { kept, added, leftOut: ordered.slice(options.maxSources) };
+}

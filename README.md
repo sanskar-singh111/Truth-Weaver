@@ -88,7 +88,10 @@ this browser, and which services the server has keys for, as reported by `GET /a
 - **Mainstream fallback:** when, after those searches, no kept result is a fact-checker, an
   official source or news, the Tavily news search runs with the neutral query (for a typed
   claim without a written query, the claim itself), unless it has already run: the news search
-  runs at most once per request. Its window is the days around the post, else the date the
+  runs at most once per request. It only adds: at most 2 of its results (fact-checkers,
+  official sources or news, those passing the relevance check first, then by search score)
+  go on top of the sources the other searches kept, up to 8 in all, and never take one of
+  their slots. Its window is the days around the post, else the date the
   claim names (a day: a week on each side; a month: that month plus a week; a year: that
   year), else the last 12 months (`time_range: "year"`).
   ([`server/newsWindow.ts`](server/newsWindow.ts)) A claim in

@@ -22,7 +22,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
-import { orderSources, type SourceType } from "./server/sourceOrder";
+import { assembleSources, type SourceType } from "./server/sourceOrder";
 
 const execFileAsync = promisify(execFile);
 
@@ -1290,6 +1290,9 @@ function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFact
 // The first search, a second reading's search and the English search of a Devanagari claim
 // all run at the start, and count as the first search.
 const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m)$/.test(String(source.id ?? ""));
+// Results of the mainstream fallback added on top of what the other searches kept (see
+// assembleSources in server/sourceOrder.ts), so a model sees up to 6 + 2 sources
+const MAINSTREAM_FALLBACK_MAX_ADDED = 2;
 
 // ==============================================================================
 // 3.2 PUBLISHED FACT-CHECKS (Google Fact Check Tools API)
@@ -4442,8 +4445,11 @@ async function verifyClaimCascade(
   // Mainstream fallback: when, after the searches above, no result is a fact-checker, an
   // official source or news (only advocacy sites, blogs or videos, say), the news search is
   // run with the neutral query, if it has not run yet. Its window is the days around the post,
-  // else the date the claim names, else the last 12 months.
+  // else the date the claim names, else the last 12 months. It only adds: its results are kept
+  // apart, and at most MAINSTREAM_FALLBACK_MAX_ADDED of them go on top of what the other
+  // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
+  let mainstreamResults: any[] = [];
   if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
@@ -4456,14 +4462,13 @@ async function verifyClaimCascade(
       );
       searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(window)}]`);
       newsSearchRan = true;
-      const news = (await runTavilyNewsSearch(newsQuery, window, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({
+      mainstreamResults = (await runTavilyNewsSearch(newsQuery, window, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())).map((r) => ({
         ...r,
         id: `${r.id}-m`,
       }));
-      searchResults = mergeSearches(news, searchResults);
       console.log(
-        `[Search] After the mainstream news search: ${searchResults.filter(mainstream).length} of ${searchResults.length} kept source(s) are a fact-checker, official or news, ` +
-          `${searchResults.filter((r) => String(r.id).endsWith("-m")).length} from that search.`
+        `[Search] The mainstream news search returned ${mainstreamResults.filter(mainstream).length} fact-checker, official or news result(s) ` +
+          `of ${mainstreamResults.length}; up to ${MAINSTREAM_FALLBACK_MAX_ADDED} are added on top of the ${searchResults.length} kept.`
       );
     } else {
       console.log("[Search] No kept source is a fact-checker, official or news, but there is no English query or time left for a news search.");
@@ -4476,23 +4481,34 @@ async function verifyClaimCascade(
   // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
   const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
-  const orderedSources = orderSources(
-    searchResults.filter((s) => {
-      const duplicate = factCheckKeys.has(urlKey(s.url));
-      if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
-      return !duplicate;
-    }),
-    { typeOf: (r: any) => sourceTypeOf(r), isRelevant: passesRelevance, isExtra: isExtraSearchResult }
-  );
-  const liveSources = orderedSources.slice(0, DEFAULT_EVIDENCE_LIMITS.maxSources);
-  if (orderedSources.length > 0) {
+  const notAFactCheck = (s: any) => {
+    const duplicate = factCheckKeys.has(urlKey(s.url));
+    if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
+    return !duplicate;
+  };
+  const assembled = assembleSources(searchResults.filter(notAFactCheck), mainstreamResults.filter(notAFactCheck), {
+    typeOf: (r: any) => sourceTypeOf(r),
+    isRelevant: passesRelevance,
+    isExtra: isExtraSearchResult,
+    isSame: isSameSource,
+    maxSources: DEFAULT_EVIDENCE_LIMITS.maxSources,
+    maxAdded: MAINSTREAM_FALLBACK_MAX_ADDED,
+  });
+  // What the other searches kept (cut per tier, see numberedEvidence), then the fallback's additions
+  const keptSources = assembled.kept;
+  const addedSources = assembled.added;
+  const liveSources = [...keptSources, ...addedSources];
+  if (liveSources.length > 0 || assembled.leftOut.length > 0) {
+    const via = (r: any) => {
+      const id = String(r.id ?? "");
+      return id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : "first search";
+    };
     const describe = (r: any, i: number) =>
-      `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)}${passesRelevance ? (passesRelevance(r) ? " (relevant)" : "") : ""}${isExtraSearchResult(r) ? " (extra search)" : ""}`;
+      `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${passesRelevance ? (passesRelevance(r) ? ", relevant" : "") : ""})`;
     console.log(
-      `[Search] Source order for the model: ${liveSources.map(describe).join(" | ")}` +
-        (orderedSources.length > liveSources.length
-          ? `; left out over the limit of ${liveSources.length}: ${orderedSources.slice(liveSources.length).map((r) => siteOf(r.url)).join(", ")}`
-          : "")
+      `[Search] Source order for the model: ${liveSources.map(describe).join(" | ") || "none"}` +
+        (assembled.leftOut.length > 0 ? `; left out over the limit of ${keptSources.length}: ${assembled.leftOut.map((r) => siteOf(r.url)).join(", ")}` : "") +
+        (mainstreamResults.length > 0 ? `; ${addedSources.length} of ${mainstreamResults.length} mainstream fallback result(s) added on top` : "")
     );
   }
 
@@ -4500,7 +4516,7 @@ async function verifyClaimCascade(
     ? "skipped_no_claim_text"
     : !searchConfigured
     ? "not_configured"
-    : searchResults.length > 0
+    : searchResults.length > 0 || liveSources.length > 0
     ? "ok"
     : "no_results";
 
@@ -4510,7 +4526,9 @@ async function verifyClaimCascade(
   // published fact-checks. The model cites those numbers, and the response returns the same
   // list so the report can link each [n] to its source.
   const numberedEvidence = (limits: EvidenceLimits) => {
-    const search = liveSources.slice(0, limits.maxSources);
+    // The tier's source limit applies to what the other searches kept; the mainstream
+    // fallback's additions come on top
+    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources];
     const factChecks = factCheckLookup.items.slice(0, limits.maxFactChecks);
     return { search, factChecks, firstFactCheckNumber: search.length + 1 };
   };
@@ -5002,7 +5020,7 @@ async function verifyClaimCascade(
     console.info(
       `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated), ` +
         `max_completion_tokens ${groqMaxCompletionTokens}, limit ${GROQ_TPM_LIMIT} tokens/min. ` +
-        `Evidence: ${Math.min(liveSources.length, groqEvidence.maxSources)} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
+        `Evidence: ${numberedEvidence(groqEvidence).search.length} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
         `${Math.min(factCheckLookup.items.length, groqEvidence.maxFactChecks)} fact-check(s).` +
         (groqFits ? "" : " WARNING: still over the limit after trimming evidence; the request may be rejected.")
     );

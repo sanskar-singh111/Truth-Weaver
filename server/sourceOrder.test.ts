@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { orderSources, SourceType } from "./sourceOrder";
+import { assembleSources, orderSources, SourceType } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -61,4 +61,39 @@ test("results without a score follow scored ones of their type, in the order the
     { id: "c", type: "news", score: null, relevant: true, extra: false },
   ];
   assert.deepEqual(ids(orderSources(unscored, options(true))), ["b", "a", "c"]);
+});
+
+// The mainstream fallback only adds: a first search of six results typed "other", the one
+// with the answer scored lowest, and a fallback news search of six results typed "news"
+test("the mainstream fallback adds at most two news results and never displaces a first-search result", () => {
+  const first: Fake[] = [0.9, 0.8, 0.7, 0.6, 0.5, 0.1].map((score, i) => ({
+    id: i === 5 ? "first-with-the-answer" : `first-${i}`,
+    type: "other",
+    score,
+    relevant: false,
+    extra: false,
+  }));
+  const fallback: Fake[] = [0.7, 0.95, 0.3, 0.8, 0.5, 0.6].map((score, i) => ({ id: `fallback-${i}`, type: "news", score, relevant: false, extra: true }));
+  const { kept, added } = assembleSources(first, fallback, {
+    ...options(false),
+    maxSources: 6,
+    maxAdded: 2,
+    isSame: (a, b) => a.id === b.id,
+  });
+  assert.deepEqual(ids(kept).sort(), ids(first).sort());
+  assert.ok(ids(kept).includes("first-with-the-answer"));
+  assert.deepEqual(ids(added), ["fallback-1", "fallback-3"]);
+});
+
+test("added fallback results: relevant first, never social media or a source already kept", () => {
+  const kept: Fake[] = [{ id: "same", type: "other", score: 0.5, relevant: true, extra: false }];
+  const fallback: Fake[] = [
+    { id: "same", type: "news", score: 0.99, relevant: true, extra: true },
+    { id: "video", type: "social media", score: 0.98, relevant: true, extra: true },
+    { id: "news-high", type: "news", score: 0.9, relevant: false, extra: true },
+    { id: "news-relevant", type: "news", score: 0.2, relevant: true, extra: true },
+    { id: "official", type: "official", score: 0.4, relevant: false, extra: true },
+  ];
+  const { added } = assembleSources(kept, fallback, { ...options(true), maxSources: 6, maxAdded: 2, isSame: (a, b) => a.id === b.id });
+  assert.deepEqual(ids(added), ["news-relevant", "news-high"]);
 });
