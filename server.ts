@@ -1284,6 +1284,31 @@ function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false):
   return "other";
 }
 
+// The order sources are numbered and shown to a model in: fact-checkers, official, news,
+// other, social media
+const SOURCE_TYPE_ORDER: SourceType[] = ["fact-checker", "official", "news", "other", "social media"];
+
+/**
+ * Search results in SOURCE_TYPE_ORDER. Within a type, results with a search score come first,
+ * best score first; results without one (SerpAPI gives none) follow in the order they arrived.
+ */
+function orderSourcesByType<T extends { url?: unknown; score?: unknown }>(sources: T[]): T[] {
+  const rank = (s: T) => SOURCE_TYPE_ORDER.indexOf(classifySourceType(s.url));
+  const score = (s: T) => (typeof s.score === "number" ? s.score : null);
+  return sources
+    .map((source, arrived) => ({ source, arrived }))
+    .sort((a, b) => {
+      const byType = rank(a.source) - rank(b.source);
+      if (byType !== 0) return byType;
+      const sa = score(a.source);
+      const sb = score(b.source);
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      if ((sa === null) !== (sb === null)) return sa === null ? 1 : -1;
+      return a.arrived - b.arrived;
+    })
+    .map((entry) => entry.source);
+}
+
 // ==============================================================================
 // 3.2 PUBLISHED FACT-CHECKS (Google Fact Check Tools API)
 // ==============================================================================
@@ -4312,13 +4337,19 @@ async function verifyClaimCascade(
     }
   }
 
-  // A search result that is one of the published fact-checks is listed once, as the fact-check
+  // A search result that is one of the published fact-checks is listed once, as the fact-check.
+  // The rest are put in source-type order (see orderSourcesByType) before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
-  const liveSources = searchResults.filter((s) => {
-    const duplicate = factCheckKeys.has(urlKey(s.url));
-    if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
-    return !duplicate;
-  });
+  const liveSources = orderSourcesByType(
+    searchResults.filter((s) => {
+      const duplicate = factCheckKeys.has(urlKey(s.url));
+      if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
+      return !duplicate;
+    })
+  );
+  if (liveSources.length > 0) {
+    console.log(`[Search] Source order for the model: ${liveSources.map((s, i) => `[${i + 1}] ${classifySourceType(s.url)} ${siteOf(s.url)}`).join(" | ")}`);
+  }
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"

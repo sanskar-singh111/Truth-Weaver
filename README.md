@@ -73,7 +73,9 @@ this browser, and the server's configuration as reported by `GET /api/health`.
   matches, in parallel with the search.
 - Duplicate articles are dropped, and each source gets a type from its domain using a fixed
   list. Social media sources are marked: they can show that a claim is circulating, but are
-  never accepted as proof.
+  never accepted as proof. Search results are numbered and given to the model in type order
+  (fact-checkers, official, news, other, social media), best search score first within a type;
+  the Fact Check API's matches follow them.
 
 If nothing is retrieved and no media is attached, **no model is asked**. The result is
 "Unverified" with an explanation of what the search and the fact-check lookup returned.
