@@ -159,12 +159,11 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const sightengineUsage = sightengineUsageText(sensors);
   // Under a score: what that score signals. With no score: for a checked file, that this one
   // is missing; otherwise why the sensor did not run.
-  // When Sightengine's free limit is used up, that stands in for the score and the line under it
-  // says when Sightengine is called again
+  // When Sightengine's free limit is used up, that stands in for the score, and the line under the
+  // scores says when Sightengine is called again, so nothing is repeated under each score
   const limitUsedUp = visualStatus === SIGHTENGINE_LIMIT_STATUS;
   const visualScoreStatus = (kind: "AI-generation" | "deepfake", score: number | null) =>
-    scoreSignalLabel(kind, score) ??
-    (visualChecked ? "Sightengine returned no score for this" : limitUsedUp ? visualDetails || visualStatus : visualStatus);
+    scoreSignalLabel(kind, score) ?? (visualChecked ? "Sightengine returned no score for this" : limitUsedUp ? undefined : visualStatus);
   // Some sampled frames score high and others low
   const mixedFrames =
     temporalFrames.some((f) => f.ai_generated >= SIGNAL_HIGH) && temporalFrames.some((f) => f.ai_generated < SIGNAL_MEDIUM);
