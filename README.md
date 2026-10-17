@@ -68,7 +68,10 @@ this browser, and which services the server has keys for, as reported by `GET /a
   frames cut from the video and lists only what is visible: the kind of place, readable text
   (signs, logos, uniforms, captions) copied exactly with its language, and notable objects.
   The query writer gets the notes as clues for anchors and for choosing between readings of a
-  name, never as facts about what happened. The media checks start before the search so the
+  name, never as facts about what happened. The model is told not to copy phone numbers, email
+  addresses, street addresses, ID or account numbers or number plates, and the server removes
+  email addresses and runs of six or more digits (dates kept) before the notes are logged,
+  sent, saved or shown (`server/noteRedact.ts`); at most 10 text entries of 100 characters. The media checks start before the search so the
   same image or frames are used; the search waits at most 12 seconds for them. When the call
   fails, the query is written without notes. The result page shows the notes under "What the
   search step was told about the media".

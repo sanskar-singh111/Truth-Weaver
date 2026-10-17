@@ -20,7 +20,10 @@ const PROVIDERS: Provider[] = [
         four frames cut from it, spread across its length; for a linked social post, its first image (scaled down when it is larger than 1536
         pixels). Before the search, Gemini&apos;s smallest model is sent a linked social post&apos;s image, or up to
         four frames cut from its video, to list what is visible in them (the kind of place, readable text and
-        objects) for the search step. When no Groq key can be used, that model is also sent the text of a
+        objects) for the search step. That model is told not to copy phone numbers, email addresses, street
+        addresses, ID or account numbers or number plates, and before the notes are logged, used, saved or shown
+        the server removes email addresses and any run of six or more digits (phone numbers, PIN codes, ID numbers),
+        so these personal details are left out of the notes. When no Groq key can be used, that model is also sent the text of a
         linked social post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s
         page gives them, the month it was posted, and those notes on its media), or of a long claim, to write the
         search query, and a claim in Hindi to be translated into English for the search.
@@ -46,7 +49,8 @@ const PROVIDERS: Provider[] = [
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
         readings). Groq is never sent a file. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
-        them, the month it was posted, and the notes Gemini wrote on what its image or video frames show), or of a
+        them, the month it was posted, and the notes Gemini wrote on what its image or video frames show, with phone numbers, email addresses and
+        street addresses left out), or of a
         long claim, to write the search query, and Groq&apos;s smallest
         model a claim in Hindi to translate it into English for the search.
       </>

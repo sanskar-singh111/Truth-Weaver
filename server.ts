@@ -14,6 +14,7 @@ import heicConvert from "heic-convert";
 import { SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import { evidenceRuleBreach } from "./server/evidenceRule";
+import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
 import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
@@ -4170,14 +4171,15 @@ const VISUAL_NOTES_TIMEOUT_MS = 8_000;
 // Longest the search waits for the media the notes are written from (the post's image, or
 // frames cut from its video); after that it goes ahead without notes
 const VISUAL_NOTES_MEDIA_WAIT_MS = 12_000;
-const VISUAL_NOTES_MAX_TEXTS = 12;
+const VISUAL_NOTES_MAX_TEXTS = 10;
+const VISUAL_NOTES_TEXT_MAX_CHARS = 100;
 const VISUAL_NOTES_MAX_OBJECTS = 8;
 const VISUAL_NOTES_INSTRUCTION = `You list what is visible in still images from a social media post: the post's image, or frames cut from its video. A search step uses your notes as clues. Reply with one JSON object and nothing else, in this form:
 {"place": "<kind of place>", "visible_text": [{"text": "<text>", "language": "<language>", "on": "<what it is written on>"}], "objects": ["<object>", "<object>"]}
 
 Describe only what can be seen. Do not say what is happening or what happened, who anyone is, why, or where in the world this is. If you cannot tell something from the images, leave it out.
 "place": the kind of place in a few words, for example "bus stop", "hospital ward", "street market", "railway platform", "office corridor". "" when it cannot be told.
-"visible_text": each piece of readable text, such as a sign, logo, banner, uniform, caption, on-screen text or a document. "text" is copied exactly as written, in its own script and spelling: do not translate, correct or complete it. "language": the language of that text, such as "English" or "Hindi". "on": what it is written on, such as "sign", "logo", "banner", "uniform", "caption", "screen", "document", "vehicle". Leave out text you cannot read clearly. At most ${VISUAL_NOTES_MAX_TEXTS} entries.
+"visible_text": the readable text that names or dates something, such as a sign, logo, banner, uniform, caption, on-screen text, or a document's heading. Copy names of people, places and organisations, dates and headlines. Do not copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates, and do not copy long passages: give the part that names or dates something, at most ${VISUAL_NOTES_TEXT_MAX_CHARS} characters. "text" is copied exactly as written, in its own script and spelling: do not translate, correct or complete it. "language": the language of that text, such as "English" or "Hindi". "on": what it is written on, such as "sign", "logo", "banner", "uniform", "caption", "screen", "document", "vehicle". Leave out text you cannot read clearly. At most ${VISUAL_NOTES_MAX_TEXTS} entries.
 "objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.`;
 
 export interface VisualNotes {
@@ -4197,12 +4199,6 @@ export interface VisualNotes {
   error: string | null;
   // The model that wrote the search query with the notes; null when no query was written
   query_writer: string | null;
-}
-
-function noteText(value: unknown, maxChars: number): string | null {
-  if (typeof value !== "string") return null;
-  const text = value.replace(/\s+/g, " ").trim().slice(0, maxChars).trim();
-  return text || null;
 }
 
 /**
@@ -4251,16 +4247,23 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     }
     const parsed = cleanLlmJson(response.text || "");
     if (!parsed || typeof parsed !== "object") {
-      notes.error = `${VISUAL_NOTES_MODEL} gave no JSON; answer began: "${clipText(response.text || "", 120)}"`;
+      // The answer is a reading of the media too, so it is filtered like the notes
+      notes.error = `${VISUAL_NOTES_MODEL} gave no JSON; answer began: "${redactNoteText(clipText(response.text || "", 120))}"`;
       return notes;
     }
-    notes.place = noteText(parsed.place, 80);
+    // Every field passes through cleanNoteText, which removes email addresses and long runs of
+    // digits (phone numbers, PIN codes, ID numbers) before the notes are used anywhere
+    notes.place = cleanNoteText(parsed.place, 80);
     notes.visible_text = (Array.isArray(parsed.visible_text) ? parsed.visible_text : [])
-      .map((t: any) => ({ text: noteText(t?.text, 160), language: noteText(t?.language, 40), on: noteText(t?.on, 40) }))
+      .map((t: any) => ({
+        text: cleanNoteText(t?.text, VISUAL_NOTES_TEXT_MAX_CHARS),
+        language: cleanNoteText(t?.language, 40),
+        on: cleanNoteText(t?.on, 40),
+      }))
       .filter((t: any): t is VisualNotes["visible_text"][number] => Boolean(t.text))
       .slice(0, VISUAL_NOTES_MAX_TEXTS);
     notes.objects = (Array.isArray(parsed.objects) ? parsed.objects : [])
-      .map((o: unknown) => noteText(o, 60))
+      .map((o: unknown) => cleanNoteText(o, 60))
       .filter((o: string | null): o is string => Boolean(o))
       .slice(0, VISUAL_NOTES_MAX_OBJECTS);
     notes.status = "made";
