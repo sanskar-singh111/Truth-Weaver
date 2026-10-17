@@ -110,10 +110,10 @@ If nothing is retrieved and no media is attached, **no model is asked**. The res
 | 3 | OpenRouter (free variants) | google/gemma-4-31b-it:free, google/gemma-4-26b-a4b-it:free, nvidia/nemotron-3-super-120b-a12b:free |
 
 The server tries each model in turn and falls through to the next when a tier has no key, a
-call fails, times out or is rate-limited. Each provider can be given several keys; a key or
-model that answers 429, 5xx or times out is put on a cooldown and skipped. One verification
-has a total budget of 120 seconds (`VERIFY_BUDGET_MS`). The report names the tier, model and
-key slot that answered. `FORCE_TIER=2` or `3` skips the earlier tiers, for testing.
+call fails, times out or is rate-limited. Each provider has one key; a model that answers 429,
+5xx or times out is put on a cooldown and skipped, and the next model is tried. One
+verification has a total budget of 120 seconds (`VERIFY_BUDGET_MS`). The report names the tier
+and model that answered. `FORCE_TIER=2` or `3` skips the earlier tiers, for testing.
 
 ### 3. Evidence rules
 
@@ -201,8 +201,12 @@ npm test        # server and snippet tests (node:test via tsx)
 
 ## Configuration
 
-Every variable is described in [`.env.example`](.env.example). Key variables accept several
-keys separated by commas or newlines.
+Every variable is described in [`.env.example`](.env.example). Give **one key per provider**:
+Groq's and OpenRouter's terms forbid using several accounts to get around their limits,
+Google's API terms forbid circumventing limits, and Tavily's terms give one account per
+customer. Both variable names work (`GEMINI_API_KEYS` or `GEMINI_API_KEY`); if one holds
+several keys separated by commas, only the first is used and a warning naming the variable
+is logged at startup.
 
 | Variable | Purpose |
 | --- | --- |

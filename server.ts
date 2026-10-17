@@ -51,10 +51,15 @@ const PORT = Number.parseInt(process.env.PORT ?? "", 10) || 3000;
 // 1. ACCOUNT KEY POOL CLASS (TypeScript)
 // ==============================================================================
 
+// One key per provider. Groq's and OpenRouter's terms forbid using several accounts to get
+// around their limits, Google's API terms forbid circumventing limits, and Tavily's terms give
+// one account per customer. The variable names that take a list (GEMINI_API_KEYS, ...) still
+// work, so existing deployments keep running: when one holds several keys, only the first is
+// used and a warning names the variable (never a key).
 class AccountKeyPool {
   name: string;
+  // Empty, or the one key in use
   keys: string[] = [];
-  currentIndex: number = 0;
 
   constructor(name: string, multiEnvVar: string, singleEnvVar?: string) {
     this.name = name;
@@ -64,15 +69,26 @@ class AccountKeyPool {
       const raw = process.env[envVar] || "";
       if (!raw.trim()) continue;
       // Split by commas, newlines, or semicolons
-      const parts = raw.split(/[\r\n,;]+/);
-      for (const k of parts) {
-        const cleaned = k.trim().replace(/^["']|["']$/g, "");
-        if (cleaned && !this.keys.includes(cleaned)) {
-          this.keys.push(cleaned);
+      const found = raw
+        .split(/[\r\n,;]+/)
+        .map((k) => k.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+      if (found.length === 0) continue;
+      if (this.keys.length > 0) {
+        if (!found.every((k) => this.keys.includes(k))) {
+          console.warn(`[KeyPool] ${name}: ${envVar} is ignored because ${sources[0]} is set. One key per provider is used.`);
         }
+        continue;
       }
+      if (new Set(found).size > 1) {
+        console.warn(
+          `[KeyPool] ${name}: ${envVar} holds ${new Set(found).size} keys; only the first is used. ` +
+            "One key per provider: the providers' terms do not allow several accounts to get around their limits."
+        );
+      }
+      this.keys = [found[0]];
     }
-    console.log(`[KeyPool] Initialized ${name} with ${this.keys.length} key(s).`);
+    console.log(`[KeyPool] ${name}: ${this.keys.length > 0 ? "key configured" : "no key"}.`);
   }
 
   hasKeys(): boolean {
@@ -80,18 +96,7 @@ class AccountKeyPool {
   }
 
   getKey(): string | null {
-    if (this.keys.length === 0) return null;
-    return this.keys[this.currentIndex % this.keys.length];
-  }
-
-  rotateKey(reason: string = "error"): string | null {
-    if (this.keys.length === 0) return null;
-    const oldIdx = this.currentIndex % this.keys.length;
-    this.currentIndex++;
-    const newIdx = this.currentIndex % this.keys.length;
-    const shortReason = reason.length > 60 ? reason.slice(0, 60) + "..." : reason;
-    console.info(`[KeyPool] Cycling ${this.name} from key index ${oldIdx} to ${newIdx} (${shortReason})`);
-    return this.keys[newIdx];
+    return this.keys[0] ?? null;
   }
 
   count(): number {
@@ -964,7 +969,6 @@ async function runTavilySearch(
         return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
-        tavilyPool.rotateKey(lastError);
         attempts++;
       } else {
         lastError = `HTTP ${resp.status}`;
@@ -974,7 +978,6 @@ async function runTavilySearch(
       // Dropped by the caller because the other provider answered first: not a fault of this key
       if (cancel.aborted) return { results: [], error: "cancelled" };
       lastError = ex?.name === "TimeoutError" ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s` : ex?.message || "fetch error";
-      tavilyPool.rotateKey(lastError);
       attempts++;
     }
   }
@@ -1039,7 +1042,6 @@ async function runSerpApiSearch(
         return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
-        serpApiPool.rotateKey(lastError);
         attempts++;
       } else {
         lastError = `HTTP ${resp.status}`;
@@ -1049,7 +1051,6 @@ async function runSerpApiSearch(
       // Dropped by the caller because the other provider answered first: not a fault of this key
       if (cancel.aborted) return { results: [], error: "cancelled" };
       lastError = ex?.name === "TimeoutError" ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s` : ex?.message || "fetch error";
-      serpApiPool.rotateKey(lastError);
       attempts++;
     }
   }
@@ -3606,6 +3607,8 @@ function geminiRetryDelayMs(err: any): number | null {
 
 /**
  * Runs one provider tier, model first: each model is tried on every key before the next
+ * model. Each provider has one key (see AccountKeyPool), so in practice each model is tried
+ * on that key, and wherever the list below says "the next key", the tier moves to the next
  * model. Every failure is routed by what it says about the key or the model:
  *   429            this key is out of quota for this model: cool that pair down, try the next key
  *   401 / 402 / 403  the key is bad: skip it for every model in this request
@@ -4931,7 +4934,7 @@ async function verifyClaimCascade(
         fingerprint,
         answer.parsed,
         mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), factCheckLookup.items),
-        `Tier 1: Google Gemini (${answer.model} [Acc #${answer.keyIdx + 1}]${groundingLabel})`,
+        `Tier 1: Google Gemini (${answer.model}${groundingLabel})`,
         duration,
         isMedia,
         unfurled,

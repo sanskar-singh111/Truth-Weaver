@@ -810,14 +810,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               ) : null}
 
-              {/* MULTI-KEY ROTATION NOTE */}
+              {/* API KEY NOTE */}
               <div className="p-3 rounded-xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/50 dark:bg-blue-950/20 text-xs space-y-1.5">
                 <div className="flex items-center gap-1.5 text-blue-900 dark:text-blue-300 font-semibold text-[11px]">
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>Adding &amp; Rotating API Keys</span>
+                  <span>API Keys</span>
                 </div>
                 <p className="text-blue-800/80 dark:text-blue-300/70 text-[11px] leading-relaxed">
-                  Keys are read from the server&apos;s environment (see .env.example). Several keys per provider can be given, separated by commas or newlines; when one fails the server moves on to the next.
+                  Keys are read from the server&apos;s environment (see .env.example). The server uses one key per provider: the providers&apos; terms do not allow several accounts to get around their limits. When a model fails, the server moves on to the next model.
                 </p>
               </div>
             </div>
