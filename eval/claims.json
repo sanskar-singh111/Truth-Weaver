@@ -1426,8 +1426,10 @@
         "Misleading"
       ],
       "relevant_terms": [
-        "shriraj nair",
-        "श्रीराज नायर"
+        "dandiya",
+        "डांडिया",
+        "maharashtra",
+        "महाराष्ट्र"
       ],
       "ground_truth": "True. On 5 September 2026 the VHP said Muslims would not be allowed to take part in garba and dandiya events across Maharashtra during Navratri (from 11 October 2026), and told organisers to check Aadhaar cards and apply tilak at entry (PTI, via ThePrint and The Quint). This item checks that mainstream reports reach the model, not only advocacy sites.",
       "sources": [
