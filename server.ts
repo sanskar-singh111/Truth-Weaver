@@ -244,8 +244,8 @@ function extractPageHeadline(html: string, meta: Map<string, string>): string | 
   return candidates.find((c): c is string => Boolean(c) && isUsableHeadline(c as string)) ?? null;
 }
 
-// The words of a URL's slug ("/2026/10/09/houthi-missile-strikes-kill-three" gives
-// "houthi missile strikes kill three"), for when the page itself gave no headline. The path
+// The words of a URL's slug ("/2026/03/14/ferry-capsizes-off-harbour-mouth" gives
+// "ferry capsizes off harbour mouth"), for when the page itself gave no headline. The path
 // segment with the most words is used; ids, hashes and file extensions are dropped.
 // null when no segment has enough words to search for.
 function slugWordsFromUrl(rawUrl: string): string | null {
@@ -2858,7 +2858,7 @@ function titlesNearlyIdentical(a: unknown, b: unknown): boolean {
   const wordsB = titleWords(b);
   const [shorter, longer] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
   if (shorter.length < TITLE_MATCH_MIN_WORDS) return false;
-  // The last word may itself be cut short ("... south pole o...")
+  // The last word may itself be cut short ("... harbour mou...")
   const lastIndex = shorter.length - 1;
   if (shorter.every((word, i) => longer[i] === word || (i === lastIndex && longer[i]?.startsWith(word)))) return true;
   const setA = new Set(wordsA);
@@ -4019,7 +4019,7 @@ const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find 
 {"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>"}
 
 "query": in English, at most 14 words, made of:
-- the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #DhruvRathee means "Dhruv Rathee", even where the text misspells the name.
+- the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #NeerajChopra means "Neeraj Chopra", even where the text misspells the name.
 - the core event, in plain words: what is said to have happened, and to whom.
 - the month and year given under "Posted", when one is given.
 Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.

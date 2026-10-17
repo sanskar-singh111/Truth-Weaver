@@ -93,7 +93,7 @@ export function readRelevanceTerms(parsed: any): RelevanceTerms | null {
   return { anchors, eventWords };
 }
 
-/** The anchors as one line for the log: "ALLEN / एलन (ambiguous), Kota / कोटा" */
+/** The anchors as one line for the log: "Salem / सलेम (ambiguous), Tamil Nadu / तमिलनाडु" */
 export function describeAnchors(anchors: Anchor[]): string {
   return anchors.map((a) => `${[a.en, a.hi].filter(Boolean).join(" / ")}${a.ambiguous ? " (ambiguous)" : ""}`).join(", ") || "none";
 }
