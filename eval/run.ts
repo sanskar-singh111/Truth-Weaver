@@ -63,6 +63,8 @@ interface ScoredSource {
   // "retrieved" (returned by a search in this request) or "model-cited" (written by the model)
   origin: string | null;
   retrieved_via: string | null;
+  // The type the server assigned from the domain ("news", "social media", ...)
+  source_type: string | null;
   relevant: boolean;
   matched_terms: string[];
 }
@@ -113,12 +115,16 @@ interface ItemResult {
   search_query: string | null;
   search_query_source: "server log" | "response (fact_check_lookup.query)" | "no search was run" | null;
   // What media the answering model was sent, from the response's media_inspection: the
-  // uploaded file, one sampled video frame, the post's image, or "none" (the request had media
+  // uploaded file, frames sampled from the video, the post's image, or "none" (the request had media
   // but the model was not sent it). null when the request had no media or there was no response.
   model_media_input: "uploaded_file" | "sampled_frame" | "post_image" | "none" | null;
   // true when that was an image (an uploaded image, the post's image or a video frame); null
   // when there was no response
   image_sent_to_model: boolean | null;
+  // How many video frames the answering model was sent; null unless it was sent frames
+  frames_sent_to_model: number | null;
+  // The response's visual_notes (what the query writer was told about the post's media), as sent
+  visual_notes: unknown;
   server_log: string[] | null;
 }
 
@@ -304,6 +310,7 @@ function scoreSource(terms: string[], s: any, extraFields: unknown[] = []): Scor
     url: textOrNull(s?.url),
     origin: textOrNull(s?.origin),
     retrieved_via: textOrNull(s?.retrieved_via),
+    source_type: textOrNull(s?.source_type),
     relevant: matched.length > 0,
     matched_terms: matched,
   };
@@ -381,6 +388,8 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     search_query_source: null,
     model_media_input: null,
     image_sent_to_model: null,
+    frames_sent_to_model: null,
+    visual_notes: null,
     server_log: null,
   };
 
@@ -460,6 +469,8 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     result.model_media_input === "post_image" ||
     result.model_media_input === "sampled_frame" ||
     (result.model_media_input === "uploaded_file" && inspection?.media_kind === "image");
+  result.frames_sent_to_model = numberOrNull(inspection?.frames_sent);
+  result.visual_notes = json.visual_notes ?? null;
 
   result.sources = (Array.isArray(json.sources) ? json.sources : []).map((s: any) => scoreSource(item.relevant_terms, s));
   result.relevant_sources = result.sources.filter((s) => s.relevant).length;

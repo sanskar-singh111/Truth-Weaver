@@ -222,6 +222,24 @@ export interface MediaInspection {
   note: string;
 }
 
+// Notes a model wrote on what a post's image or video frames show, given to the query writer
+// as clues. They describe the media, not what happened, and no verdict rests on them.
+export interface VisualNotes {
+  // "failed": no notes were made (see error), and the search went ahead without them
+  status: "made" | "failed";
+  model: string;
+  media: "post_image" | "video_frames";
+  images: number;
+  place: string | null;
+  visible_text: Array<{ text: string; language: string | null; on: string | null }>;
+  objects: string[];
+  tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
+  seconds: number | null;
+  error: string | null;
+  // The model that wrote the search query with the notes; null when no query was written
+  query_writer: string | null;
+}
+
 // Live web search (Tavily / SerpAPI) for this request
 export interface SearchGrounding {
   // ok: results came back. no_results: the search ran and returned nothing (or failed).
@@ -292,6 +310,9 @@ export interface VerificationResult {
   // What each [n] in the model's text refers to; empty when no model answered
   citations?: SourceCitation[];
   media_inspection?: MediaInspection | null;
+  // What the query writer was told about the post's image or video before the search; null or
+  // absent when no notes were asked for
+  visual_notes?: VisualNotes | null;
   is_video: boolean;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the

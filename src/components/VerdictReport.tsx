@@ -407,6 +407,8 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
 
   const social = result.data.social_context || result.social_context;
   const inspection = result.media_inspection;
+  // What the query writer was told about the post's media before the search
+  const visualNotes = result.visual_notes;
   // The text that was actually submitted: the post's own text, else the claim as typed.
   // The verdict's scope is the model's paraphrase and is only a last resort here.
   const submittedText = social?.original_post_content || result.submitted_claim || ov.scope;
@@ -1043,6 +1045,54 @@ Takeaway: ${ov.takeaway}`;
                       {social.handle || social.author}
                       {social.author && social.handle ? ` (${social.author})` : ""}
                     </span>
+                  </div>
+                )}
+
+                {visualNotes && (
+                  <div className="pt-3 border-t border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
+                    <span className="text-[#7D756D] dark:text-neutral-400 font-medium block">
+                      What the search step was told about the media
+                    </span>
+                    {visualNotes.status === "made" ? (
+                      <>
+                        <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                          Notes by {visualNotes.model} from{" "}
+                          {visualNotes.media === "video_frames"
+                            ? `${visualNotes.images} frame${visualNotes.images === 1 ? "" : "s"} of the video`
+                            : "the post's image"}
+                          ,{" "}
+                          {visualNotes.query_writer
+                            ? `given to the query writer (${visualNotes.query_writer}) as clues for the search.`
+                            : "given to the query writer, which wrote no query, so the search used the post's own text."}{" "}
+                          They list what is visible, not what happened, and no verdict rests on them.
+                        </p>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[#2D2A26] dark:text-[#EDE8E1]">
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Kind of place</dt>
+                          <dd>{visualNotes.place || "Not given"}</dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Readable text</dt>
+                          <dd className="space-y-0.5 min-w-0">
+                            {visualNotes.visible_text.length === 0
+                              ? "None listed"
+                              : visualNotes.visible_text.map((t, i) => (
+                                  <span key={i} className="block break-words">
+                                    &ldquo;{t.text}&rdquo;
+                                    {(t.language || t.on) && (
+                                      <span className="text-[#7D756D] dark:text-neutral-400">
+                                        {" "}({[t.language, t.on && `on a ${t.on}`].filter(Boolean).join(", ")})
+                                      </span>
+                                    )}
+                                  </span>
+                                ))}
+                          </dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Objects</dt>
+                          <dd className="break-words">{visualNotes.objects.length > 0 ? visualNotes.objects.join(", ") : "None listed"}</dd>
+                        </dl>
+                      </>
+                    ) : (
+                      <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                        Nothing. No notes were made ({visualNotes.error || "reason not recorded"}), so the search query was written from the post's text alone.
+                      </p>
+                    )}
                   </div>
                 )}
 

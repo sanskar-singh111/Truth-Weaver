@@ -63,6 +63,15 @@ this browser, and which services the server has keys for, as reported by `GET /a
   nothing in the post settles it, the name is marked ambiguous and each reading gets a query
   with the anchor that pins it down (its city or state). In Hindi queries, organisation and
   brand names stay in English letters.
+- **Visual notes:** for a social post with an image or a video, Gemini's lite model
+  (gemini-3.5-flash-lite, 8-second limit) is first shown the post's image or up to four
+  frames cut from the video and lists only what is visible: the kind of place, readable text
+  (signs, logos, uniforms, captions) copied exactly with its language, and notable objects.
+  The query writer gets the notes as clues for anchors and for choosing between readings of a
+  name, never as facts about what happened. The media checks start before the search so the
+  same image or frames are used; the search waits at most 12 seconds for them. When the call
+  fails, the query is written without notes. The result page shows the notes under "What the
+  search step was told about the media".
 - **Relevance check:** the same call gives two short lists. *Anchors* are the names that pin
   the claim down (places, organisations, people), each in English and as Hindi news writes it,
   flagged when the name is ambiguous (a common surname, a name shared by a town and a company).

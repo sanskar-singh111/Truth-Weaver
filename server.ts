@@ -2158,7 +2158,8 @@ async function sightengineCheckImage(
 // Media to check: a file the user uploaded, or media a post or link points to
 type MediaSource =
   | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean }
-  | { kind: "url"; url: string; isVideo: boolean; durationSeconds?: number };
+  // download: the linked image's download, when it was already started for another use
+  | { kind: "url"; url: string; isVideo: boolean; durationSeconds?: number; download?: Promise<{ buffer: Buffer; mime: string } | { error: string }> };
 
 interface MediaAnalysis {
   visual: VisualForensicsResult;
@@ -2166,8 +2167,6 @@ interface MediaAnalysis {
   probe: MediaProbe | null;
   // Dimensions and EXIF, uploaded images only
   imageMetadata: ImageMetadata | null;
-  // A linked image's bytes, when they were downloaded for the check
-  linkedImage?: { buffer: Buffer; mime: string };
   // The frames ffmpeg cut from a video, in time order, whether or not Sightengine scored them
   videoFrames?: SampledFrame[];
 }
@@ -2502,10 +2501,11 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
 /**
  * Checks one piece of media with Sightengine, whether it was uploaded or linked: the image
  * itself, or frames sampled from the video. For an upload it also returns what can be read
- * locally (image dimensions and EXIF, or ffprobe for a video).
+ * locally (image dimensions and EXIF, or ffprobe for a video). `onFrames` is given a video's
+ * frames as soon as they are cut, before Sightengine sees them.
  * Never throws. Logs the Sightengine operations the request used.
  */
-async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
+async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFrame[]) => void): Promise<MediaAnalysis> {
   const usage: SightengineUsage = { checks: 0, operations: null, unreported: 0 };
   const deadlineAt = Date.now() + MEDIA_SENSOR_BUDGET_MS;
   let analysis: MediaAnalysis;
@@ -2522,6 +2522,7 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
         const probe = await probeVideoFile(videoPath);
         const sampled = await sampleVideoFrames(videoPath, probe?.duration_seconds ?? null, dir);
         if (!Array.isArray(sampled)) return { visual: sampled, probe, imageMetadata: null };
+        onFrames?.(sampled);
         return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe, imageMetadata: null, videoFrames: sampled };
       });
     } else if (source.isVideo) {
@@ -2533,18 +2534,19 @@ async function analyzeMedia(source: MediaSource): Promise<MediaAnalysis> {
           const duration = source.durationSeconds ?? (await probeVideoFile(relayUrl))?.duration_seconds ?? null;
           const sampled = await sampleVideoFrames(relayUrl, duration, dir);
           if (!Array.isArray(sampled)) return { visual: sampled, probe: null, imageMetadata: null };
+          onFrames?.(sampled);
           return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe: null, imageMetadata: null, videoFrames: sampled };
         })
       );
     } else {
-      const image = !SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET ? null : await downloadLinkedImage(source.url, deadlineAt);
+      const image = !SIGHTENGINE_API_USER || !SIGHTENGINE_API_SECRET ? null : await (source.download ?? downloadLinkedImage(source.url, deadlineAt));
       if (!image) {
         analysis = { visual: visualNotMeasured(SENSOR_NOT_CHECKED, { detail: SIGHTENGINE_KEYS_MISSING }), probe: null, imageMetadata: null };
       } else if ("error" in image) {
         analysis = { visual: visualNotMeasured(SENSOR_ERROR, { detail: image.error }), probe: null, imageMetadata: null };
       } else {
         // File facts are reported for uploads only, so a linked image's metadata is not kept
-        analysis = { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null, linkedImage: image };
+        analysis = { ...(await checkImageBytes(image.buffer, image.mime, deadlineAt, usage)), imageMetadata: null };
       }
     }
   } catch (err: any) {
@@ -2740,6 +2742,8 @@ interface ResponseExtras {
   postImageChange?: string | null;
   // Where the video frames sent to a model were cut ("2.5s"), in time order
   modelFrameTimes?: string[];
+  // Notes on the post's media given to the query writer; null when none were asked for
+  visualNotes?: VisualNotes | null;
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
   isFallback?: boolean;
@@ -3476,6 +3480,8 @@ function formatVerificationResponse(
     // What each [n] in the model's text refers to; empty when no model answered
     citations: extras.answeredBy && extras.evidenceGiven ? extras.evidenceGiven.citations : [],
     media_inspection: mediaInspection,
+    // What the query writer was told about the post's media; null when no notes were asked for
+    visual_notes: extras.visualNotes ?? null,
     data,
     sources: taggedSources,
     backend_vid_data: backendVidData,
@@ -4043,6 +4049,8 @@ function isLongOrNoisyClaim(text: string): boolean {
 }
 
 export interface WrittenQuery {
+  // The model that wrote it, such as "Groq (openai/gpt-oss-120b)"
+  who: string;
   // English
   query: string;
   // The anchors (names that pin the claim down) and event words that tell whether a search
@@ -4078,6 +4086,11 @@ When the text states a view or a slogan rather than reporting an event, the quer
 Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Georgia" can be the US state or the country), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query".
 "second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
 Most posts checked here come from people in India. When a name could mean something in India and something elsewhere (for example "Hyderabad" can be the city in Telangana or the one in Sindh, Pakistan; "Salem" can be the city in Tamil Nadu or the one in Oregon, USA), and nothing in the post settles it (other place names, the language, the author's display name, bio or location), do not pick one: mark the name ambiguous, write "query" for one reading and "second_query" for the other, and give each reading the anchor that pins it down, such as its city or state, in its query and in "anchors" (marked not ambiguous). A bare name with no place does not settle it.
+
+"What is visible" (given for some posts with an image or a video): notes on the post's media, listing the kind of place, readable text and objects. They are clues for "anchors" and for choosing between readings, not facts about the event:
+- Readable text, such as a sign, logo, banner or uniform, can name the organisation or place involved, and so settle which reading of a name the post means (for example, a uniform reading "Georgia Tech" points to the US state, not the country). When it does, follow that reading and add the name it shows to "anchors" and to "query".
+- The kind of place and the objects can show which reading fits the scene. When they only fit one reading, prefer it; when they fit both, they settle nothing.
+- Never take what happened, its outcome, or who anyone is from the notes. The event words and the claimed event still come from the text.
 
 "anchors": two to five names that pin the claim down: places, organisations and people, each as short as news headlines write it (a town's name alone, an organisation's short name). For each: "en", the name in English letters; "hi", the name as Hindi news writes it in Devanagari, or in English letters when Hindi news keeps it that way; "ambiguous": true when that short name could also mean other well-known places, people or organisations (a common first name or surname, a name shared by a town and a company), else false. Never a general body such as the police, the army, the government or a court, and no words for kinds of people (student, farmer, minister). Fewer than two only when the text names fewer.
 
@@ -4172,6 +4185,183 @@ function cleanNeutralQuery(value: unknown, hindi: boolean): { query: string | nu
   return { query: usable ? query : null, removed };
 }
 
+// Visual notes: what can be seen in a social post's image or in frames cut from its video,
+// listed by a small model before the search, so the query writer can use readable text (a
+// sign, a logo, a uniform) and the kind of place as clues to which name or reading is meant.
+// They describe the media only: they go to the query writer, never to the answering model,
+// and no verdict rests on them.
+const VISUAL_NOTES_MODEL = "gemini-3.5-flash-lite";
+const VISUAL_NOTES_TIMEOUT_MS = 8_000;
+// Longest the search waits for the media the notes are written from (the post's image, or
+// frames cut from its video); after that it goes ahead without notes
+const VISUAL_NOTES_MEDIA_WAIT_MS = 12_000;
+const VISUAL_NOTES_MAX_TEXTS = 12;
+const VISUAL_NOTES_MAX_OBJECTS = 8;
+const VISUAL_NOTES_INSTRUCTION = `You list what is visible in still images from a social media post: the post's image, or frames cut from its video. A search step uses your notes as clues. Reply with one JSON object and nothing else, in this form:
+{"place": "<kind of place>", "visible_text": [{"text": "<text>", "language": "<language>", "on": "<what it is written on>"}], "objects": ["<object>", "<object>"]}
+
+Describe only what can be seen. Do not say what is happening or what happened, who anyone is, why, or where in the world this is. If you cannot tell something from the images, leave it out.
+"place": the kind of place in a few words, for example "bus stop", "hospital ward", "street market", "railway platform", "office corridor". "" when it cannot be told.
+"visible_text": each piece of readable text, such as a sign, logo, banner, uniform, caption, on-screen text or a document. "text" is copied exactly as written, in its own script and spelling: do not translate, correct or complete it. "language": the language of that text, such as "English" or "Hindi". "on": what it is written on, such as "sign", "logo", "banner", "uniform", "caption", "screen", "document", "vehicle". Leave out text you cannot read clearly. At most ${VISUAL_NOTES_MAX_TEXTS} entries.
+"objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.`;
+
+export interface VisualNotes {
+  // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
+  status: "made" | "failed";
+  model: string;
+  // What the notes were written from
+  media: "post_image" | "video_frames";
+  // How many images the model was shown (0 when the call was not made)
+  images: number;
+  place: string | null;
+  visible_text: Array<{ text: string; language: string | null; on: string | null }>;
+  objects: string[];
+  // Token use as Gemini reported it; null when it reported none or no call was made
+  tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
+  seconds: number | null;
+  error: string | null;
+  // The model that wrote the search query with the notes; null when no query was written
+  query_writer: string | null;
+}
+
+function noteText(value: unknown, maxChars: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim().slice(0, maxChars).trim();
+  return text || null;
+}
+
+/**
+ * Notes on what `images` show, from VISUAL_NOTES_MODEL. Never throws: a failed or late call,
+ * or an answer without usable notes, comes back with status "failed".
+ */
+async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; label: string }>, media: VisualNotes["media"]): Promise<VisualNotes> {
+  const notes: VisualNotes = {
+    status: "failed",
+    model: VISUAL_NOTES_MODEL,
+    media,
+    images: 0,
+    place: null,
+    visible_text: [],
+    objects: [],
+    tokens: null,
+    seconds: null,
+    error: null,
+    query_writer: null,
+  };
+  const keyIdx = geminiPool.keys.findIndex((_key, i) => !activeCooldown("gemini", VISUAL_NOTES_MODEL, i));
+  if (keyIdx === -1) {
+    notes.error = geminiPool.hasKeys() ? `every Gemini key is cooling down for ${VISUAL_NOTES_MODEL}` : "no Gemini key is set";
+    return notes;
+  }
+  notes.images = images.length;
+  const startedAt = Date.now();
+  try {
+    const contents: any[] = [];
+    for (const image of images) {
+      contents.push(image.label);
+      contents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
+    }
+    contents.push("List what is visible in the images above, as instructed.");
+    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: VISUAL_NOTES_TIMEOUT_MS } });
+    const response = await ai.models.generateContent({
+      model: VISUAL_NOTES_MODEL,
+      contents,
+      config: { systemInstruction: VISUAL_NOTES_INSTRUCTION, temperature: 0, responseMimeType: "application/json" },
+    });
+    notes.seconds = Number(secondsSince(startedAt));
+    const usage: any = response.usageMetadata ?? {};
+    const count = (n: unknown) => (typeof n === "number" ? n : null);
+    if (typeof usage.promptTokenCount === "number") {
+      notes.tokens = { prompt: count(usage.promptTokenCount), output: count(usage.candidatesTokenCount), thinking: count(usage.thoughtsTokenCount) };
+    }
+    const parsed = cleanLlmJson(response.text || "");
+    if (!parsed || typeof parsed !== "object") {
+      notes.error = `${VISUAL_NOTES_MODEL} gave no JSON; answer began: "${clipText(response.text || "", 120)}"`;
+      return notes;
+    }
+    notes.place = noteText(parsed.place, 80);
+    notes.visible_text = (Array.isArray(parsed.visible_text) ? parsed.visible_text : [])
+      .map((t: any) => ({ text: noteText(t?.text, 160), language: noteText(t?.language, 40), on: noteText(t?.on, 40) }))
+      .filter((t: any): t is VisualNotes["visible_text"][number] => Boolean(t.text))
+      .slice(0, VISUAL_NOTES_MAX_TEXTS);
+    notes.objects = (Array.isArray(parsed.objects) ? parsed.objects : [])
+      .map((o: unknown) => noteText(o, 60))
+      .filter((o: string | null): o is string => Boolean(o))
+      .slice(0, VISUAL_NOTES_MAX_OBJECTS);
+    notes.status = "made";
+    return notes;
+  } catch (err: any) {
+    notes.seconds = Number(secondsSince(startedAt));
+    notes.error = describeLlmError(err, VISUAL_NOTES_TIMEOUT_MS);
+    return notes;
+  }
+}
+
+/** The notes on a post's media as one line for the logs */
+function describeVisualNotes(notes: VisualNotes): string {
+  const tokens = notes.tokens
+    ? `${notes.tokens.prompt ?? "?"} prompt + ${notes.tokens.output ?? "?"} output${notes.tokens.thinking !== null ? ` + ${notes.tokens.thinking} thinking` : ""} tokens`
+    : "no token count reported";
+  const texts = notes.visible_text.map((t) => `"${t.text}" (${[t.language, t.on].filter(Boolean).join(", ") || "no details"})`).join("; ");
+  return (
+    `place: ${notes.place ? `"${notes.place}"` : "none"} | text: ${texts || "none"} | objects: ${notes.objects.join(", ") || "none"} ` +
+    `(${notes.seconds ?? "?"}s, ${tokens})`
+  );
+}
+
+/**
+ * Visual notes on a social post's image or video. Waits up to VISUAL_NOTES_MEDIA_WAIT_MS for
+ * the frames or the image the media checks are preparing, then asks for the notes. Never throws.
+ */
+async function visualNotesForPost(
+  media: VisualNotes["media"],
+  framesReady: Promise<SampledFrame[] | null>,
+  imageReady: Promise<ModelImage | { error: string } | null>
+): Promise<VisualNotes> {
+  const failed = (error: string): VisualNotes => ({
+    status: "failed",
+    model: VISUAL_NOTES_MODEL,
+    media,
+    images: 0,
+    place: null,
+    visible_text: [],
+    objects: [],
+    tokens: null,
+    seconds: null,
+    error,
+    query_writer: null,
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), VISUAL_NOTES_MEDIA_WAIT_MS)));
+  const what = media === "video_frames" ? "the video's frames" : "the post's image";
+  let images: Array<{ buffer: Buffer; mime: string; label: string }>;
+  try {
+    if (media === "video_frames") {
+      const frames = await Promise.race([framesReady, late]);
+      if (frames === "late") return logNotes(failed(`${what} were not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
+      const picked = spreadPick(frames ?? [], MODEL_VIDEO_FRAMES);
+      if (picked.length === 0) return logNotes(failed("no frame could be cut from the video"));
+      images = picked.map((f, i) => ({ buffer: f.buffer, mime: "image/jpeg", label: `Video frame ${i + 1} of ${picked.length}, at ${f.seconds.toFixed(1)}s:` }));
+    } else {
+      const image = await Promise.race([imageReady, late]);
+      if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
+      if (!image) return logNotes(failed(`${what} was not downloaded`));
+      if ("error" in image) return logNotes(failed(`${what} could not be prepared (${image.error})`));
+      images = [{ buffer: image.buffer, mime: image.mime, label: "The post's image:" }];
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return logNotes(await writeVisualNotes(images, media));
+}
+
+function logNotes(notes: VisualNotes): VisualNotes {
+  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : "the post's image";
+  if (notes.status === "made") console.log(`[Search] Visual notes by Gemini (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
+  else console.warn(`[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). The query is written without them.`);
+  return notes;
+}
+
 /**
  * The search query for a social post, or for a typed claim that is long or noisy, written by
  * the quick model (see askQuickModel): the names in it spelled correctly, the core event and
@@ -4188,8 +4378,21 @@ export async function writeSearchQuery(input: {
   authorBio?: string;
   authorLocation?: string;
   postedMonth?: string | null;
+  // Notes on what the post's image or video frames show (see writeVisualNotes)
+  visualNotes?: VisualNotes | null;
 }): Promise<WrittenQuery | null> {
   const startedAt = Date.now();
+  const notes = input.visualNotes?.status === "made" ? input.visualNotes : null;
+  const notesLines =
+    notes && (notes.place || notes.visible_text.length > 0 || notes.objects.length > 0)
+      ? [
+          `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : "an image"}`,
+          "What is visible in it (notes by a model that looked at the media; they list what can be seen, not what happened):",
+          `- Kind of place: ${notes.place ?? "not told"}`,
+          `- Readable text: ${notes.visible_text.map((t) => `"${t.text}" (${[t.language, t.on && `on a ${t.on}`].filter(Boolean).join(", ") || "no details"})`).join("; ") || "none"}`,
+          `- Objects: ${notes.objects.join(", ") || "none listed"}`,
+        ]
+      : [];
   const header = input.platform
     ? [
         `Source: a post on ${input.platform}`,
@@ -4197,6 +4400,7 @@ export async function writeSearchQuery(input: {
         `Author's bio: ${input.authorBio || "not given"}`,
         `Author's location: ${input.authorLocation || "not given"}`,
         `Posted: ${input.postedMonth ?? "not known"}`,
+        ...notesLines,
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
@@ -4245,6 +4449,7 @@ export async function writeSearchQuery(input: {
   const neutral = cleanNeutralQuery(parsed.neutral_query, false);
   const neutralHindi = cleanNeutralQuery(parsed.neutral_query_hi, true);
   const written: WrittenQuery = {
+    who: reply.who,
     query,
     neutralQuery: neutral.query,
     neutralQueryHindi: neutralHindi.query,
@@ -4325,8 +4530,63 @@ async function verifyClaimCascade(
   // A social post, or a typed claim that is long or noisy, is searched with a query the quick
   // model writes (see writeSearchQuery). When that call fails, the built query is used.
   const isSocialPost = postHasText && Boolean(unfurled && SOCIAL_POST_PLATFORMS.has(unfurled.platform));
+  const willWriteQuery = runSearch && (isSocialPost || (!postHasText && isLongOrNoisyClaim(userText)));
+
+  // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata.
+  // The checks start here and run alongside the search: the query writer may first be given
+  // notes on what a post's image or video shows (see writeVisualNotes), and those are written
+  // from the same downloaded image or the same frames the checks cut.
+  const linkedMediaUrl =
+    unfurled?.rawVideoUrl ||
+    unfurled?.videoUrl ||
+    unfurled?.rawMediaUrl ||
+    (detectedUrl && !detectedUrl.includes("twitter.com") && !detectedUrl.includes("x.com") && /\.(mp4|webm|mov|jpg|jpeg|png)(\?.*)?$/i.test(detectedUrl) ? detectedUrl : undefined) ||
+    unfurled?.mediaUrls?.find((u) => /^https?:\/\//i.test(u)) ||
+    null;
+  // When a file was uploaded, that file is the media under review, so readings for some other
+  // linked asset are not taken. Uploaded and linked media go through the same Sightengine path.
+  const targetForensicMediaUrl = mediaBuffer ? null : linkedMediaUrl;
+
+  const isUploadedVideo = Boolean(
+    mediaBuffer && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
+  );
+  // The first image of a linked post, for the answering models that accept images and for the
+  // visual notes. It is downloaded once: when Sightengine checks that same image, it is given
+  // this download.
+  const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl;
+  const postImageDownload = postImageUrl ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : null;
+  const linkedIsVideo = isLikelyVideoUrl(targetForensicMediaUrl);
+  const mediaSource: MediaSource | null = mediaBuffer
+    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo }
+    : targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl)
+    ? {
+        kind: "url",
+        url: targetForensicMediaUrl,
+        isVideo: linkedIsVideo,
+        durationSeconds: unfurled?.videoDurationSeconds,
+        download: !linkedIsVideo && targetForensicMediaUrl === postImageUrl ? postImageDownload ?? undefined : undefined,
+      }
+    : null;
+
+  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : "image"} file` : "Text Claim (Bypassing)")}`);
+  // The frames cut from a video, handed over as soon as they are cut; null when none will be
+  let handOverFrames: (frames: SampledFrame[] | null) => void = () => {};
+  const videoFramesReady = new Promise<SampledFrame[] | null>((resolve) => (handOverFrames = resolve));
+  const mediaWork: Promise<MediaAnalysis | null> = mediaSource ? analyzeMedia(mediaSource, handOverFrames) : Promise.resolve(null);
+  mediaWork.then(() => handOverFrames(null), () => handOverFrames(null));
+  const acousticWork = analyze_acoustic_forensics(targetForensicMediaUrl);
+  const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
+    ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
+    : Promise.resolve(null);
+
+  // Visual notes, for the query writer only: for a social post with an image or a linked
+  // video, when a query is to be written
+  const notesMedia: VisualNotes["media"] | null =
+    willWriteQuery && isSocialPost && !mediaBuffer ? (mediaSource?.kind === "url" && mediaSource.isVideo ? "video_frames" : postImageUrl ? "post_image" : null) : null;
+  const visualNotes = notesMedia ? await visualNotesForPost(notesMedia, videoFramesReady, postImageWork) : null;
+
   const writtenQuery =
-    runSearch && (isSocialPost || (!postHasText && isLongOrNoisyClaim(userText)))
+    willWriteQuery
       ? await writeSearchQuery(
           isSocialPost && unfurled
             ? {
@@ -4337,10 +4597,12 @@ async function verifyClaimCascade(
                 authorBio: unfurled.authorBio,
                 authorLocation: unfurled.authorLocation,
                 postedMonth: postedMonthYear(unfurled.publishedDate),
+                visualNotes,
               }
             : { text: userText }
         )
       : null;
+  if (visualNotes) visualNotes.query_writer = writtenQuery?.who ?? null;
   const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
   // A claim in Devanagari is searched in Hindi first, any other claim in English
   const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query;
@@ -4602,41 +4864,8 @@ async function verifyClaimCascade(
     return block;
   };
 
-  // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata
-  const linkedMediaUrl =
-    unfurled?.rawVideoUrl ||
-    unfurled?.videoUrl ||
-    unfurled?.rawMediaUrl ||
-    (detectedUrl && !detectedUrl.includes("twitter.com") && !detectedUrl.includes("x.com") && /\.(mp4|webm|mov|jpg|jpeg|png)(\?.*)?$/i.test(detectedUrl) ? detectedUrl : undefined) ||
-    unfurled?.mediaUrls?.find((u) => /^https?:\/\//i.test(u)) ||
-    null;
-  // When a file was uploaded, that file is the media under review, so readings for some other
-  // linked asset are not taken. Uploaded and linked media go through the same Sightengine path.
-  const targetForensicMediaUrl = mediaBuffer ? null : linkedMediaUrl;
-
-  const isUploadedVideo = Boolean(
-    mediaBuffer && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
-  );
-  const mediaSource: MediaSource | null = mediaBuffer
-    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo }
-    : targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl)
-    ? { kind: "url", url: targetForensicMediaUrl, isVideo: isLikelyVideoUrl(targetForensicMediaUrl), durationSeconds: unfurled?.videoDurationSeconds }
-    : null;
-
-  // The first image of a linked post, for the answering models that accept images. When
-  // Sightengine checks that same image its download is used; otherwise it is downloaded here,
-  // alongside the sensor checks.
-  const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl;
-  const sensorDownloadsPostImage = Boolean(
-    postImageUrl && SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET && mediaSource?.kind === "url" && !mediaSource.isVideo && mediaSource.url === postImageUrl
-  );
-
-  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : "image"} file` : "Text Claim (Bypassing)")}`);
-  const [mediaAnalysis, sensedAcoustic, postImageDownload] = await Promise.all([
-    mediaSource ? analyzeMedia(mediaSource) : Promise.resolve(null),
-    analyze_acoustic_forensics(targetForensicMediaUrl),
-    postImageUrl && !sensorDownloadsPostImage ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : Promise.resolve(null),
-  ]);
+  // The media checks, started before the search, are done by now or finish here
+  const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork]);
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
   // The frames of a video that the answering model is sent, in time order
@@ -4650,8 +4879,7 @@ async function verifyClaimCascade(
   // How the image was changed before it was sent, for the prompt and the report; null when it was sent as downloaded
   let postImageChange: string | null = null;
   if (postImageUrl) {
-    const download = postImageDownload ?? mediaAnalysis?.linkedImage ?? { error: "The linked image could not be downloaded for the sensor check" };
-    const prepared = "error" in download ? download : await prepareImageForModel(download.buffer);
+    const prepared = postImagePrepared ?? { error: "The post's image was not downloaded" };
     if ("error" in prepared) {
       console.warn(`[Media] The post's image is not sent to any model: ${prepared.error}.`);
     } else {
@@ -4816,7 +5044,7 @@ async function verifyClaimCascade(
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange, modelFrameTimes };
+  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange, modelFrameTimes, visualNotes };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {
