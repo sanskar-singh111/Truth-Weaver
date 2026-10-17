@@ -100,7 +100,8 @@ this browser, and which services the server has keys for, as reported by `GET /a
 - **Published fact-checks:** Google's Fact Check Tools API (`claims:search`), up to 10
   matches, in parallel with the search.
 - Duplicate articles are dropped, and each source gets a type from its domain using a fixed
-  list. "Official" is government, courts, police, parliaments and bodies such as the UN or WHO;
+  list. "Official" is government, courts, police, parliaments, bodies such as the UN or WHO,
+  and sports governing bodies (FIFA, the IOC); sports and business outlets are news;
   academic domains (.edu, .ac.in) are "other". A result of the Tavily news search whose domain
   is on no list counts as news. Social media sources are marked: they can show that a claim is circulating, but are
   never accepted as proof. Search results are numbered and given to the model in this order:

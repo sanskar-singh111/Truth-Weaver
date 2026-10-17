@@ -1227,12 +1227,16 @@ const FACT_CHECK_DOMAINS = [
   "truthorfiction.com", "africacheck.org", "factcheck.afp.com", "altnews.in", "boomlive.in", "factly.in",
   "factcrescendo.com", "vishvasnews.com", "newschecker.in", "factchecker.in", "dfrac.org", "smhoaxslayer.com",
 ];
-// Government, courts, police, parliaments and bodies such as the UN or WHO. Most are caught by
-// their domain ending (see classifySourceType); these are the ones that are not.
+// Government, courts, police, parliaments, bodies such as the UN or WHO, and sports governing
+// bodies. Most government sites are caught by their domain ending (see classifySourceType);
+// these are the ones that are not.
 const OFFICIAL_DOMAINS = [
   "un.org", "unesco.org", "who.int", "europa.eu", "worldbank.org", "imf.org", "oecd.org", "wto.org",
   "nato.int", "esa.int", "icj-cij.org", "interpol.int", "unicef.org", "unhcr.org", "ohchr.org",
   "sansad.in", "parliament.uk", "judiciary.uk", "police.uk",
+  // Sports governing bodies
+  "icc-cricket.com", "bcci.tv", "fifa.com", "uefa.com", "olympics.com", "worldathletics.org", "itftennis.com",
+  "fiba.basketball", "worldrugby.org", "the-aiff.com", "fih.hockey",
 ];
 const NEWS_DOMAINS = [
   "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
@@ -1250,6 +1254,12 @@ const NEWS_DOMAINS = [
   "independent.co.uk", "telegraph.co.uk", "thetimes.co.uk", "sky.com", "euronews.com", "afp.com", "rfi.fr", "lemonde.fr",
   "spiegel.de", "nikkei.com", "etvbharat.com", "asianetnews.com", "timesnownews.com", "timesnowhindi.com", "newsx.com",
   "lokmat.com", "patrika.com", "deccanchronicle.com", "theweek.in", "newsbytesapp.com", "livelaw.in", "barandbench.com",
+  // Sports
+  "espncricinfo.com", "cricinfo.com", "cricbuzz.com", "espn.com", "espn.in", "espn.co.uk", "skysports.com", "goal.com",
+  "theathletic.com", "cbssports.com", "si.com", "eurosport.com", "marca.com", "lequipe.fr", "sportingnews.com",
+  // Business
+  "forbes.com", "fortune.com", "businessinsider.com", "marketwatch.com", "barrons.com", "businesstoday.in",
+  "thehindubusinessline.com", "finance.yahoo.com",
 ];
 
 function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
