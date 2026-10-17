@@ -47,3 +47,8 @@ test("results from the fact-check API are fact-checkers, and bad URLs are other"
   assert.equal(classifySourceType("not a url"), "other");
   assert.equal(classifySourceType("https://example.org/a"), "other");
 });
+
+test("a site that rates outlets is not a fact-checker, though its name says fact check", () => {
+  assert.equal(classifySourceType("https://mediabiasfactcheck.com/some-outlet/"), "other");
+  assert.equal(classifySourceType("https://www.mediabiasfactcheck.com/fact-check/some-outlet/"), "other");
+});

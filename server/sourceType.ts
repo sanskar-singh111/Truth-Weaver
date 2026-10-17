@@ -19,6 +19,9 @@ const FACT_CHECK_DOMAINS = [
   "altnews.in", "boomlive.in", "factly.in", "factcrescendo.com", "vishvasnews.com", "newschecker.in",
   "factchecker.in", "dfrac.org", "smhoaxslayer.com", "youturn.in", "thip.media", "digiteye.in", "logicallyfacts.com",
 ];
+// Sites whose name says "fact check" but that are not fact-checkers: they rate outlets rather
+// than check claims, so they are typed "other"
+const NOT_FACT_CHECKERS = ["mediabiasfactcheck.com"];
 // Fact-check desks that sit under a news site's path, as host + path, where the path does not
 // say "fact-check" in a way the pattern in classifySourceType catches (that pattern already
 // covers desks such as reuters.com/fact-check and indiatoday.in/fact-check)
@@ -78,6 +81,7 @@ export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = 
 
   // A post on a social platform is social media whoever wrote it, including a fact-checker
   if (onDomain(SOCIAL_MEDIA_DOMAINS)) return "social media";
+  if (onDomain(NOT_FACT_CHECKERS)) return "other";
   const onDesk = FACT_CHECK_DESKS.some((desk) => {
     const slash = desk.indexOf("/");
     const deskHost = desk.slice(0, slash);
