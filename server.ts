@@ -960,6 +960,8 @@ async function runTavilySearch(
             date: typeof r.published_date === "string" ? r.published_date : undefined,
             origin: "retrieved",
             retrieved_via: "tavily",
+            // Found by Tavily's news search: typed "news" when its domain is on no list (see sourceTypeOf)
+            ...(news ? { news_search: true } : {}),
           };
         });
         return { results: mapped, error: null };
@@ -1242,9 +1244,12 @@ const FACT_CHECK_DOMAINS = [
   "truthorfiction.com", "africacheck.org", "factcheck.afp.com", "altnews.in", "boomlive.in", "factly.in",
   "factcrescendo.com", "vishvasnews.com", "newschecker.in", "factchecker.in", "dfrac.org", "smhoaxslayer.com",
 ];
+// Government, courts, police, parliaments and bodies such as the UN or WHO. Most are caught by
+// their domain ending (see classifySourceType); these are the ones that are not.
 const OFFICIAL_DOMAINS = [
   "un.org", "unesco.org", "who.int", "europa.eu", "worldbank.org", "imf.org", "oecd.org", "wto.org",
-  "nato.int", "esa.int", "icj-cij.org", "interpol.int",
+  "nato.int", "esa.int", "icj-cij.org", "interpol.int", "unicef.org", "unhcr.org", "ohchr.org",
+  "sansad.in", "parliament.uk", "judiciary.uk", "police.uk",
 ];
 const NEWS_DOMAINS = [
   "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
@@ -1258,6 +1263,10 @@ const NEWS_DOMAINS = [
   "oneindia.com", "tribuneindia.com", "newindianexpress.com", "freepressjournal.in", "outlookindia.com",
   "economictimes.com", "financialexpress.com", "moneycontrol.com", "republicworld.com", "wionews.com",
   "dnaindia.com", "mid-day.com", "siasat.com", "thestatesman.com", "abc.net.au", "cbc.ca", "straitstimes.com", "scmp.com", "japantimes.co.jp",
+  "foxnews.com", "nypost.com", "axios.com", "politico.com", "politico.eu", "thehill.com", "newsweek.com", "msnbc.com",
+  "independent.co.uk", "telegraph.co.uk", "thetimes.co.uk", "sky.com", "euronews.com", "afp.com", "rfi.fr", "lemonde.fr",
+  "spiegel.de", "nikkei.com", "etvbharat.com", "asianetnews.com", "timesnownews.com", "timesnowhindi.com", "newsx.com",
+  "lokmat.com", "patrika.com", "deccanchronicle.com", "theweek.in", "newsbytesapp.com", "livelaw.in", "barandbench.com",
 ];
 
 function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
@@ -1278,11 +1287,20 @@ function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false):
   if (onDomain(FACT_CHECK_DOMAINS) || /fact-?check/.test(host) || /\/(fact-?check|fact-?checker|nm-fact-checker|webqoof)(\/|$)/.test(pathName)) {
     return "fact-checker";
   }
-  if (/\.(gov|mil|edu|int)(\.[a-z]{2})?$/.test(host) || /\.(ac|gouv|govt|nic)\.[a-z]{2}$/.test(host) || onDomain(OFFICIAL_DOMAINS)) {
+  // Academic domains (.edu, .ac.in, .ac.uk) are not official: a university or a private
+  // institute can hold one. They fall through to "other".
+  if (/\.(gov|mil|int)(\.[a-z]{2})?$/.test(host) || /\.(gouv|govt|nic)\.[a-z]{2}$/.test(host) || onDomain(OFFICIAL_DOMAINS)) {
     return "official";
   }
   if (onDomain(NEWS_DOMAINS) || /(^|[.-])news([.-]|$)/.test(host)) return "news";
   return "other";
+}
+
+// A search result's type: from its domain, except that a result of Tavily's news search whose
+// domain is on no list counts as "news"
+function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFactCheckApi: boolean = false): SourceType {
+  const type = classifySourceType(source.url, fromFactCheckApi);
+  return type === "other" && source.news_search === true ? "news" : type;
 }
 
 // The order sources are numbered and shown to a model in: fact-checkers, official, news,
@@ -1293,8 +1311,8 @@ const SOURCE_TYPE_ORDER: SourceType[] = ["fact-checker", "official", "news", "ot
  * Search results in SOURCE_TYPE_ORDER. Within a type, results with a search score come first,
  * best score first; results without one (SerpAPI gives none) follow in the order they arrived.
  */
-function orderSourcesByType<T extends { url?: unknown; score?: unknown }>(sources: T[]): T[] {
-  const rank = (s: T) => SOURCE_TYPE_ORDER.indexOf(classifySourceType(s.url));
+function orderSourcesByType<T extends { url?: unknown; score?: unknown; news_search?: unknown }>(sources: T[]): T[] {
+  const rank = (s: T) => SOURCE_TYPE_ORDER.indexOf(sourceTypeOf(s));
   const score = (s: T) => (typeof s.score === "number" ? s.score : null);
   return sources
     .map((source, arrived) => ({ source, arrived }))
@@ -3380,7 +3398,7 @@ function formatVerificationResponse(
   const taggedSources = (sources || []).map((s) => ({
     ...s,
     origin: s.origin === "retrieved" ? "retrieved" : "model-cited",
-    source_type: classifySourceType(s.url, s.retrieved_via === "google_factcheck"),
+    source_type: sourceTypeOf(s, s.retrieved_via === "google_factcheck"),
   }));
   // "grounding" describes the live web search only; fact-checks are reported in their own list
   const searchSources = taggedSources.filter((s) => s.retrieved_via === "tavily" || s.retrieved_via === "serpapi");
@@ -4426,7 +4444,7 @@ async function verifyClaimCascade(
     })
   );
   if (liveSources.length > 0) {
-    console.log(`[Search] Source order for the model: ${liveSources.map((s, i) => `[${i + 1}] ${classifySourceType(s.url)} ${siteOf(s.url)}`).join(" | ")}`);
+    console.log(`[Search] Source order for the model: ${liveSources.map((s, i) => `[${i + 1}] ${sourceTypeOf(s)} ${siteOf(s.url)}`).join(" | ")}`);
   }
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
@@ -4455,7 +4473,7 @@ async function verifyClaimCascade(
     if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
     search.forEach((s, i) => {
-      block += `- [${i + 1}] (${classifySourceType(s.url)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
+      block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
     });
     return block;
   };
@@ -4692,7 +4710,7 @@ async function verifyClaimCascade(
       snippet_chars: limits.snippetChars,
       // What each [n] in the model's answer refers to
       citations: [
-        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null, source_type: classifySourceType(src.url) })),
+        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null, source_type: sourceTypeOf(src) })),
         ...factChecks.map((fc, i) => ({ number: firstFactCheckNumber + i, kind: "fact_check", url: fc.url, publisher: fc.publisher, title: fc.title, source_type: classifySourceType(fc.url, true) })),
       ],
     };
