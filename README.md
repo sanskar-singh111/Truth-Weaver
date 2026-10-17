@@ -65,10 +65,11 @@ this browser, and which services the server has keys for, as reported by `GET /a
   brand names stay in English letters.
 - **Visual notes:** for a social post with an image or a video, Gemini's lite model
   (gemini-3.5-flash-lite, 8-second limit) is first shown the post's image or up to four
-  frames cut from the video and lists only what is visible: the kind of place, readable text
-  (signs, logos, uniforms, captions) copied exactly with its language, and notable objects.
-  For a document or a screenshot, its subject line, headline and the lines naming who did
-  what come first; a letterhead, recipient lists and addresses only after them.
+  frames cut from the video and lists only what is visible, in separate fields: a document's
+  subject line or a screenshot's headline, the people and organisations named, the dates, the
+  kind of place, up to five other pieces of readable text (signs, captions, letterheads), all
+  copied exactly as written, and notable objects. The query writer gets the subject line and
+  the names first.
   The query writer gets the notes as clues for anchors and for choosing between readings of a
   name, never as facts about what happened. The model is told not to copy phone numbers, email
   addresses, street addresses, ID or account numbers or number plates, and the server removes

@@ -231,7 +231,14 @@ export interface VisualNotes {
   media: "post_image" | "video_frames";
   images: number;
   place: string | null;
-  visible_text: Array<{ text: string; language: string | null; on: string | null }>;
+  // A document's subject line, or a screenshot's headline
+  subject?: string | null;
+  // People and organisations named in the media, as written
+  names?: string[];
+  dates?: string[];
+  other_text?: string[];
+  // Results saved before the notes were split into the fields above
+  visible_text?: Array<{ text: string; language: string | null; on: string | null }>;
   objects: string[];
   tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
   seconds: number | null;

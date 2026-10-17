@@ -3992,8 +3992,8 @@ Ambiguous names: when a name in the text could mean different well-known places,
 "second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
 Most posts checked here come from people in India. When a name could mean something in India and something elsewhere (for example "Hyderabad" can be the city in Telangana or the one in Sindh, Pakistan; "Salem" can be the city in Tamil Nadu or the one in Oregon, USA), and nothing in the post settles it (other place names, the language, the author's display name, bio or location), do not pick one: mark the name ambiguous, write "query" for one reading and "second_query" for the other, and give each reading the anchor that pins it down, such as its city or state, in its query and in "anchors" (marked not ambiguous). A bare name with no place does not settle it.
 
-"What is visible" (given for some posts with an image or a video): notes on the post's media, listing the kind of place, readable text and objects. They are clues for "anchors" and for choosing between readings, not facts about the event:
-- Readable text, such as a sign, logo, banner or uniform, can name the organisation or place involved, and so settle which reading of a name the post means (for example, a uniform reading "Georgia Tech" points to the US state, not the country). When it does, follow that reading and add the name it shows to "anchors" and to "query".
+"What is visible" (given for some posts with an image or a video): notes on the post's media, listing a subject line or headline, the names of people and organisations, dates, the kind of place, other readable text and objects. They are clues for "anchors" and for choosing between readings, not facts about the event:
+- The subject line or headline and the names can show which people, organisations and matter the post refers to. When they fit the text, add those names to "anchors" and to "query". Readable text, such as a sign, logo, banner or uniform, can name the organisation or place involved, and so settle which reading of a name the post means (for example, a uniform reading "Georgia Tech" points to the US state, not the country). When it does, follow that reading and add the name it shows to "anchors" and to "query".
 - The kind of place and the objects can show which reading fits the scene. When they only fit one reading, prefer it; when they fit both, they settle nothing.
 - Never take what happened, its outcome, or who anyone is from the notes. The event words and the claimed event still come from the text.
 
@@ -4100,15 +4100,23 @@ const VISUAL_NOTES_TIMEOUT_MS = 8_000;
 // Longest the search waits for the media the notes are written from (the post's image, or
 // frames cut from its video); after that it goes ahead without notes
 const VISUAL_NOTES_MEDIA_WAIT_MS = 12_000;
-const VISUAL_NOTES_MAX_TEXTS = 10;
+// Most entries in each list field, and the longest a text entry may be
+const VISUAL_NOTES_MAX_NAMES = 8;
+const VISUAL_NOTES_MAX_DATES = 4;
+const VISUAL_NOTES_MAX_OTHER_TEXT = 5;
 const VISUAL_NOTES_TEXT_MAX_CHARS = 100;
+const VISUAL_NOTES_SUBJECT_MAX_CHARS = 150;
 const VISUAL_NOTES_MAX_OBJECTS = 8;
 const VISUAL_NOTES_INSTRUCTION = `You list what is visible in still images from a social media post: the post's image, or frames cut from its video. A search step uses your notes as clues. Reply with one JSON object and nothing else, in this form:
-{"place": "<kind of place>", "visible_text": [{"text": "<text>", "language": "<language>", "on": "<what it is written on>"}], "objects": ["<object>", "<object>"]}
+{"place": "<kind of place>", "subject": "<subject line or headline>", "names": ["<name>"], "dates": ["<date>"], "other_text": ["<text>"], "objects": ["<object>"]}
 
 Describe only what can be seen. Do not say what is happening or what happened, who anyone is, why, or where in the world this is. If you cannot tell something from the images, leave it out.
 "place": the kind of place in a few words, for example "bus stop", "hospital ward", "street market", "railway platform", "office corridor". "" when it cannot be told.
-"visible_text": the readable text that names or dates something, such as a sign, logo, banner, uniform, caption, on-screen text, or a document's heading. Copy names of people, places and organisations, dates and headlines. For a document, letter, notice or screenshot of a post or article, list its text in this order: the subject line, then the headline or title, then the lines that say who did what, with the people and organisations they name, then the date. A letterhead, the "To", "From" and copy lists, signatures and addresses come after all of those, and only while entries are left. Do not copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates, and do not copy long passages: give the part that names or dates something, at most ${VISUAL_NOTES_TEXT_MAX_CHARS} characters. "text" is copied exactly as written, in its own script and spelling: do not translate, correct or complete it. "language": the language of that text, such as "English" or "Hindi". "on": what it is written on, such as "sign", "logo", "banner", "uniform", "caption", "screen", "document", "vehicle". Leave out text you cannot read clearly. At most ${VISUAL_NOTES_MAX_TEXTS} entries.
+"subject": a document's or letter's subject line, or the headline or title of a screenshot of a post, article or broadcast, at most ${VISUAL_NOTES_SUBJECT_MAX_CHARS} characters. "" when there is none.
+"names": the people and organisations named in readable text, each exactly as written, such as on a sign, logo, banner, uniform, caption, screen or document. List first those the text says did something or that it is about, then the others. At most ${VISUAL_NOTES_MAX_NAMES}.
+"dates": the dates written in the images, each exactly as written. At most ${VISUAL_NOTES_MAX_DATES}.
+"other_text": any other readable text that names or describes something, such as a sign, a caption or a letterhead, at most ${VISUAL_NOTES_MAX_OTHER_TEXT} entries. Do not repeat what is in the other fields.
+Every text is copied exactly as written, in its own script and spelling: do not translate, correct or complete it, and leave out text you cannot read clearly. Each entry is at most ${VISUAL_NOTES_TEXT_MAX_CHARS} characters: do not copy long passages. In no field copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
 "objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.`;
 
 export interface VisualNotes {
@@ -4120,7 +4128,13 @@ export interface VisualNotes {
   // How many images the model was shown (0 when the call was not made)
   images: number;
   place: string | null;
-  visible_text: Array<{ text: string; language: string | null; on: string | null }>;
+  // A document's subject line, or a screenshot's headline
+  subject: string | null;
+  // People and organisations named in the media, as written
+  names: string[];
+  dates: string[];
+  // Other readable text
+  other_text: string[];
   objects: string[];
   // Token use as Gemini reported it; null when it reported none or no call was made
   tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
@@ -4141,7 +4155,10 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     media,
     images: 0,
     place: null,
-    visible_text: [],
+    subject: null,
+    names: [],
+    dates: [],
+    other_text: [],
     objects: [],
     tokens: null,
     seconds: null,
@@ -4182,19 +4199,14 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     }
     // Every field passes through cleanNoteText, which removes email addresses and long runs of
     // digits (phone numbers, PIN codes, ID numbers) before the notes are used anywhere
+    const list = (value: unknown, maxChars: number, maxEntries: number) =>
+      [...new Set((Array.isArray(value) ? value : []).map((v: unknown) => cleanNoteText(v, maxChars)).filter((v): v is string => Boolean(v)))].slice(0, maxEntries);
     notes.place = cleanNoteText(parsed.place, 80);
-    notes.visible_text = (Array.isArray(parsed.visible_text) ? parsed.visible_text : [])
-      .map((t: any) => ({
-        text: cleanNoteText(t?.text, VISUAL_NOTES_TEXT_MAX_CHARS),
-        language: cleanNoteText(t?.language, 40),
-        on: cleanNoteText(t?.on, 40),
-      }))
-      .filter((t: any): t is VisualNotes["visible_text"][number] => Boolean(t.text))
-      .slice(0, VISUAL_NOTES_MAX_TEXTS);
-    notes.objects = (Array.isArray(parsed.objects) ? parsed.objects : [])
-      .map((o: unknown) => cleanNoteText(o, 60))
-      .filter((o: string | null): o is string => Boolean(o))
-      .slice(0, VISUAL_NOTES_MAX_OBJECTS);
+    notes.subject = cleanNoteText(parsed.subject, VISUAL_NOTES_SUBJECT_MAX_CHARS);
+    notes.names = list(parsed.names, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_NAMES);
+    notes.dates = list(parsed.dates, 40, VISUAL_NOTES_MAX_DATES);
+    notes.other_text = list(parsed.other_text, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_OTHER_TEXT);
+    notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
     notes.status = "made";
     return notes;
   } catch (err: any) {
@@ -4210,9 +4222,10 @@ function describeVisualNotes(notes: VisualNotes): string {
   const tokens = notes.tokens
     ? `${notes.tokens.prompt ?? "?"} prompt + ${notes.tokens.output ?? "?"} output${notes.tokens.thinking !== null ? ` + ${notes.tokens.thinking} thinking` : ""} tokens`
     : "no token count reported";
-  const texts = notes.visible_text.map((t) => `"${t.text}" (${[t.language, t.on].filter(Boolean).join(", ") || "no details"})`).join("; ");
+  const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
   return (
-    `place: ${notes.place ? `"${notes.place}"` : "none"} | text: ${texts || "none"} | objects: ${notes.objects.join(", ") || "none"} ` +
+    `subject: ${notes.subject ? `"${notes.subject}"` : "none"} | names: ${quoted(notes.names)} | dates: ${quoted(notes.dates)} | ` +
+    `place: ${notes.place ? `"${notes.place}"` : "none"} | other text: ${quoted(notes.other_text)} | objects: ${notes.objects.join(", ") || "none"} ` +
     `(${notes.seconds ?? "?"}s, ${tokens})`
   );
 }
@@ -4232,7 +4245,10 @@ async function visualNotesForPost(
     media,
     images: 0,
     place: null,
-    visible_text: [],
+    subject: null,
+    names: [],
+    dates: [],
+    other_text: [],
     objects: [],
     tokens: null,
     seconds: null,
@@ -4292,12 +4308,15 @@ export async function writeSearchQuery(input: {
   const startedAt = Date.now();
   const notes = input.visualNotes?.status === "made" ? input.visualNotes : null;
   const notesLines =
-    notes && (notes.place || notes.visible_text.length > 0 || notes.objects.length > 0)
+    notes && (notes.place || notes.subject || notes.names.length > 0 || notes.dates.length > 0 || notes.other_text.length > 0 || notes.objects.length > 0)
       ? [
           `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : "an image"}`,
           "What is visible in it (notes by a model that looked at the media; they list what can be seen, not what happened):",
+          `- Subject line or headline: ${notes.subject ? `"${notes.subject}"` : "none"}`,
+          `- Names of people and organisations, as written: ${notes.names.map((t) => `"${t}"`).join("; ") || "none"}`,
+          `- Dates: ${notes.dates.map((t) => `"${t}"`).join("; ") || "none"}`,
           `- Kind of place: ${notes.place ?? "not told"}`,
-          `- Readable text: ${notes.visible_text.map((t) => `"${t.text}" (${[t.language, t.on && `on a ${t.on}`].filter(Boolean).join(", ") || "no details"})`).join("; ") || "none"}`,
+          `- Other readable text: ${notes.other_text.map((t) => `"${t}"`).join("; ") || "none"}`,
           `- Objects: ${notes.objects.join(", ") || "none listed"}`,
         ]
       : [];

@@ -19,7 +19,8 @@ const PROVIDERS: Provider[] = [
         and any detector readings. An uploaded image, video or audio file is sent as well; for a linked video, up to
         four frames cut from it, spread across its length; for a linked social post, its first image (scaled down when it is larger than 1536
         pixels). Before the search, Gemini&apos;s smallest model is sent a linked social post&apos;s image, or up to
-        four frames cut from its video, to list what is visible in them (the kind of place, readable text and
+        four frames cut from its video, to list what is visible in them (a subject line or headline, the names of
+        people and organisations and the dates written in them, the kind of place, other readable text and
         objects) for the search step. That model is told not to copy phone numbers, email addresses, street
         addresses, ID or account numbers or number plates, and before the notes are logged, used, saved or shown
         the server removes email addresses and any run of six or more digits (phone numbers, PIN codes, ID numbers),

@@ -1067,22 +1067,37 @@ Takeaway: ${ov.takeaway}`;
                           They list what is visible, not what happened, and no verdict rests on them.
                         </p>
                         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[#2D2A26] dark:text-[#EDE8E1]">
-                          <dt className="text-[#7D756D] dark:text-neutral-400">Kind of place</dt>
-                          <dd>{visualNotes.place || "Not given"}</dd>
-                          <dt className="text-[#7D756D] dark:text-neutral-400">Readable text</dt>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Subject or headline</dt>
+                          <dd className="break-words">{visualNotes.subject ? <>&ldquo;{visualNotes.subject}&rdquo;</> : "None given"}</dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Names</dt>
                           <dd className="space-y-0.5 min-w-0">
-                            {visualNotes.visible_text.length === 0
+                            {(visualNotes.names ?? []).length === 0
                               ? "None listed"
-                              : visualNotes.visible_text.map((t, i) => (
+                              : visualNotes.names!.map((t, i) => (
                                   <span key={i} className="block break-words">
-                                    &ldquo;{t.text}&rdquo;
-                                    {(t.language || t.on) && (
-                                      <span className="text-[#7D756D] dark:text-neutral-400">
-                                        {" "}({[t.language, t.on && `on a ${t.on}`].filter(Boolean).join(", ")})
-                                      </span>
-                                    )}
+                                    &ldquo;{t}&rdquo;
                                   </span>
                                 ))}
+                          </dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Dates</dt>
+                          <dd className="break-words">
+                            {(visualNotes.dates ?? []).length === 0 ? "None listed" : visualNotes.dates!.map((t) => `\u201C${t}\u201D`).join(", ")}
+                          </dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Kind of place</dt>
+                          <dd>{visualNotes.place || "Not given"}</dd>
+                          <dt className="text-[#7D756D] dark:text-neutral-400">Other text</dt>
+                          <dd className="space-y-0.5 min-w-0">
+                            {(() => {
+                              // Results saved before the notes had separate fields keep their one list
+                              const other = visualNotes.other_text ?? (visualNotes.visible_text ?? []).map((t) => t.text);
+                              return other.length === 0
+                                ? "None listed"
+                                : other.map((t, i) => (
+                                    <span key={i} className="block break-words">
+                                      &ldquo;{t}&rdquo;
+                                    </span>
+                                  ));
+                            })()}
                           </dd>
                           <dt className="text-[#7D756D] dark:text-neutral-400">Objects</dt>
                           <dd className="break-words">{visualNotes.objects.length > 0 ? visualNotes.objects.join(", ") : "None listed"}</dd>
