@@ -260,6 +260,17 @@ async function checkHealth(): Promise<Record<string, unknown>> {
   return health;
 }
 
+// The server's configuration as the page sees it (GET /api/engine: which services have keys,
+// FORCE_TIER), recorded with the run; null when it does not answer
+async function readEngineInfo(): Promise<Record<string, unknown> | null> {
+  try {
+    const resp = await fetch(`${BASE_URL}/api/engine`, { headers: AUTH_HEADERS, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+    return resp.ok ? await resp.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const textOrNull = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const numberOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -639,6 +650,7 @@ async function main() {
   // Read before anything is sent, so a wrong path stops the run before it uses any quota
   const earlier = args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
+  const engine = await readEngineInfo();
 
   const startedAt = new Date();
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
@@ -660,6 +672,7 @@ async function main() {
           claims_file: CLAIMS_FILE,
           options: { only: args.only, limit: args.limit, delay_seconds: args.delaySeconds, request_timeout_seconds: REQUEST_TIMEOUT_MS / 1000 },
           health,
+          engine,
           items_planned: items.length,
           stopped_early: stoppedEarly,
           compared_with: args.compare,
@@ -673,7 +686,8 @@ async function main() {
     );
 
   console.log(`Server is up at ${BASE_URL}. Running ${items.length} item(s), ${args.delaySeconds}s apart.`);
-  if (health.force_tier) console.log(`Note: the server has FORCE_TIER=${health.force_tier} set, so earlier tiers are skipped.`);
+  if (!engine) console.log("Note: GET /api/engine did not answer, so the server's configuration is not recorded.");
+  else if (engine.force_tier) console.log(`Note: the server has FORCE_TIER=${engine.force_tier} set, so earlier tiers are skipped.`);
   if (logSize() === null) console.log(`Note: ${SERVER_LOG_FILE} not found, so search queries will not be recorded.`);
   console.log("");
 

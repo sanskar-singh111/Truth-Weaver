@@ -9,7 +9,7 @@
 // On Render a request passes through Cloudflare and Render's load balancer, and a local proxy
 // hands it to the app: X-Forwarded-For arrives as "<client>, <Cloudflare edge>, <Render 10.x>"
 // and TRUST_PROXY=3 picks <client>. In general N is the number of entries the header holds on a
-// request whose client sent none; GET /api/health reports that count for the request it answers.
+// request whose client sent none; the server logs that count the first time it sees it.
 // "true" would take the leftmost entry, which the client controls, so it is only for a proxy
 // that replaces the header instead of appending to it.
 

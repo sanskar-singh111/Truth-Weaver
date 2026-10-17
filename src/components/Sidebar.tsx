@@ -20,7 +20,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
-import { getEngineHealth, EngineHealthInfo } from "../lib/verifier";
+import { getEngineInfo, EngineInfo } from "../lib/verifier";
 import { headlineConfidence, verdictDisplayLabel } from "../lib/mediaFacts";
 
 export type SidebarTab = "batch" | "reputation" | "archive" | "engine";
@@ -112,12 +112,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [historyVerdictFilter, setHistoryVerdictFilter] = useState("All");
 
   // Engine health info state
-  const [engineHealth, setEngineHealth] = useState<EngineHealthInfo | null>(null);
+  const [engineHealth, setEngineHealth] = useState<EngineInfo | null>(null);
   const [isLoadingHealth, setIsLoadingHealth] = useState(false);
 
   const refreshHealth = async () => {
     setIsLoadingHealth(true);
-    const h = await getEngineHealth();
+    const h = await getEngineInfo();
     setEngineHealth(h);
     setIsLoadingHealth(false);
   };
@@ -665,7 +665,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
 
-          {/* TAB 4: ENGINE (everything here is read from GET /api/health) */}
+          {/* TAB 4: ENGINE (everything here is read from GET /api/engine) */}
           {activeTab === "engine" && (
             <div className="space-y-4">
               <div className="p-3 bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl text-xs space-y-2">
@@ -684,7 +684,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 </div>
                 <p className="text-[#7D756D] dark:text-neutral-400 text-[11px] leading-relaxed">
-                  The server tries each tier in order and falls through to the next when a tier has no key or fails. Key counts and model lists below are reported by the server.
+                  The server tries each tier in order and falls through to the next when a tier has no key or fails. Whether each service has a key is reported by the server.
                 </p>
               </div>
 
@@ -705,9 +705,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 <>
                   {[
-                    { title: "Tier 1: Google Gemini", on: Boolean(engineHealth.providers?.gemini), models: engineHealth.models?.gemini },
-                    { title: "Tier 2: Groq", on: Boolean(engineHealth.providers?.groq), models: engineHealth.models?.groq },
-                    { title: "Tier 3: OpenRouter", on: Boolean(engineHealth.providers?.openrouter), models: engineHealth.models?.openrouter },
+                    { title: "Tier 1: Google Gemini", on: Boolean(engineHealth.providers?.gemini) },
+                    { title: "Tier 2: Groq", on: Boolean(engineHealth.providers?.groq) },
+                    { title: "Tier 3: OpenRouter", on: Boolean(engineHealth.providers?.openrouter) },
                   ].map((tier) => (
                     <div
                       key={tier.title}
@@ -729,26 +729,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         >
                           {tier.on ? "Key configured" : "No key (tier skipped)"}
                         </span>
-                      </div>
-
-                      <div className="space-y-1.5 pt-1 border-t border-[#F4F1EC] dark:border-neutral-800">
-                        <span className="text-[10px] uppercase font-semibold text-[#7D756D] dark:text-neutral-400 block">
-                          Model order
-                        </span>
-                        {tier.models && tier.models.length > 0 ? (
-                          <div className="space-y-1 font-mono text-[11px]">
-                            {tier.models.map((model, idx) => (
-                              <div key={model} className="flex items-center gap-2 text-[#2D2A26] dark:text-[#EDE8E1]">
-                                <span className="w-4 h-4 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 flex items-center justify-center text-[10px] font-bold shrink-0">
-                                  {idx + 1}
-                                </span>
-                                <span className="truncate">{model}</span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#7D756D] dark:text-neutral-400">Not reported by the server</span>
-                        )}
                       </div>
                     </div>
                   ))}

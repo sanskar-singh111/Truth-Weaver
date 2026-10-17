@@ -6,15 +6,15 @@ import { OmniInputBar } from "./components/OmniInputBar";
 import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
 import { VerificationResult } from "./types/verification";
-import { verifyCustomClaim, getEngineHealth, EngineHealthInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
+import { verifyCustomClaim, getEngineInfo, EngineInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
 import { AlertCircle, Terminal } from "lucide-react";
 import { useDarkMode } from "./lib/theme";
 
-// Result of the last GET /api/health. "checking" until the first response comes back.
+// Result of the last GET /api/engine. "checking" until the first response comes back.
 type ServerStatus =
   | { state: "checking" }
   | { state: "unreachable" }
-  | { state: "online"; health: EngineHealthInfo };
+  | { state: "online"; health: EngineInfo };
 
 const HEALTH_POLL_MS = 30_000;
 
@@ -57,7 +57,7 @@ export default function App() {
 
   // Ask the server for its real status: on load, on an interval, and after each verification
   const refreshServerStatus = useCallback(async () => {
-    const health = await getEngineHealth();
+    const health = await getEngineInfo();
     setServerStatus(health ? { state: "online", health } : { state: "unreachable" });
   }, []);
 
@@ -119,7 +119,7 @@ export default function App() {
     }
   };
 
-  // Server status pill, driven by the last /api/health response
+  // Server status pill, driven by the last /api/engine response
   const providers = serverStatus.state === "online" ? serverStatus.health.providers : undefined;
   const hasModelKey = Boolean(providers?.gemini || providers?.groq || providers?.openrouter);
   const statusPill =
@@ -182,7 +182,7 @@ export default function App() {
       {/* Main Page Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 flex flex-col items-center">
         
-        {/* Hero Title Bar: Left title, Right server status pill (real result of GET /api/health) */}
+        {/* Hero Title Bar: Left title, Right server status pill (real result of GET /api/engine) */}
         <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 sm:pb-8 border-b border-[#E6E1DA] dark:border-[#2C2824] mb-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-medium tracking-tight text-[#2D2A26] dark:text-[#EDE8E1]">
@@ -196,7 +196,7 @@ export default function App() {
           <button
             type="button"
             onClick={refreshServerStatus}
-            title="Result of GET /api/health. Click to check again."
+            title="Result of GET /api/engine. Click to check again."
             className={`no-print flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11px] sm:text-xs shadow-xs cursor-pointer self-start sm:self-auto ${statusPill.pill}`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${statusPill.dot}`} />

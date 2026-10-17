@@ -79,7 +79,8 @@ export async function verifyCustomClaim({
   return result as VerificationResult;
 }
 
-export interface EngineHealthInfo {
+// GET /api/engine: what the server status pill and the Engine tab show
+export interface EngineInfo {
   status: string;
   // Whether the server has a key for each provider (it does not say how many)
   providers: {
@@ -96,17 +97,11 @@ export interface EngineHealthInfo {
   resemble_configured?: boolean;
   ffmpeg_available?: boolean;
   ffprobe_available?: boolean;
-  // The model lists the server's cascade actually uses, in fallback order
-  models?: {
-    gemini: string[];
-    groq: string[];
-    openrouter: string[];
-  };
 }
 
-export async function getEngineHealth(): Promise<EngineHealthInfo | null> {
+export async function getEngineInfo(): Promise<EngineInfo | null> {
   try {
-    const res = await fetch("/api/health", { signal: AbortSignal.timeout(4000) }).catch(() => null);
+    const res = await fetch("/api/engine", { signal: AbortSignal.timeout(4000) }).catch(() => null);
     if (res && res.ok) {
       return await res.json();
     }

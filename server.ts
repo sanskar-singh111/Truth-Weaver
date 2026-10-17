@@ -3859,7 +3859,7 @@ function groqReasoningParams(model: string): Record<string, string> {
 // exercised on demand. Unset (or 1) runs the normal cascade.
 const FORCE_TIER = [1, 2, 3].includes(Number(process.env.FORCE_TIER)) ? Number(process.env.FORCE_TIER) : 0;
 
-// Models tried by each tier, in order. /api/health reports these same lists to the UI.
+// Models tried by each tier, in order
 const GEMINI_MODELS = [
   "gemini-3.8-flash",
   "gemini-3.7-flash",
@@ -5302,6 +5302,20 @@ async function startServer() {
     next();
   });
 
+  // How many addresses X-Forwarded-For holds, logged the first time each count is seen (at most
+  // FORWARDED_COUNTS_LOGGED counts), so the TRUST_PROXY value can be checked in the service log
+  // after a deploy. No addresses are logged.
+  const forwardedCountsSeen = new Set<number>();
+  const FORWARDED_COUNTS_LOGGED = 10;
+  app.use((req: Request, _res: Response, next) => {
+    const count = forwardedForEntries(req.headers["x-forwarded-for"]);
+    if (count > 0 && !forwardedCountsSeen.has(count) && forwardedCountsSeen.size < FORWARDED_COUNTS_LOGGED) {
+      forwardedCountsSeen.add(count);
+      console.log(`[Server] X-Forwarded-For held ${count} address(es) on a request to ${req.path} (trust proxy: ${JSON.stringify(trustProxy)}).`);
+    }
+    next();
+  });
+
   // Optional access password for a test deployment (ACCESS_USER and ACCESS_PASSWORD, see
   // server/accessAuth.ts). It covers every page, file and API route except the health check.
   let accessConfig: AccessConfig | null;
@@ -5322,9 +5336,16 @@ async function startServer() {
   app.use(express.json({ limit: "64kb" }));
   app.use(express.urlencoded({ extended: false, limit: "64kb" }));
 
-  // Health endpoint: whether the server is up and which services it can use. No key counts,
-  // usage figures or other detail a visitor does not need.
-  app.get(["/health", "/api/health"], (req: Request, res: Response) => {
+  // Health endpoint for the host's health check and uptime monitors: the status only. It is the
+  // one route served without the access password, so it says nothing about the configuration.
+  app.get(["/health", "/api/health"], (_req: Request, res: Response) => {
+    res.json({ status: "online" });
+  });
+
+  // What the page's server status and Engine tab show: whether each service can be used, and
+  // the FORCE_TIER testing switch. Behind the access password when it is on. No model lists,
+  // key counts or usage figures.
+  app.get("/api/engine", (_req: Request, res: Response) => {
     res.json({
       status: "online",
       providers: {
@@ -5341,21 +5362,6 @@ async function startServer() {
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
-      // Whether the rest of the site asks for the access password
-      access_password_on: Boolean(accessConfig),
-      // Whether X videos are played through this server's media proxy
-      video_proxy_on: !STREAM_PROXY_DISABLED,
-      // Largest upload accepted, in MB
-      upload_max_mb: UPLOAD_MAX_BYTES / (1024 * 1024),
-      // How many addresses X-Forwarded-For held on this request (no addresses are reported).
-      // Behind a hosting proxy, on a request that did not set the header itself, this is the
-      // TRUST_PROXY value that makes the rate limits see the client's address.
-      forwarded_for_entries: forwardedForEntries(req.headers["x-forwarded-for"]),
-      models: {
-        gemini: GEMINI_MODELS,
-        groq: GROQ_MODELS,
-        openrouter: OPENROUTER_MODELS.map((m) => m.id),
-      },
     });
   });
 

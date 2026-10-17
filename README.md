@@ -36,7 +36,7 @@ no verdict, since there was nothing to verify.
 
 The sidebar also has a batch queue (claims typed in or imported from a CSV or text file,
 sent one at a time), a fixed reference list of fact-checking outlets, the results saved in
-this browser, and the server's configuration as reported by `GET /api/health`.
+this browser, and which services the server has keys for, as reported by `GET /api/engine`.
 
 ## How verification works
 
@@ -212,10 +212,14 @@ keys separated by commas or newlines.
 | `STREAM_PROXY_TIMEOUT_MS`, `STREAM_PROXY_MAX_BYTES` | Limits of the X media proxy |
 | `MEDIA_PROXY_SECRET` | Secret that signs media-proxy links |
 
-`GET /api/health` reports which providers have keys, whether ffmpeg and ffprobe were found,
-the model lists, whether the access password and the video proxy are on, the upload limit,
-and how many addresses `X-Forwarded-For` held on that request. It never reports keys, key
-counts, usage or addresses. It is the one route served without the access password.
+`GET /api/health` returns `{"status": "online"}` and nothing else, for the host's health check
+and uptime monitors. It is the one route served without the access password.
+`GET /api/engine` is what the page's server status and Engine tab read: whether each provider,
+the Fact Check API, Sightengine and Resemble AI have keys, whether ffmpeg and ffprobe were
+found, and the `FORCE_TIER` switch. It never reports model lists, keys, key counts, usage or
+addresses, and it asks for the access password when that is on. The service log says at
+startup whether the access password and the video proxy are on and what the upload limit is,
+and logs how many addresses `X-Forwarded-For` held the first time each count is seen.
 
 ## Deploy on Render
 
@@ -269,13 +273,14 @@ settings are set as environment variables on Render.
 6. **Advanced → Health Check Path:** `/api/health`, the one path served without the password.
 7. Create the service and wait for the build and the first deploy.
 8. Check the deployment:
-   - `https://<name>.onrender.com/api/health` shows `"access_password_on": true`,
-     `"video_proxy_on": false`, `"upload_max_mb": 10` and `"forwarded_for_entries": 3`, and
-     `true` for the providers you gave keys. If `forwarded_for_entries` is another number,
-     set `TRUST_PROXY` to that number (see below).
-   - `https://<name>.onrender.com/` asks for the user name and password.
+   - `https://<name>.onrender.com/api/health` shows `{"status":"online"}`.
+   - `https://<name>.onrender.com/` asks for the user name and password, and once signed in,
+     the sidebar's Engine tab shows the providers you gave keys as configured.
    - The service log shows `trust proxy: 3`, `Access password is on`,
-     `The media proxy is off` and a `[Media]` line with the memory settings.
+     `The media proxy is off` and a `[Media]` line with the upload limit (10 MB) and the
+     memory settings.
+   - After you open the site, the log shows `X-Forwarded-For held 3 address(es)`. If it
+     shows another number for your own visit, set `TRUST_PROXY` to that number (see below).
 9. Optional: check that a forged `X-Forwarded-For` does not get around the limits. Send four
    empty requests within a minute (they count towards the per-IP and server-wide limits but
    call no API):
@@ -334,8 +339,8 @@ appends to the header rather than replacing it: the app receives
 proxy. `TRUST_PROXY=3` makes the limits use `<client>`, and addresses a client writes into the
 header itself stay to the left, where they are ignored. `TRUST_PROXY=true` would take the
 leftmost entry, which the client writes. [`server/trustProxy.test.ts`](server/trustProxy.test.ts)
-runs the rate limiter behind such chains, forged entries included, and `/api/health` reports
-how many entries a request carried, which is how to confirm the value after a deploy.
+runs the rate limiter behind such chains, forged entries included, and the service log says
+how many entries requests carried, which is how to confirm the value after a deploy.
 
 **With your own Cloudflare in front later.** When a custom domain is proxied through your own
 Cloudflare zone (orange cloud), each request passes through Cloudflare twice. Cloudflare does
@@ -343,7 +348,8 @@ not document whether the second pass adds an address, so measure it:
 
 1. Set the domain up as in Render's [Cloudflare guide](https://render.com/docs/configure-cloudflare-dns),
    then switch its records to Proxied.
-2. Open `https://<your domain>/api/health`. `"forwarded_for_entries": 3` means no change.
+2. Open `https://<your domain>/` and read the service log: `X-Forwarded-For held 3
+   address(es)` means no change. (Each count is logged once, so a new 4 stands out.)
 3. If it shows 4, first turn the `onrender.com` address off (service **Settings → Custom
    Domains → Render Subdomain: Disabled**; it then answers 404), then set `TRUST_PROXY=4`.
    While the `onrender.com` address still works, requests that use it arrive with three
@@ -356,7 +362,7 @@ not document whether the second pass adds an address, so measure it:
   for the whole server (all configurable). Days are UTC days. A request is counted before its
   body is read, and a refused one gets HTTP 429 with `Retry-After`. Behind a proxy, set
   `TRUST_PROXY` to the number of addresses the proxies add to `X-Forwarded-For` (3 on Render;
-  `/api/health` reports the count as `forwarded_for_entries`), or every visitor shares the
+  the service log reports the count), or every visitor shares the
   proxy's IP. Addresses a client writes into the header itself are then ignored
   ([`server/trustProxy.ts`](server/trustProxy.ts)).
 - **Private-network guard:** every user-supplied URL, and every redirect, goes through one
