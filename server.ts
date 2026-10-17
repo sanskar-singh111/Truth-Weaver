@@ -4963,9 +4963,16 @@ async function verifyClaimCascade(
             },
           });
           const parsed = cleanLlmJson(response.text || "");
+          // Token use as Gemini reports it (thinking tokens are counted apart from the answer)
+          const usage: any = response.usageMetadata ?? {};
+          const usageNote =
+            typeof usage.promptTokenCount === "number"
+              ? `(actual usage: ${usage.promptTokenCount} prompt + ${usage.candidatesTokenCount ?? "?"} output tokens` +
+                `${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""})`
+              : undefined;
           return parsed && parsed.overall_verdict
-            ? { kind: "ok", parsed }
-            : { kind: "bad_json", detail: "no usable verdict JSON" };
+            ? { kind: "ok", parsed, note: usageNote }
+            : { kind: "bad_json", detail: `no usable verdict JSON${usageNote ? ` ${usageNote}` : ""}` };
         } catch (err: any) {
           const text = String(err?.message || err);
           const status = Number(err?.status) || Number(text.match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
