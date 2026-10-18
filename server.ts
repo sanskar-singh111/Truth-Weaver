@@ -34,6 +34,8 @@ import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema"
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
+import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
+import { audioOutputFor, emptySpeech, speechSkipReason, SPEECH_MAX_VIDEO_SECONDS, type VideoSpeech } from "./server/videoSpeech";
 
 const execFileAsync = promisify(execFile);
 
@@ -1578,6 +1580,8 @@ export interface MediaProbe {
   resolution: string | null;
   codec: string | null;
   has_audio: boolean | null;
+  // The first audio stream's codec, as ffprobe names it ("aac"); null without audio
+  audio_codec?: string | null;
 }
 
 function visualNotMeasured(status: string, extra: Partial<VisualForensicsResult> = {}): VisualForensicsResult {
@@ -1635,7 +1639,7 @@ function ffmpegInputArgs(input: string): string[] {
 }
 
 // `videoUrl` is the media relay's URL for a linked video, or the path of an uploaded file on disk
-async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir: string = os.tmpdir()): Promise<Buffer | null> {
+async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir: string = os.tmpdir(), signal?: AbortSignal): Promise<Buffer | null> {
   if (!FFMPEG_BIN) return null;
   const tmpFile = path.join(outDir, `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
   try {
@@ -1648,7 +1652,7 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir:
       "-q:v", "2",
       tmpFile,
       "-y"
-    ], { timeout: 6000 });
+    ], { timeout: 6000, signal });
 
     if (fs.existsSync(tmpFile)) {
       const buf = await fs.promises.readFile(tmpFile);
@@ -1700,6 +1704,7 @@ async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
       resolution: video.width && video.height ? `${video.width}x${video.height}` : null,
       codec: typeof video.codec_name === "string" ? video.codec_name : null,
       has_audio: streams.some((s) => s.codec_type === "audio"),
+      audio_codec: streams.find((s) => s.codec_type === "audio")?.codec_name ?? null,
     };
   } catch (e: any) {
     console.warn(`[Media] ffprobe failed on the uploaded video: ${e.message}`);
@@ -1995,30 +2000,6 @@ async function readImageMetadata(buffer: Buffer): Promise<ImageMetadata> {
 
 // Removes temp directories and frames left by a run of the server that was killed mid-request
 // (each request removes its own; this catches a crash). Only entries over an hour old.
-async function removeStaleTempFiles() {
-  const cutoff = Date.now() - 60 * 60_000;
-  const tmp = os.tmpdir();
-  const names = await fs.promises.readdir(tmp).catch(() => [] as string[]);
-  for (const name of names) {
-    if (!name.startsWith("truth_upload_") && !name.startsWith("truth_frame_")) continue;
-    const full = path.join(tmp, name);
-    const stat = await fs.promises.stat(full).catch(() => null);
-    if (stat && stat.mtimeMs < cutoff) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
-  }
-}
-
-// Runs `fn` with a private temp directory and removes the directory and everything in it afterwards
-async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "truth_upload_"));
-  try {
-    return await fn(dir);
-  } finally {
-    await fs.promises
-      .rm(dir, { recursive: true, force: true })
-      .catch((e: any) => console.warn(`[Media] Could not delete temp directory ${dir}: ${e.message}`));
-  }
-}
-
 /**
  * Decodes a HEIC / HEIF image with libheif (heic-convert) and re-encodes it as a high-quality
  * JPEG of the same pixel size. Returns null when the file cannot be decoded, or when the
@@ -2201,7 +2182,15 @@ async function sightengineCheckImage(
 type MediaSource =
   | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean }
   // download: the linked image's download, when it was already started for another use
-  | { kind: "url"; url: string; isVideo: boolean; durationSeconds?: number; download?: Promise<{ buffer: Buffer; mime: string } | { error: string }> };
+  | {
+      kind: "url";
+      url: string;
+      isVideo: boolean;
+      durationSeconds?: number;
+      download?: Promise<{ buffer: Buffer; mime: string } | { error: string }>;
+      // For a linked video whose speech is to be checked (see runSpeechStage)
+      speech?: SpeechRequest;
+    };
 
 interface MediaAnalysis {
   visual: VisualForensicsResult;
@@ -2538,6 +2527,138 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
   };
 }
 
+// ==============================================================================
+// 3.8 SPEECH AND SCREEN CHECK OF A LINKED VIDEO (see server/videoSpeech.ts)
+// ==============================================================================
+
+// The whole stage (download, audio, transcript, claims and their frames) has this long; when it
+// runs out, the request goes on without what was not finished
+const SPEECH_STAGE_BUDGET_MS = envMs("SPEECH_STAGE_BUDGET_MS", 25_000);
+// Largest linked video downloaded for the stage. It is streamed to the request's temp
+// directory, never held in memory; a larger one keeps the ranged frame reads and no speech check.
+const VIDEO_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024;
+const AUDIO_EXTRACT_TIMEOUT_MS = 15_000;
+
+interface DownloadedVideo {
+  path: string;
+  // The request's temp directory, removed when the media checks end
+  dir: string;
+  durationSeconds: number;
+}
+
+interface SpeechStage {
+  signal: AbortSignal;
+  deadlineAt: number;
+  // What the stage is doing, for the report when its time runs out
+  step: string;
+  // Filled in as the stage goes, so a timeout keeps what was finished
+  result: VideoSpeech;
+}
+
+// Asked of analyzeMedia for a linked video whose speech is to be checked
+interface SpeechRequest {
+  // The steps after the audio is cut out: the transcript and what follows from it
+  run: (video: DownloadedVideo, audio: { path: string; bytes: number; mime: string }, stage: SpeechStage) => Promise<void>;
+  // Given the stage's outcome as soon as it is known; called exactly once
+  done: (speech: VideoSpeech) => void;
+}
+
+/**
+ * Writes the audio track of a video file on its own: copied as it is when Groq accepts its
+ * codec, else re-encoded to 16 kHz mono FLAC (see audioOutputFor). One ffmpeg process.
+ */
+async function extractAudioTrack(
+  videoPath: string,
+  codec: string | null,
+  dir: string,
+  signal: AbortSignal
+): Promise<{ path: string; bytes: number; mime: string; copied: boolean } | { error: string }> {
+  if (!FFMPEG_BIN) return { error: "ffmpeg was not found on this server" };
+  const output = audioOutputFor(codec);
+  const outPath = path.join(dir, `audio.${output.extension}`);
+  const mimeByExtension: Record<string, string> = { m4a: "audio/mp4", mp3: "audio/mpeg", ogg: "audio/ogg", flac: "audio/flac" };
+  try {
+    await execFileAsync(
+      FFMPEG_BIN,
+      [
+        "-v", "error",
+        ...FFMPEG_FILE_INPUT_ARGS,
+        ...FFMPEG_THREAD_ARGS,
+        "-i", videoPath,
+        "-vn", "-sn", "-dn",
+        "-map", "0:a:0",
+        ...(output.copy ? ["-c:a", "copy"] : ["-ac", "1", "-ar", "16000", "-c:a", "flac"]),
+        "-y", outPath,
+      ],
+      { timeout: AUDIO_EXTRACT_TIMEOUT_MS, signal }
+    );
+    const bytes = (await fs.promises.stat(outPath)).size;
+    if (bytes < 1000) return { error: "ffmpeg wrote an empty audio track" };
+    return { path: outPath, bytes, mime: mimeByExtension[output.extension], copied: output.copy };
+  } catch (e: any) {
+    return { error: e?.name === "AbortError" ? "stopped at the time limit" : clipText(String(e?.stderr || e?.message || e), 200) };
+  }
+}
+
+/**
+ * The speech and screen check of a downloaded linked video, within SPEECH_STAGE_BUDGET_MS of
+ * `startedAt`: the audio is cut out, then `request.run` does the rest. Never throws. When the
+ * time runs out the running step is stopped, and the result keeps what was finished.
+ */
+async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, startedAt: number, result: VideoSpeech): Promise<VideoSpeech> {
+  const controller = new AbortController();
+  const stage: SpeechStage = { signal: controller.signal, deadlineAt: startedAt + SPEECH_STAGE_BUDGET_MS, step: "cutting out the audio", result };
+  const finish = (speech: VideoSpeech): VideoSpeech => {
+    speech.seconds = Number(secondsSince(startedAt));
+    return speech;
+  };
+  const work = (async () => {
+    const probe = await probeVideoFile(video.path);
+    result.video_seconds = probe?.duration_seconds ?? video.durationSeconds;
+    const skip = speechSkipReason({ durationSeconds: result.video_seconds, hasAudio: probe?.has_audio ?? null });
+    if (skip) {
+      result.status = "skipped";
+      result.reason = skip;
+      return;
+    }
+    const audioStartedAt = Date.now();
+    const audio = await extractAudioTrack(video.path, probe?.audio_codec ?? null, video.dir, stage.signal);
+    if ("error" in audio) {
+      result.status = "failed";
+      result.reason = `The audio could not be cut out of the video (${audio.error}).`;
+      return;
+    }
+    result.audio = { codec: probe?.audio_codec ?? null, bytes: audio.bytes, copied: audio.copied, seconds: Number(secondsSince(audioStartedAt)) };
+    console.log(
+      `[Speech] Audio cut out in ${result.audio.seconds}s: ${Math.round(audio.bytes / 1024)} KB, ` +
+        `${audio.copied ? `${result.audio.codec} copied as it is` : `${result.audio.codec ?? "unknown codec"} re-encoded to 16 kHz mono FLAC`}.`
+    );
+    await request.run(video, audio, stage);
+    if (result.status !== "failed") result.status = "done";
+  })();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), Math.max(0, stage.deadlineAt - Date.now()))));
+  try {
+    const outcome = await Promise.race([work.then(() => "ok" as const), late]);
+    if (outcome === "late") {
+      controller.abort();
+      work.catch(() => {});
+      console.warn(`[Speech] The ${SPEECH_STAGE_BUDGET_MS / 1000}s limit ran out while ${stage.step}; going on without the rest.`);
+      return finish({
+        ...result,
+        status: "timed_out",
+        reason: `The speech and screen check stopped at its ${SPEECH_STAGE_BUDGET_MS / 1000} s limit while ${stage.step}. The report goes on without what was not finished.`,
+      });
+    }
+    return finish(result);
+  } catch (err: any) {
+    console.warn(`[Speech] The speech and screen check failed: ${err?.message || err}`);
+    return finish({ ...result, status: "failed", reason: `The speech and screen check failed (${clipText(String(err?.message || err), 160)}).` });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Checks one piece of media with Sightengine, whether it was uploaded or linked: the image
  * itself, or frames sampled from the video. For an upload it also returns what can be read
@@ -2567,17 +2688,63 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
       });
     } else if (source.isVideo) {
       // ffprobe and ffmpeg read the linked video through the media relay, which fetches it
-      // with the same private-address checks as every other user-supplied URL
-      analysis = await withTempDir((dir) =>
-        withMediaRelay(source.url, async (relayUrl) => {
-          // The length decides which frames to sample: the post's own figure, else ffprobe on the URL
-          const duration = source.durationSeconds ?? (await probeVideoFile(relayUrl))?.duration_seconds ?? null;
-          const sampled = await sampleVideoFrames(relayUrl, duration, dir);
-          if (!Array.isArray(sampled)) return { visual: sampled, probe: null, imageMetadata: null };
-          onFrames?.(sampled);
-          return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe: null, imageMetadata: null, videoFrames: sampled };
-        })
-      );
+      // with the same private-address checks as every other user-supplied URL. When its speech
+      // is to be checked, the video is downloaded once instead (through safeFetch too), and its
+      // frames and audio are read from that file.
+      const speech = source.speech;
+      let speechReported = false;
+      const reportSpeech = (result: VideoSpeech) => {
+        if (speechReported) return;
+        speechReported = true;
+        speech?.done(result);
+      };
+      try {
+        analysis = await withTempDir((dir) =>
+          withMediaRelay(source.url, async (relayUrl) => {
+            // The length decides which frames to sample: the post's own figure, else ffprobe on the URL
+            const duration = source.durationSeconds ?? (await probeVideoFile(relayUrl))?.duration_seconds ?? null;
+            let frameInput = relayUrl;
+            let speechWork: Promise<VideoSpeech> | null = null;
+            if (speech) {
+              const stageStartedAt = Date.now();
+              const result = emptySpeech("failed", null, SPEECH_STAGE_BUDGET_MS / 1000);
+              result.video_seconds = duration;
+              const skip = duration === null || duration > SPEECH_MAX_VIDEO_SECONDS ? speechSkipReason({ durationSeconds: duration, hasAudio: null }) : null;
+              if (skip) {
+                reportSpeech({ ...result, status: "skipped", reason: skip });
+              } else {
+                const videoPath = path.join(dir, "linked-video.mp4");
+                const download = await downloadVideoToFile(source.url, videoPath, { maxBytes: VIDEO_DOWNLOAD_MAX_BYTES, timeoutMs: SPEECH_STAGE_BUDGET_MS });
+                if ("error" in download) {
+                  console.warn(`[Speech] The video was not downloaded (${download.error}); its frames are read through the relay and its speech is not checked.`);
+                  reportSpeech({ ...result, reason: `The video could not be downloaded for the speech check (${download.error}).`, seconds: Number(secondsSince(stageStartedAt)) });
+                } else {
+                  console.log(`[Speech] Video downloaded once in ${download.seconds}s: ${(download.bytes / 1024 / 1024).toFixed(1)} MB; its frames and audio are read from it.`);
+                  result.download = { bytes: download.bytes, seconds: download.seconds };
+                  frameInput = videoPath;
+                  speechWork = runSpeechStage(speech, { path: videoPath, dir, durationSeconds: duration as number }, stageStartedAt, result).then((done) => {
+                    reportSpeech(done);
+                    return done;
+                  });
+                }
+              }
+            }
+            const sampled = await sampleVideoFrames(frameInput, duration, dir);
+            if (!Array.isArray(sampled)) {
+              await speechWork;
+              return { visual: sampled, probe: null, imageMetadata: null };
+            }
+            onFrames?.(sampled);
+            const visual = await checkVideoFrames(sampled, deadlineAt, usage);
+            // The temp directory, and the downloaded video in it, are kept until the stage ends
+            await speechWork;
+            return { visual, probe: null, imageMetadata: null, videoFrames: sampled };
+          })
+        );
+      } finally {
+        // Whatever happened above, the request is told the stage is over
+        reportSpeech(emptySpeech("failed", "The speech and screen check did not run to the end.", SPEECH_STAGE_BUDGET_MS / 1000));
+      }
     } else {
       const off = sightengineOff();
       if (off) {
@@ -2791,6 +2958,8 @@ interface ResponseExtras {
   modelFrameTimes?: string[];
   // Notes on the post's media given to the query writer; null when none were asked for
   visualNotes?: VisualNotes | null;
+  // The speech and screen check of a linked video; null when it was not asked for
+  videoSpeech?: VideoSpeech | null;
   // true for a social post with an image or video: the media rule applies (see mediaTieBreach)
   postPresentsMedia?: boolean;
   // Display name of the model that produced `data`; omitted when no model answered
@@ -3548,6 +3717,8 @@ function formatVerificationResponse(
     media_inspection: mediaInspection,
     // What the query writer was told about the post's media; null when no notes were asked for
     visual_notes: extras.visualNotes ?? null,
+    // What the video says and what is on screen while it says it; null when not checked
+    video_speech: extras.videoSpeech ?? null,
     data,
     sources: taggedSources,
     backend_vid_data: backendVidData,
@@ -4718,6 +4889,18 @@ async function verifyClaimCascade(
   const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl;
   const postImageDownload = postImageUrl ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : null;
   const linkedIsVideo = isLikelyVideoUrl(targetForensicMediaUrl);
+  // The speech and screen check (see runSpeechStage): for a social post's linked video, when
+  // its visual notes are to be written. Its outcome arrives through videoSpeechReady.
+  const checkSpeech = willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl));
+  let handOverSpeech: (speech: VideoSpeech | null) => void = () => {};
+  const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
+  if (!checkSpeech) handOverSpeech(null);
+  const speechRequest: SpeechRequest | undefined = checkSpeech
+    ? {
+        run: async () => {},
+        done: (speech) => handOverSpeech(speech),
+      }
+    : undefined;
   const mediaSource: MediaSource | null = mediaBuffer
     ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo }
     : targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl)
@@ -4727,6 +4910,7 @@ async function verifyClaimCascade(
         isVideo: linkedIsVideo,
         durationSeconds: unfurled?.videoDurationSeconds,
         download: !linkedIsVideo && targetForensicMediaUrl === postImageUrl ? postImageDownload ?? undefined : undefined,
+        speech: speechRequest,
       }
     : null;
 
@@ -4736,6 +4920,7 @@ async function verifyClaimCascade(
   const videoFramesReady = new Promise<SampledFrame[] | null>((resolve) => (handOverFrames = resolve));
   const mediaWork: Promise<MediaAnalysis | null> = mediaSource ? analyzeMedia(mediaSource, handOverFrames) : Promise.resolve(null);
   mediaWork.then(() => handOverFrames(null), () => handOverFrames(null));
+  mediaWork.then(() => handOverSpeech(null), () => handOverSpeech(null));
   const acousticWork = analyze_acoustic_forensics(targetForensicMediaUrl);
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
@@ -5076,6 +5261,7 @@ async function verifyClaimCascade(
 
   // The media checks, started before the search, are done by now or finish here
   const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads]);
+  const videoSpeech = await videoSpeechReady;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
   // The frames of a video that the answering model is sent, in time order
@@ -5266,6 +5452,7 @@ async function verifyClaimCascade(
     postImageChange,
     modelFrameTimes,
     visualNotes,
+    videoSpeech,
     postPresentsMedia: isSocialPost && postHasMedia,
   };
   // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
