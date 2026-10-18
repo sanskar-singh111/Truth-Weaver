@@ -2651,6 +2651,7 @@ WHAT TO RATE:
 - A report about what someone said ("X alleged that...", "Y said that...") is different: there the claim is that they said it, so rate whether they did.
 - For "Opinion", still confirm the checkable parts in "what_is_confirmed", each with its source number: that the post or statement exists, who made it and when, and the events it refers to. Say in "takeaway" that it is a view and not a factual claim.
 - If the input mixes opinion with checkable facts, rate the checkable facts and mention the opinion part in "what_is_disputed_or_needs_context".
+- Judge only what the claim states. A dispute about something the claim does not assert (for example, who started a fight that the claim only says took place) does not make it "Mixed" or "Misleading": rate what it does assert, and mention the dispute in "what_is_disputed_or_needs_context".
 - Apply the same standard to every political statement, whichever side it comes from.
 
 NO EVIDENCE IS NOT THE SAME AS FALSE:
