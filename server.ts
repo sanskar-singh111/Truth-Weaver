@@ -27,6 +27,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
+import { factCheckQueries } from "./server/factCheckQuery";
 import { matchingExcerpt, sharesClaimTerms } from "./server/pageExcerpt";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
@@ -1370,6 +1371,8 @@ export interface FactCheckLookup {
   query: string | null;
   error: string | null;
   items: PublishedFactCheck[];
+  // Each query sent (see server/factCheckQuery.ts), with how many entries it returned
+  lookups?: Array<{ query: string; hits: number; error: string | null }>;
 }
 
 /**
@@ -1445,7 +1448,7 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
       }
     }
 
-    console.log(`[FactCheck] ${items.length} published fact-check(s) returned for "${clipText(query, 80)}".`);
+    console.log(`[FactCheck] ${items.length} published fact-check(s) returned for "${query}".`);
     return { status: items.length > 0 ? "found" : "none_found", query, error: null, items };
   } catch (err: any) {
     const detail = describeLlmError(err, timeoutMs);
@@ -1463,7 +1466,11 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
 async function lookupPublishedFactChecksFor(queries: string[], timeoutMs: number): Promise<FactCheckLookup> {
   const distinct = queries.map((q) => q.trim()).filter((q, i, all) => q && all.findIndex((other) => other.toLowerCase() === q.toLowerCase()) === i);
   const lookups = await Promise.all((distinct.length > 0 ? distinct : [""]).map((q) => lookupPublishedFactChecks(q, timeoutMs)));
-  if (lookups.length === 1) return lookups[0];
+  const sent = lookups.filter((l) => l.query).map((l) => ({ query: l.query as string, hits: l.items.length, error: l.error }));
+  if (sent.length > 0) {
+    console.log(`[FactCheck] Queries sent: ${sent.map((l, i) => `${i + 1}) "${l.query}" (${l.error ? `failed: ${l.error}` : `${l.hits} hit(s)`})`).join(" ")}`);
+  }
+  if (lookups.length === 1) return { ...lookups[0], lookups: sent };
   const items: PublishedFactCheck[] = [];
   for (let i = 0; i < Math.max(...lookups.map((l) => l.items.length)); i++) {
     for (const lookup of lookups) {
@@ -1481,6 +1488,7 @@ async function lookupPublishedFactChecksFor(queries: string[], timeoutMs: number
     query: asked.map((l) => l.query).join(" | ") || null,
     error: failed.map((l) => l.error).filter(Boolean).join("; ") || null,
     items,
+    lookups: sent,
   };
 }
 
@@ -3499,6 +3507,8 @@ function formatVerificationResponse(
       status: factCheckLookup.status,
       query: factCheckLookup.query,
       error: factCheckLookup.error,
+      // Each query sent, with how many entries it returned
+      queries: factCheckLookup.lookups ?? [],
     },
     // What the answering model was actually shown; null when no model answered
     model_evidence:
@@ -4783,11 +4793,15 @@ async function verifyClaimCascade(
     captionQuery
       ? runTavilyCaptionSearch(captionQuery, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-c` })))
       : Promise.resolve([] as any[]),
-    // The Fact Check API is also sent the written neutral query (names and what happened), so
-    // a word the written query left out does not lose the published fact-checks
+    // The Fact Check API is sent the written neutral query (or the search query) and a short
+    // keyword query of the anchors' names: at most two calls (see server/factCheckQuery.ts)
     lookupPublishedFactChecksFor(
       hasEvidenceQuery
-        ? [evidenceQuery.replace(/\s+fact check$/i, ""), ...(writtenQuery?.neutralQuery ? [writtenQuery.neutralQuery] : []), ...(captionText ? [captionText] : [])]
+        ? factCheckQueries({
+            neutralQuery: writtenQuery?.neutralQuery ?? null,
+            searchQuery: evidenceQuery.replace(/\s+fact check$/i, ""),
+            relevance: writtenQuery?.relevance ?? null,
+          })
         : [],
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),

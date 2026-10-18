@@ -106,6 +106,8 @@ interface ItemResult {
   verdict_adjustment: unknown;
   grounding: unknown;
   fact_check_lookup_status: string | null;
+  // Each query the server sent to the Fact Check API, with its hits; null when it reported none
+  fact_check_queries: Array<{ query: string; hits: number; error: string | null }> | null;
   takeaway: string | null;
   // Report only, never part of pass/fail: the script most of the takeaway's letters are in,
   // and whether that is the claim's script. null when there is no takeaway to look at.
@@ -426,6 +428,7 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     verdict_adjustment: null,
     grounding: null,
     fact_check_lookup_status: null,
+    fact_check_queries: null,
     takeaway: null,
     takeaway_script: null,
     script_match: null,
@@ -500,6 +503,9 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   result.verdict_adjustment = json.verdict_adjustment ?? null;
   result.grounding = json.grounding ?? null;
   result.fact_check_lookup_status = textOrNull(json.fact_check_lookup?.status);
+  result.fact_check_queries = Array.isArray(json.fact_check_lookup?.queries)
+    ? json.fact_check_lookup.queries.map((q: any) => ({ query: String(q?.query ?? ""), hits: Number(q?.hits) || 0, error: textOrNull(q?.error) }))
+    : null;
   result.takeaway = textOrNull(verdict?.takeaway);
   result.takeaway_script = result.takeaway ? dominantScript(result.takeaway) : null;
   const claimScript = CLAIM_SCRIPT[item.lang];

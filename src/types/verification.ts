@@ -292,6 +292,8 @@ export interface FactCheckLookup {
   status: "found" | "none_found" | "not_configured" | "skipped_no_claim_text" | "error" | "not_run";
   query: string | null;
   error: string | null;
+  // Each query sent to the API, with how many entries it returned
+  queries?: Array<{ query: string; hits: number; error: string | null }>;
 }
 
 export interface VerificationResult {

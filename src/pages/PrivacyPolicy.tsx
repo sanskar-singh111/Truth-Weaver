@@ -130,9 +130,9 @@ const PROVIDERS: Provider[] = [
     name: "Google Fact Check Tools API",
     sent: (
       <>
-        The text of your claim, or the text read from your link (or the search query made from it, and the
-        model-written neutral version of that query), to look up published fact-checks. For a social post with an
-        image or video, also the post&apos;s own first 15 words, with links, @handles and hashtags taken out.
+        To look up published fact-checks, at most two queries: the model-written neutral version of the search
+        query (or, without one, the search query made from your claim or the text read from your link), and a
+        short query of the names in it.
       </>
     ),
     terms: <>Google&apos;s API terms say Google may use information submitted to its APIs under its privacy policies.</>,
