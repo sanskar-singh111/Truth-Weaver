@@ -24,7 +24,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
-import { assembleSources, type SourceType } from "./server/sourceOrder";
+import { addOnTop, assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { matchingExcerpt } from "./server/pageExcerpt";
@@ -1194,14 +1194,17 @@ async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults
   return kept;
 }
 
-// Results of the caption search kept at most, so that fact-checks of some other caption on the
-// same sites cannot take every slot
-const CAPTION_SEARCH_MAX_KEPT = 3;
+// Results of the caption search added on top of the other sources (see addOnTop in
+// server/sourceOrder.ts), in Tavily's own order. They never take a slot from another search.
+const CAPTION_SEARCH_MAX_ADDED = 2;
+// Sources a model is given at most: the other searches' (DEFAULT_EVIDENCE_LIMITS.maxSources),
+// the mainstream fallback's additions and the caption search's additions
+const MAX_SOURCES_IN_ALL = 10;
 
 /**
  * Tavily search limited to the fact-checkers' sites in server/sourceType.ts, for a post's own
- * words (see server/captionQuery.ts). Tavily only; up to CAPTION_SEARCH_MAX_KEPT results,
- * best first. An empty list when there is no Tavily key or the call fails.
+ * words (see server/captionQuery.ts). Tavily only; every result, duplicates dropped, in
+ * Tavily's order. An empty list when there is no Tavily key or the call fails.
  */
 async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
@@ -1213,11 +1216,11 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
     console.warn(`[Search] Caption search failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
     return [];
   }
-  const kept = mergeSearchResults(outcome.results, [], outcome.results.length).slice(0, CAPTION_SEARCH_MAX_KEPT);
+  const results = mergeSearchResults(outcome.results, [], outcome.results.length);
   console.log(
-    `[Search] Caption search kept ${kept.length} of ${outcome.results.length} fact-checker result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`
+    `[Search] Caption search returned ${results.length} fact-checker result(s) for "${clipText(query, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`
   );
-  return kept;
+  return results;
 }
 
 // ==============================================================================
@@ -1323,10 +1326,10 @@ function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFact
 }
 
 // A result of a search after the first one (news, Hindi or "fact check", mainstream fallback).
-// The first search, a second reading's search and the English search of a Devanagari claim all
-// run at the start, and count as the first search. A caption-search result (id ending "-c")
-// counts as an extra one: it comes first only when it is relevant (see verifyClaimCascade).
-const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m|c)$/.test(String(source.id ?? ""));
+// The first search, a second reading's search and the English search of a Devanagari claim
+// all run at the start, and count as the first search. (The caption search's results are not
+// put in order with the others: they are added on top, see CAPTION_SEARCH_MAX_ADDED.)
+const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m)$/.test(String(source.id ?? ""));
 // Results of the mainstream fallback added on top of what the other searches kept (see
 // assembleSources in server/sourceOrder.ts), so a model sees up to 6 + 2 sources
 const MAINSTREAM_FALLBACK_MAX_ADDED = 2;
@@ -4721,8 +4724,8 @@ async function verifyClaimCascade(
   // server/captionQuery.ts): a fact-check of a viral clip quotes its caption, which a query
   // written about the event may not match. Those words go to the Fact Check API next to the
   // query, and, with "fact check" added, to a Tavily search of fact-checkers' sites only.
-  // Its results come first when they quote the post or pass the relevance check, and are
-  // ranked with the extra searches' results otherwise.
+  // Its first CAPTION_SEARCH_MAX_ADDED results are added on top of the other sources, the way
+  // the mainstream fallback's are: they never take a slot from another search.
   const captionText =
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
   const captionQuery = captionText && runSearch && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
@@ -4740,8 +4743,12 @@ async function verifyClaimCascade(
     captionQuery
       ? runTavilyCaptionSearch(captionQuery, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-c` })))
       : Promise.resolve([] as any[]),
+    // The Fact Check API is also sent the written neutral query (names and what happened), so
+    // a word the written query left out does not lose the published fact-checks
     lookupPublishedFactChecksFor(
-      hasEvidenceQuery ? [evidenceQuery.replace(/\s+fact check$/i, ""), ...(captionText ? [captionText] : [])] : [],
+      hasEvidenceQuery
+        ? [evidenceQuery.replace(/\s+fact check$/i, ""), ...(writtenQuery?.neutralQuery ? [writtenQuery.neutralQuery] : []), ...(captionText ? [captionText] : [])]
+        : [],
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),
   ]);
@@ -4762,18 +4769,9 @@ async function verifyClaimCascade(
         `${firstSearchResults.filter((r) => String(r.id).endsWith("-r2")).length} from "${clipText(secondReadingQuery, 60)}".`
     );
   }
-  if (captionResults.length > 0) {
-    firstSearchResults = mergeSearches(firstSearchResults, captionResults);
-    console.log(
-      `[Search] Caption search merged into the first search: ${firstSearchResults.filter((r) => String(r.id).endsWith("-c")).length} of ${firstSearchResults.length} source(s) from it.`
-    );
-  }
-  const isCaptionResult = (r: any) => String(r.id ?? "").endsWith("-c");
-  // A caption-search result that quotes the post (see quotesCaption) is relevant whatever
-  // language it is in; one that neither quotes it nor passes the relevance check is ranked
-  // with the extra searches' results, and does not count towards the searches below
-  const quotesPost = (r: any) => isCaptionResult(r) && Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string);
-  const captionCounts = (r: any) => !isCaptionResult(r) || quotesPost(r) || (relevance ? isRelevantResult(r, relevance) : false);
+  // A caption-search result that quotes the post (see quotesCaption), whatever language it is in
+  const quotesPost = (r: any) =>
+    String(r.id ?? "").endsWith("-c") && Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string);
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
@@ -4798,9 +4796,7 @@ async function verifyClaimCascade(
     // claim, else the first query plus "fact check". The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
-    // A caption-search result counts only when it is relevant (see captionCounts): those
-    // sites have fact-checks of many other captions
-    const onTopic = (r: any) => isNotSocial(r) && (relevance ? isRelevantResult(r, relevance) || quotesPost(r) : captionCounts(r));
+    const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
     let usable = firstSearchResults.filter(onTopic).length;
     const counted = relevance
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
@@ -4857,18 +4853,15 @@ async function verifyClaimCascade(
   // apart, and at most MAINSTREAM_FALLBACK_MAX_ADDED of them go on top of what the other
   // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
-  // As above, a caption-search result counts only when it is relevant
-  const countsAsMainstream = (r: any) => mainstream(r) && captionCounts(r);
   let mainstreamResults: any[] = [];
-  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(countsAsMainstream)) {
+  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
     const window: NewsWindow =
       (isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null) ?? newsWindowForClaimDate(claimText) ?? { timeRange: "year" };
     if (newsQuery && deadline - Date.now() > 0) {
       console.log(
-        `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept` +
-          `${searchResults.some(isCaptionResult) ? "; caption-search results that are not relevant do not count" : ""}). ` +
+        `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept). ` +
           `Tavily news search (${describeNewsWindow(window)}) for: "${newsQuery}"`
       );
       searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(window)}]`);
@@ -4891,12 +4884,7 @@ async function verifyClaimCascade(
   // check first, then failing first-search results, then failing extra-search results, each
   // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
-  // Without anchors there is no relevance check, except that a caption-search result must quote the post
-  const passesRelevance = relevance
-    ? (r: any) => isRelevantResult(r, relevance) || quotesPost(r)
-    : searchResults.some(isCaptionResult)
-    ? captionCounts
-    : null;
+  const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
   const notAFactCheck = (s: any) => {
     const duplicate = factCheckKeys.has(urlKey(s.url));
     if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
@@ -4910,9 +4898,18 @@ async function verifyClaimCascade(
     maxSources: DEFAULT_EVIDENCE_LIMITS.maxSources,
     maxAdded: MAINSTREAM_FALLBACK_MAX_ADDED,
   });
-  // What the other searches kept (cut per tier, see numberedEvidence), then the fallback's additions
+  // Then the caption search's first results, in Tavily's order, on top of everything else and
+  // within MAX_SOURCES_IN_ALL in all
+  const captionAdded = addOnTop(
+    [...assembled.kept, ...assembled.added],
+    captionResults.filter(notAFactCheck),
+    Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
+    isSameSource
+  );
+  // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
+  // the mainstream fallback and of the caption search
   const keptSources = assembled.kept;
-  const addedSources = assembled.added;
+  const addedSources = [...assembled.added, ...captionAdded];
   const liveSources = [...keptSources, ...addedSources];
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
@@ -4924,7 +4921,8 @@ async function verifyClaimCascade(
     console.log(
       `[Search] Source order for the model: ${liveSources.map(describe).join(" | ") || "none"}` +
         (assembled.leftOut.length > 0 ? `; left out over the limit of ${keptSources.length}: ${assembled.leftOut.map((r) => siteOf(r.url)).join(", ")}` : "") +
-        (mainstreamResults.length > 0 ? `; ${addedSources.length} of ${mainstreamResults.length} mainstream fallback result(s) added on top` : "")
+        (mainstreamResults.length > 0 ? `; ${assembled.added.length} of ${mainstreamResults.length} mainstream fallback result(s) added on top` : "") +
+        (captionResults.length > 0 ? `; ${captionAdded.length} of ${captionResults.length} caption-search result(s) added on top` : "")
     );
   }
 

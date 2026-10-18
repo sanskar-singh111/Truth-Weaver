@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assembleSources, orderSources, SourceType } from "./sourceOrder";
+import { addOnTop, assembleSources, orderSources, SourceType } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -96,4 +96,13 @@ test("added fallback results: relevant first, never social media or a source alr
   ];
   const { added } = assembleSources(kept, fallback, { ...options(true), maxSources: 6, maxAdded: 2, isSame: (a, b) => a.id === b.id });
   assert.deepEqual(ids(added), ["news-relevant", "news-high"]);
+});
+
+test("adds candidates on top in their own order, skipping any already listed, up to the limit", () => {
+  const same = (a: { url: string }, b: { url: string }) => a.url === b.url;
+  const listed = [{ url: "a" }, { url: "b" }];
+  const candidates = [{ url: "b" }, { url: "c" }, { url: "c" }, { url: "d" }, { url: "e" }];
+  assert.deepEqual(addOnTop(listed, candidates, 2, same), [{ url: "c" }, { url: "d" }]);
+  assert.deepEqual(addOnTop(listed, candidates, 0, same), []);
+  assert.deepEqual(listed, [{ url: "a" }, { url: "b" }]);
 });

@@ -85,3 +85,16 @@ export function assembleSources<T extends { score?: unknown }>(
   }
   return { kept, added, leftOut: ordered.slice(options.maxSources) };
 }
+
+/**
+ * Up to `max` of `candidates`, in their own order, that are not already in `listed` (or among
+ * those picked): sources added on top of a list, never in place of one of its entries.
+ */
+export function addOnTop<T>(listed: T[], candidates: T[], max: number, isSame: (a: T, b: T) => boolean): T[] {
+  const added: T[] = [];
+  for (const candidate of candidates) {
+    if (added.length >= max) break;
+    if (!listed.some((l) => isSame(l, candidate)) && !added.some((a) => isSame(a, candidate))) added.push(candidate);
+  }
+  return added;
+}
