@@ -5,7 +5,7 @@ import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlig
 import { CitedText } from "./CitedText";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
-import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, VIDEO_CLAIMS_BASIS_NOTE, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -43,7 +43,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     : isFallback
     ? "no model answered"
     : downgraded
-    ? "downgraded, see notice"
+    ? "changed by the server's checks, see notice"
     : isOpinion
     ? "a view, not a factual claim, so it is not rated true or false"
     : ov.verdict_label === "Unverified"
@@ -344,6 +344,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       <div class="title">Truth Weaver Verification Report</div>
       <div style="font-size: 12px; color: #555; margin-top: 4px;">Output of one automated verification request. Not a certificate.</div>
       <div class="badge badge-${isFallback || mediaCheck ? "unverified" : esc(ov.verdict_label.toLowerCase())}">VERDICT: ${esc(verdictText)} (${esc(confidenceText)})</div>
+      ${result.verdict_basis === "video_claims" && !mediaCheck && !isFallback ? `<p>${esc(VIDEO_CLAIMS_BASIS_NOTE)}. The post's own text is an opinion and is not rated.</p>` : ""}
     </div>
     <div style="text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
       <div><strong>REQUEST ID:</strong> ${esc(result.fingerprint)}</div>
@@ -355,13 +356,13 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}${social?.content_note ? `<br><em>${esc(social.content_note)}</em>` : ""}</div>
     <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
-    ${!mediaCheck && !isFallback && hidesClaimConfidence(result) ? "" : `<div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the downgrade notice" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>`}
+    ${!mediaCheck && !isFallback && hidesClaimConfidence(result) ? "" : `<div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the notice on the changed verdict" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>`}
   </div>
 
   ${adjustment ? `
   <div class="section">
     <div class="card" style="border-color: #f57f17; background: #fff8e1;">
-      <strong>Verdict downgraded from ${esc(adjustment.original_verdict)} to Unverified.</strong> ${esc(originalAnswerText)} ${esc(adjustment.reason)}
+      <strong>Verdict changed from ${esc(adjustment.original_verdict)} to ${esc(ov.verdict_label)}.</strong> ${esc(originalAnswerText)} ${esc(adjustment.reason)}
     </div>
   </div>
   ` : ""}
@@ -641,7 +642,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 
           {adjustment && (
             <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
-              <strong>Verdict downgraded from {adjustment.original_verdict} to Unverified.</strong> {originalAnswerText} {adjustment.reason}
+              <strong>Verdict changed from {adjustment.original_verdict} to {ov.verdict_label}.</strong> {originalAnswerText} {adjustment.reason}
             </div>
           )}
 

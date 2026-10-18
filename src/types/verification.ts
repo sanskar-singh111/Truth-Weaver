@@ -399,6 +399,9 @@ export interface VerificationResult {
   // Who the post or its video's claims say spoke the video's words, and whether a source ties
   // the words to them; null or absent when no one is named
   speaker_attribution?: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null;
+  // "video_claims": the post's text is only an opinion, and the verdict rates the claims made in
+  // its video, not the post; absent in results saved before this field existed
+  verdict_basis?: "post" | "video_claims";
   is_video: boolean;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the

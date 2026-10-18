@@ -38,7 +38,17 @@ import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
 import { VideoClaimsSection } from "./VideoClaimsSection";
-import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
+import {
+  DETECTOR_CAVEAT,
+  NO_CAMERA_METADATA_HINT,
+  NOT_MEASURED,
+  OPINION_NOTE,
+  VIDEO_CLAIMS_BASIS_NOTE,
+  headlineConfidence,
+  imageMetadataFacts,
+  isMediaCheck,
+  lacksCameraMetadata,
+} from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
@@ -562,7 +572,9 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
       : isFallback
       ? "NOT CHECKED (no model answered)"
       : adjustment
-      ? `UNVERIFIED (downgraded: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})`
+      ? `${ov.verdict_label.toUpperCase()} (changed by the server's checks: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})${result.verdict_basis === "video_claims" ? `. ${VIDEO_CLAIMS_BASIS_NOTE}` : ""}`
+      : result.verdict_basis === "video_claims"
+      ? `${ov.verdict_label.toUpperCase()} (${VIDEO_CLAIMS_BASIS_NOTE})`
       : isOpinion
       ? "OPINION (a view, not a factual claim, so it is not rated true or false)"
       : `${ov.verdict_label.toUpperCase()} (${hasConfidence ? `${confidence}% model confidence` : "confidence not provided"})`;
@@ -634,8 +646,10 @@ Takeaway: ${ov.takeaway}`;
                   : "No evidence could be retrieved for this claim, so no model was asked."
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
+                : result.verdict_basis === "video_claims"
+                ? `${VIDEO_CLAIMS_BASIS_NOTE}. The post's own text is an opinion and is not rated.`
                 : adjustment
-                ? "Shown as Unverified by the evidence rule. See the notice below."
+                ? `Shown as ${ov.verdict_label} by the server's checks. See the notice below.`
                 : isOpinion
                 ? OPINION_NOTE
                 : isUnverified
@@ -730,7 +744,7 @@ Takeaway: ${ov.takeaway}`;
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <div className="space-y-1">
             <span className="font-bold uppercase tracking-wider text-[11px] block">
-              Verdict downgraded from {adjustment.original_verdict} to Unverified
+              Verdict changed from {adjustment.original_verdict} to {ov.verdict_label}
             </span>
             <p id="verdict-adjustment-original" className="leading-relaxed">
               Model&apos;s original answer: <strong>{adjustment.original_verdict}</strong>

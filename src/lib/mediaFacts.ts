@@ -93,3 +93,6 @@ export function sightengineUsageText(sensors?: VideoForensics | null): string | 
   const calls = `${usage.checks} check${usage.checks === 1 ? "" : "s"}`;
   return typeof usage.operations === "number" ? `${usage.operations} (${calls})` : `Not reported by Sightengine (${calls})`;
 }
+
+// The line under the verdict when it rates the claims made in a post's video, not the post
+export const VIDEO_CLAIMS_BASIS_NOTE = "Rated on the claims made in the video";

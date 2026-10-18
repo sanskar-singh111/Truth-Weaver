@@ -4249,6 +4249,9 @@ function formatVerificationResponse(
     // Who the post or its video's claims say spoke the video's words, and whether a source ties
     // the words to them; null when no one is named
     speaker_attribution: speakerAttribution,
+    // "video_claims" when the post's text is only an opinion and the overall verdict rates the
+    // claims made in its video; "post" otherwise
+    verdict_basis: verdictFromVideo ? "video_claims" : "post",
     data,
     sources: taggedSources,
     backend_vid_data: backendVidData,
