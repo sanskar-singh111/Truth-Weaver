@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { citedSourceNumbers, evidenceRuleBreach } from "./evidenceRule";
+import { citedSourceNumbers, evidenceRuleBreach, mediaTieBreach } from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -48,4 +48,23 @@ test("Unverified and Opinion are never breaches", () => {
   const data = answer("The video's frames show a crowd.");
   assert.equal(evidenceRuleBreach("Unverified", data, citations), null);
   assert.equal(evidenceRuleBreach("Opinion", data, citations), null);
+});
+
+test("media rule: a Supported post with media needs a numbered source, not social media, that ties the media to the event", () => {
+  const tied = (n: unknown) => ({ overall_verdict: { verdict_label: "Supported" }, media_tied_by: n });
+  // Source 2 (news) says the footage is from the event
+  assert.equal(mediaTieBreach("Supported", tied(2), citations, true), null);
+  // No source ties it: reports that the flood happened are not enough
+  assert.deepEqual(mediaTieBreach("Supported", tied(0), citations, true), { kind: "media_not_tied", named: null });
+  assert.deepEqual(mediaTieBreach("Supported", {}, citations, true), { kind: "media_not_tied", named: null });
+  // A social media post, or a number that was never given, does not count
+  assert.deepEqual(mediaTieBreach("Supported", tied(1), citations, true), { kind: "media_not_tied", named: 1 });
+  assert.deepEqual(mediaTieBreach("Supported", tied(9), citations, true), { kind: "media_not_tied", named: 9 });
+  assert.deepEqual(mediaTieBreach("Supported", tied("x"), citations, true), { kind: "media_not_tied", named: null });
+});
+
+test("media rule: only Supported verdicts of posts that present media are checked", () => {
+  assert.equal(mediaTieBreach("Contradicted", { media_tied_by: 0 }, citations, true), null);
+  assert.equal(mediaTieBreach("Unverified", { media_tied_by: 0 }, citations, true), null);
+  assert.equal(mediaTieBreach("Supported", { media_tied_by: 0 }, citations, false), null);
 });

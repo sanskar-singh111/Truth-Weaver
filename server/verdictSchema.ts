@@ -48,6 +48,7 @@ export const VERDICT_JSON_SCHEMA = object({
     },
   }),
   relevant_fact_checks: { type: "array", items: { type: "integer" } },
+  media_tied_by: { type: "integer", minimum: 0 },
   sources: {
     type: "array",
     maxItems: 6,

@@ -13,7 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { evidenceRuleBreach } from "./server/evidenceRule";
+import { evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -2687,6 +2687,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified" (or "Opinion", when that is what the input is).
 - The details listed under PRIMARY SOURCE (platform, author, date posted, post text) were read from the platform for this request. Stating them needs no number; say that they come from the post itself.
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows. It can describe the media (what is visible, what text it carries), but it is not evidence of what happened in the world: a verdict of "Supported", "Contradicted", "Misleading" or "Mixed" about a real-world event must rest on at least one numbered source that is not social media. When only the media speaks to the event, the verdict is "Unverified", and what the media shows goes in the text fields.
+- When a post presents an image or video as showing an event, the claim is that this media shows that event. Reports that the event happened do not support the post unless a source ties this media to that event (it describes this image or footage, or traces where it comes from). Without such a source the verdict is not "Supported": use "Unverified", or "Misleading" or "Contradicted" when a source shows the media is from another time, place or event. Give the number of the source that ties the media to the event in "media_tied_by".
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
 REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line that says which language each text field is written in. Follow it. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
@@ -2735,6 +2736,7 @@ JSON SCHEMA:
     ]
   },
   "relevant_fact_checks": [<the source numbers of the PUBLISHED FACT-CHECKS entries whose reviewed claim is this same claim; an empty array if none of them is, or if no list was given>],
+  "media_tied_by": <integer: the number of the source that ties the post's image or video to the event it is said to show; 0 if no source does, or if the post has no image or video>,
   "sources": [
     { "n": <source number>, "stance": "supports" | "refutes" | "neutral" | "unclear" }
   ]
@@ -2777,6 +2779,8 @@ interface ResponseExtras {
   modelFrameTimes?: string[];
   // Notes on the post's media given to the query writer; null when none were asked for
   visualNotes?: VisualNotes | null;
+  // true for a social post with an image or video: the media rule applies (see mediaTieBreach)
+  postPresentsMedia?: boolean;
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
   isFallback?: boolean;
@@ -3095,6 +3099,27 @@ function formatVerificationResponse(
     data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
   }
+
+  // Media rule: a post's image or video is not shown to depict an event by reports that the
+  // event happened. A "Supported" verdict needs a source that ties this media to the event
+  // (see mediaTieBreach in server/evidenceRule.ts); without one it is shown as Unverified.
+  const mediaBreach =
+    extras.answeredBy && !breach
+      ? mediaTieBreach(reportedVerdict.verdict_label, data, extras.evidenceGiven?.citations ?? [], Boolean(extras.postPresentsMedia))
+      : null;
+  if (mediaBreach) {
+    const original = reportedVerdict.verdict_label;
+    const named = mediaBreach.named === null ? "" : ` (the source it named, [${mediaBreach.named}], is not a numbered source that can)`;
+    verdictAdjustment = {
+      original_verdict: original,
+      reason: isMostlyDevanagari(extras.claimText ?? "")
+        ? `मॉडल ने "${original}" जवाब दिया था, लेकिन किसी स्रोत ने यह नहीं दिखाया कि पोस्ट की तस्वीर या वीडियो उसी घटना का है, इसलिए यह नतीजा Unverified दिखाया गया है।`
+        : `The model answered "${original}", but no source ties this post's image or video to the event it is said to show${named}, so this result is shown as Unverified.`,
+    };
+    reportedVerdict.verdict_label = "Unverified";
+    console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: no source ties the post's media to the event${named}.`);
+  }
+  delete data.media_tied_by;
 
   // Investigative findings breakdown, falling back to the model's own verdict fields
   const ifb = data.investigative_findings_breakdown || {};
@@ -5181,7 +5206,19 @@ async function verifyClaimCascade(
   };
 
   // What every response for this request reports, whichever tier answers
-  const requestExtras = { claimText: cleanClaim, hasClaimText: hasEvidenceQuery, mediaProbe, imageMetadata, factCheckLookup, searchStatus, searchQueries, postImageChange, modelFrameTimes, visualNotes };
+  const requestExtras = {
+    claimText: cleanClaim,
+    hasClaimText: hasEvidenceQuery,
+    mediaProbe,
+    imageMetadata,
+    factCheckLookup,
+    searchStatus,
+    searchQueries,
+    postImageChange,
+    modelFrameTimes,
+    visualNotes,
+    postPresentsMedia: isSocialPost && postHasMedia,
+  };
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {

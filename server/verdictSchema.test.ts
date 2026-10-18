@@ -19,6 +19,7 @@ test("the schema requires every top-level field the prompt's schema has, in its 
     "atomic_claims",
     "text_audit",
     "relevant_fact_checks",
+    "media_tied_by",
     "sources",
   ]);
 });

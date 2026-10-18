@@ -52,3 +52,24 @@ export function evidenceRuleBreach(
   if (citedSources.length > 0) return { kind: "only_social", cited: citedSources.map((c) => c.number) };
   return citations.length > 0 ? { kind: "nothing_cited" } : { kind: "no_sources" };
 }
+
+/**
+ * The media rule, for a social post that presents an image or video as showing an event:
+ * reports that the event happened do not support the post unless a source ties this media to
+ * that event. The model names that source in "media_tied_by" (0 when none does). A "Supported"
+ * verdict whose answer names no such source, or names one that is not among the numbered
+ * sources or is social media, breaks the rule. null when the rule is kept or does not apply.
+ */
+export function mediaTieBreach(
+  verdictLabel: string,
+  data: any,
+  citations: Array<{ number: number; source_type: string }>,
+  postPresentsMedia: boolean
+): { kind: "media_not_tied"; named: number | null } | null {
+  if (!postPresentsMedia || verdictLabel !== "Supported") return null;
+  const raw = Number(data?.media_tied_by);
+  const named = Number.isInteger(raw) && raw > 0 ? raw : null;
+  const source = named === null ? undefined : citations.find((c) => c.number === named);
+  if (source && source.source_type !== "social media") return null;
+  return { kind: "media_not_tied", named };
+}
