@@ -3525,8 +3525,9 @@ function envMs(name: string, fallback: number): number {
 // Every call is also capped by the time left in the request budget.
 // Gemini's are never under its 10-second minimum deadline (see server/geminiDeadline.ts).
 const GEMINI_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_CALL_TIMEOUT_MS", 20_000));
-// A request that carries an uploaded image or video takes Gemini longer to answer, so its
-// calls get more time. Each call is still cut to the time left in the tier and the request.
+// A call that carries media (an uploaded file, frames from a linked video, or a post's image)
+// takes Gemini longer to answer, so it gets more time. Each call is still cut to the time left
+// in the tier and the request.
 const GEMINI_MEDIA_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_MEDIA_CALL_TIMEOUT_MS", 40_000));
 const GROQ_CALL_TIMEOUT_MS = envMs("GROQ_CALL_TIMEOUT_MS", 30_000);
 const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 45_000);
@@ -5319,9 +5320,16 @@ async function verifyClaimCascade(
     // it. OpenRouter's vision models are tried only with whatever time Gemini leaves.
     const tier1Deadline = mediaOnly ? deadline : Math.min(deadline, Date.now() + Math.floor(VERIFY_BUDGET_MS / 2));
 
-    // The uploaded file itself is in the request, so each call is allowed longer
-    const geminiCallTimeoutMs = mediaBuffer && mediaMime ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
-    console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${mediaBuffer && mediaMime ? "request with uploaded media" : "no uploaded media"}).`);
+    // Media in the request (the uploaded file, video frames or the post's image): each call is allowed longer
+    const geminiSendsMedia = geminiMediaInput !== "none";
+    const geminiCallTimeoutMs = geminiSendsMedia ? GEMINI_MEDIA_CALL_TIMEOUT_MS : GEMINI_CALL_TIMEOUT_MS;
+    const sentMedia: Record<ModelMediaInput, string> = {
+      uploaded_file: "the uploaded file",
+      sampled_frame: `${modelFrames.length} video frame(s)`,
+      post_image: "the post's image",
+      none: "no media",
+    };
+    console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${sentMedia[geminiMediaInput]} attached).`);
 
     // Contents payload: uploaded media, the frames sampled from a linked video (each after a line
     // saying where it was cut) or the post's image, then the prompt
