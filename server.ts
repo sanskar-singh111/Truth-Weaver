@@ -28,7 +28,7 @@ import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./s
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { factCheckQueries } from "./server/factCheckQuery";
-import { matchingExcerpt, sharesClaimTerms } from "./server/pageExcerpt";
+import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
@@ -1230,7 +1230,7 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
 // ==============================================================================
 
 // Up to PAGE_READ_MAX_PAGES sources the model is shown are read from their own pages: those about
-// the claim (they pass the relevance check or quote the post), fact-checkers first, then news,
+// the claim (see isAboutClaim in verifyClaimCascade), fact-checkers first, then news,
 // whatever the length of their snippets (see pickPagesToRead in server/sourceOrder.ts). The
 // page's sentences that match the claim (see server/pageExcerpt.ts) are added to what the model
 // is shown of the source.
@@ -4981,10 +4981,16 @@ async function verifyClaimCascade(
   }
 
   // The pages of up to two sources about the claim, fact-checkers first (see addPageExcerpts).
-  // Without anchors there is no relevance check, so a title and snippet with two of the claim's
-  // own words stand in for it. Read while the media checks finish; awaited with them below.
+  // A caption-search result qualifies only when it quotes the post: those sites hold
+  // fact-checks of many other posts about the same place. Any other source must pass the
+  // relevance check, or, without anchors, the stricter word test in aboutClaimWithoutAnchors.
+  // Read while the media checks finish; awaited with them below.
   const isAboutClaim = (r: any) =>
-    quotesPost(r) || (relevance ? isRelevantResult(r, relevance) : sharesClaimTerms(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
+    String(r.id ?? "").endsWith("-c")
+      ? quotesPost(r)
+      : relevance
+      ? isRelevantResult(r, relevance)
+      : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim);
   const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, isAboutClaim, deadline);
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery

@@ -64,11 +64,42 @@ export function claimTerms(claim: string): string[] {
 }
 
 /**
- * True when `text` has at least `min` different words of the claim (see claimTerms): the stand-in
- * for the relevance check when the query writer gave no anchors
+ * The claim's name-like words, lower-cased: words written with a capital letter that do not
+ * start a sentence, acronyms (two or more capitals) and words with a digit ("T20", "2026").
+ * They are what pins a claim to one event when the query writer gave no anchors.
  */
-export function sharesClaimTerms(text: string, claim: string, min = 2): boolean {
-  return claimTerms(claim).filter((t) => containsWord(text, t)).length >= min;
+export function claimNameTerms(claim: string): string[] {
+  const names: string[] = [];
+  const words = claim.normalize("NFC").split(/\s+/);
+  words.forEach((raw, i) => {
+    const word = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replace(/['’]s$/u, "");
+    if (!word) return;
+    const startsSentence = i === 0 || /[.!?।:]["'”’)]*$/u.test(words[i - 1]);
+    const acronym = /^\p{Lu}{2,}$/u.test(word);
+    const capitalised = /^\p{Lu}/u.test(word) && !startsSentence;
+    const hasDigit = /\p{N}/u.test(word) && /\p{L}/u.test(word) || /^\d{3,}$/.test(word);
+    const key = normalize(word);
+    if ((acronym || capitalised || hasDigit) && !names.includes(key)) names.push(key);
+  });
+  return names;
+}
+
+/**
+ * Whether a source's title and snippet are about the claim, when the query writer gave no
+ * anchors (so there is no relevance check). Stricter than sharing a couple of words:
+ *   - with two or more name-like words in the claim: two of them, and a third of its words;
+ *   - with one: that one, and at least three words or a third of them, whichever is more;
+ *   - with none: at least three words or half of them, whichever is more.
+ * "Words" are claimTerms (the claim's longer words, common words left out).
+ */
+export function aboutClaimWithoutAnchors(text: string, claim: string): boolean {
+  const names = claimNameTerms(claim);
+  const terms = claimTerms(claim);
+  const foundNames = names.filter((n) => containsWord(text, n)).length;
+  const foundTerms = terms.filter((t) => containsWord(text, t)).length;
+  if (names.length >= 2) return foundNames >= 2 && foundTerms >= Math.ceil(terms.length / 3);
+  if (names.length === 1) return foundNames === 1 && foundTerms >= Math.max(3, Math.ceil(terms.length / 3));
+  return foundTerms >= Math.max(3, Math.ceil(terms.length / 2));
 }
 
 /** How well a sentence matches: the number of different terms it has, or 0 when it does not match at all */
