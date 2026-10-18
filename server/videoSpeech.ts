@@ -1,5 +1,8 @@
 // What a linked video says, and what is on screen while it says it: the rules that decide which
-// videos are transcribed and how the audio is cut out of the file. server.ts does the calls.
+// videos are transcribed and how the audio is cut out of the file, how a transcript is read,
+// and which of its claims are checked. server.ts does the calls.
+
+import { cleanNoteText } from "./noteRedact";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -40,13 +43,17 @@ export interface VideoSpeech {
   // The rate limits Groq reported in the x-ratelimit headers of the transcription call; null
   // when no call was answered
   groq_limits: GroqLimits | null;
+  // The check-worthy claims picked from the transcript, most check-worthy first
+  claims: VideoClaim[];
+  // The model that picked them; null when none was asked or none answered
+  claim_picker: string | null;
   // How long the stage took, and its limit
   seconds: number | null;
   budget_seconds: number;
 }
 
 export function emptySpeech(status: VideoSpeech["status"], reason: string | null, budgetSeconds: number): VideoSpeech {
-  return { status, reason, video_seconds: null, download: null, audio: null, transcript: null, groq_limits: null, seconds: null, budget_seconds: budgetSeconds };
+  return { status, reason, video_seconds: null, download: null, audio: null, transcript: null, groq_limits: null, claims: [], claim_picker: null, seconds: null, budget_seconds: budgetSeconds };
 }
 
 export function formatClock(seconds: number): string {
@@ -159,4 +166,65 @@ export function readWhisperSegments(body: any): { language: string | null; segme
   }
   const language = typeof body?.language === "string" && body.language.trim() ? body.language.trim() : null;
   return { language, segments, dropped };
+}
+
+// ------------------------------------------------------------------------------
+// Claims picked from the transcript
+// ------------------------------------------------------------------------------
+
+export const VIDEO_CLAIMS_MAX = 3;
+const CLAIM_MAX_CHARS = 300;
+const CLAIM_QUERY_MAX_CHARS = 160;
+// The transcript a model is given is cut at this many characters
+export const CLAIM_PICKER_INPUT_MAX_CHARS = 6000;
+
+export interface VideoClaim {
+  // "V1", "V2", "V3": how the answering model and the report refer to it
+  id: string;
+  // The transcript line the claim is said in (its index in transcript.segments), and its times
+  segment: number;
+  start: number;
+  end: number;
+  transcript_line: string;
+  // The claim as one sentence, in the picking model's words
+  claim: string;
+  // The search query for it, with personal details removed (see cleanNoteText)
+  query: string;
+}
+
+/** The transcript as numbered, timed lines for a model: "[3] 0:12 text" */
+export function transcriptForModel(segments: TranscriptSegment[], maxChars: number = CLAIM_PICKER_INPUT_MAX_CHARS): string {
+  const lines: string[] = [];
+  let used = 0;
+  for (const [i, seg] of segments.entries()) {
+    const line = `[${i}] ${formatClock(seg.start)} ${seg.text}`;
+    if (used + line.length + 1 > maxChars) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The claims in a picking model's answer that can be used: each names a transcript line that
+ * exists, says something, and has a query. At most VIDEO_CLAIMS_MAX, one per line, in the
+ * model's order. The query passes through the notes' redaction (no phone numbers, email
+ * addresses or long digit runs go to a search engine).
+ */
+export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max: number = VIDEO_CLAIMS_MAX): VideoClaim[] {
+  const raw: any[] = Array.isArray(parsed?.claims) ? parsed.claims : [];
+  const claims: VideoClaim[] = [];
+  const usedLines = new Set<number>();
+  for (const entry of raw) {
+    if (claims.length >= max) break;
+    const index = Number(entry?.segment);
+    if (!Number.isInteger(index) || index < 0 || index >= segments.length || usedLines.has(index)) continue;
+    const claim = typeof entry?.claim === "string" ? entry.claim.replace(/\s+/g, " ").trim().slice(0, CLAIM_MAX_CHARS) : "";
+    const query = cleanNoteText(typeof entry?.query === "string" ? entry.query.replace(/["#@]/g, " ") : null, CLAIM_QUERY_MAX_CHARS);
+    if (claim.length < 8 || !query || query.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
+    usedLines.add(index);
+    const seg = segments[index];
+    claims.push({ id: `V${claims.length + 1}`, segment: index, start: seg.start, end: seg.end, transcript_line: seg.text, claim, query });
+  }
+  return claims;
 }

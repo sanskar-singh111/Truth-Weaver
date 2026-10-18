@@ -40,8 +40,11 @@ import {
   describeGroqLimits,
   emptySpeech,
   readGroqLimits,
+  readPickedClaims,
   readWhisperSegments,
   speechSkipReason,
+  transcriptForModel,
+  VIDEO_CLAIMS_MAX,
   SPEECH_MAX_VIDEO_SECONDS,
   TRANSCRIBE_MODEL,
   type GroqLimits,
@@ -2704,6 +2707,74 @@ async function transcribeAudio(audio: { path: string; bytes: number; mime: strin
   }
 }
 
+// Claims are picked by Groq's gpt-oss-20b, so the call does not draw on gpt-oss-120b's
+// per-minute token limit, which the query writer and the Groq answering tier share. When it
+// fails or gives no usable answer, Gemini's lite model is asked once.
+const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
+const CLAIM_PICKER_TIMEOUT_MS = 8_000;
+const CLAIM_PICKER_MAX_TOKENS = 1_500;
+const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
+{"claims": [{"segment": <line number>, "claim": "<the claim>", "query": "<search query>"}]}
+
+The transcript is machine-made and may have errors. Each line starts with its number in brackets and the time it is said.
+- Pick at most ${VIDEO_CLAIMS_MAX} claims, the most check-worthy first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said.
+- Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the speaker's own feelings or plans.
+- "segment": the number of the line the claim is said in.
+- "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
+- "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted the video, unless the claim is about that person.
+- When the transcript has no check-worthy factual claim, "claims" is [].`;
+
+/**
+ * Picks up to VIDEO_CLAIMS_MAX check-worthy claims from the transcript on `stage.result` and puts
+ * them there. The post's text and month are context only. A failure leaves the claims empty and
+ * says why in the result's reason; the stage still counts as done.
+ */
+async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedMonth: string | null }): Promise<void> {
+  const result = stage.result;
+  const segments = result.transcript?.segments ?? [];
+  if (segments.length === 0) return;
+  stage.step = "picking the claims";
+  const startedAt = Date.now();
+  const input =
+    `Post text (context only): "${clipText(post.text, 400)}"\n` +
+    `Posted: ${post.postedMonth ?? "not known"}\n` +
+    `Transcript:\n${transcriptForModel(segments)}`;
+  const failures: string[] = [];
+  for (const skipGroq of [false, true]) {
+    const timeoutMs = Math.min(CLAIM_PICKER_TIMEOUT_MS, stage.deadlineAt - Date.now());
+    if (timeoutMs <= 500) {
+      failures.push("no time left");
+      break;
+    }
+    const answer = await askQuickModel(CLAIM_PICKER_INSTRUCTION, input, {
+      maxTokens: CLAIM_PICKER_MAX_TOKENS,
+      json: true,
+      timeoutMs,
+      groqModel: CLAIM_PICKER_GROQ_MODEL,
+      skipGroq,
+    });
+    if (stage.signal.aborted) return;
+    if ("error" in answer) {
+      failures.push(answer.who ? `${answer.who}: ${answer.error}` : answer.error);
+      continue;
+    }
+    const parsed = cleanLlmJson(answer.text);
+    if (!parsed || !Array.isArray(parsed.claims)) {
+      failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
+      continue;
+    }
+    result.claims = readPickedClaims(parsed, segments);
+    result.claim_picker = answer.who;
+    console.log(
+      `[Speech] Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
+        (result.claims.map((c) => `${c.id} at ${c.start.toFixed(1)}s "${clipText(c.claim, 90)}" -> query "${c.query}"`).join(" | ") || "none")
+    );
+    return;
+  }
+  console.warn(`[Speech] No claims picked: ${failures.join("; ")}.`);
+  result.reason = `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
+}
+
 /**
  * The speech and screen check of a downloaded linked video, within SPEECH_STAGE_BUDGET_MS of
  * `startedAt`: the audio is cut out, then `request.run` does the rest. Never throws. When the
@@ -4361,14 +4432,14 @@ type QuickModelReply = { who: string; text: string; detail?: string } | { who: s
 async function askQuickModel(
   instruction: string,
   input: string,
-  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string }
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean }
 ): Promise<QuickModelReply> {
   const timeoutMs = options.timeoutMs ?? QUICK_MODEL_TIMEOUT_MS;
   const groqModel = options.groqModel ?? GROQ_MODELS[GROQ_MODELS.length - 1];
   const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
   const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
     pool.keys.findIndex((_key, i) => !activeCooldown(provider, model, i));
-  const groqKey = usableKey(groqPool, "groq", groqModel);
+  const groqKey = options.skipGroq ? -1 : usableKey(groqPool, "groq", groqModel);
   const geminiKey = usableKey(geminiPool, "gemini", geminiModel);
 
   let who: string | null = null;
@@ -5007,6 +5078,8 @@ async function verifyClaimCascade(
     ? {
         run: async (_video, audio, stage) => {
           await transcribeAudio(audio, stage);
+          if (stage.result.status === "failed") return;
+          await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? "", postedMonth: postedMonthYear(unfurled?.publishedDate) });
         },
         done: (speech) => handOverSpeech(speech),
       }

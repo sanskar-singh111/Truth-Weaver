@@ -2,7 +2,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { audioOutputFor, describeGroqLimits, formatClock, readGroqLimits, readWhisperSegments, speechSkipReason } from "./videoSpeech";
+import {
+  audioOutputFor,
+  describeGroqLimits,
+  formatClock,
+  readGroqLimits,
+  readPickedClaims,
+  readWhisperSegments,
+  speechSkipReason,
+  transcriptForModel,
+} from "./videoSpeech";
 
 test("audio Groq accepts is copied in a fitting container; anything else becomes 16 kHz FLAC", () => {
   assert.deepEqual(audioOutputFor("aac"), { extension: "m4a", copy: true });
@@ -71,4 +80,48 @@ test("readGroqLimits keeps every x-ratelimit header and Retry-After, as sent", (
   assert.equal(describeGroqLimits(limits), "limit-requests 2000, remaining-requests 1999, reset-requests 43.2s");
   assert.equal(readGroqLimits(new Headers({ "content-type": "text/plain" })), null);
   assert.equal(describeGroqLimits(null), "none reported");
+});
+
+// A made-up transcript: the names and figures are invented for these tests
+const SEGMENTS = [
+  { start: 0, end: 5, text: "Welcome back to the channel." },
+  { start: 5, end: 11.5, text: "The Rivermouth dam was finished in 1998 and holds 40 million litres." },
+  { start: 12, end: 18, text: "I think it is the ugliest dam ever built." },
+  { start: 70, end: 76, text: "Call 98765 43210 for the full story, says Mayor Quill." },
+];
+
+test("transcriptForModel numbers and times each line, and stops before the character limit", () => {
+  assert.equal(transcriptForModel(SEGMENTS.slice(0, 2)), "[0] 0:00 Welcome back to the channel.\n[1] 0:05 The Rivermouth dam was finished in 1998 and holds 40 million litres.");
+  assert.equal(transcriptForModel(SEGMENTS, 40), "[0] 0:00 Welcome back to the channel.");
+});
+
+test("readPickedClaims keeps claims on real lines, numbers them V1.., and takes the times from the transcript", () => {
+  const claims = readPickedClaims(
+    {
+      claims: [
+        { segment: 1, claim: "The Rivermouth dam was finished in 1998.", query: "Rivermouth dam completed 1998" },
+        { segment: 1, claim: "Same line again, so it is dropped.", query: "Rivermouth dam again" },
+        { segment: 9, claim: "A line that does not exist.", query: "no such line" },
+        { segment: "3", claim: "Mayor Quill gave a phone number.", query: "Mayor Quill 98765 43210" },
+      ],
+    },
+    SEGMENTS
+  );
+  assert.deepEqual(
+    claims.map((c) => [c.id, c.segment, c.start, c.end, c.query]),
+    [
+      ["V1", 1, 5, 11.5, "Rivermouth dam completed 1998"],
+      ["V2", 3, 70, 76, "Mayor Quill [removed]"],
+    ]
+  );
+  assert.equal(claims[0].transcript_line, SEGMENTS[1].text);
+});
+
+test("readPickedClaims takes at most three, and none from an answer without a usable list", () => {
+  const many = { claims: [0, 1, 2, 3].map((i) => ({ segment: i, claim: `Claim number ${i} about the dam.`, query: `dam claim ${i}` })) };
+  assert.equal(readPickedClaims(many, SEGMENTS).length, 3);
+  assert.deepEqual(readPickedClaims({ claims: [] }, SEGMENTS), []);
+  assert.deepEqual(readPickedClaims({ answer: "none" }, SEGMENTS), []);
+  // A query left with only one word after redaction is not searched
+  assert.deepEqual(readPickedClaims({ claims: [{ segment: 3, claim: "A phone number was read out.", query: "98765 43210" }] }, SEGMENTS), []);
 });
