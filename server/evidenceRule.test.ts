@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia } from "./evidenceRule";
+import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia } from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -81,4 +81,23 @@ test("a source ties the media only when it is about the claim and mentions the m
   assert.equal(mentionsMedia("बाज़ार में पानी का वीडियो सोमवार का है"), true);
   assert.equal(mentionsMedia("المقطع يظهر السوق يوم الاثنين"), true);
   assert.equal(mentionsMedia("The videographer's union met"), false);
+});
+
+test("atomic consistency: Supported only when every rated sub-claim is Supported", () => {
+  const claims = (...verdicts: string[]) => verdicts.map((verdict, i) => ({ claim_id: `c${i + 1}`, verdict }));
+  assert.equal(atomicConsistency("Supported", claims("Supported", "Supported")), null);
+  // A true part with a false or misleading part is Mixed
+  assert.deepEqual(atomicConsistency("Supported", claims("Supported", "Contradicted")), { label: "Mixed", verdicts: ["Supported", "Contradicted"] });
+  assert.deepEqual(atomicConsistency("Supported", claims("Supported", "Misleading")), { label: "Mixed", verdicts: ["Supported", "Misleading"] });
+  // A true part with an unchecked part, or no true part at all, is Unverified
+  assert.deepEqual(atomicConsistency("Supported", claims("Supported", "Unverified")), { label: "Unverified", verdicts: ["Supported", "Unverified"] });
+  assert.deepEqual(atomicConsistency("Supported", claims("Contradicted")), { label: "Unverified", verdicts: ["Contradicted"] });
+  // Opinion parts and unknown labels are left out; no rated parts means nothing to check
+  assert.equal(atomicConsistency("Supported", claims("Supported", "Opinion")), null);
+  assert.equal(atomicConsistency("Supported", claims("Opinion", "Probably")), null);
+  assert.equal(atomicConsistency("Supported", []), null);
+  assert.equal(atomicConsistency("Supported", undefined), null);
+  // Only an overall Supported is checked
+  assert.equal(atomicConsistency("Mixed", claims("Supported", "Contradicted")), null);
+  assert.equal(atomicConsistency("Contradicted", claims("Supported")), null);
 });

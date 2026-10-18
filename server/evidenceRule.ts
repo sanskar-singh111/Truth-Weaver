@@ -98,3 +98,23 @@ export function mediaTieBreach(
   if (named !== null && canTie(named)) return null;
   return { kind: "media_not_tied", named };
 }
+
+/**
+ * Atomic consistency: the overall verdict can be "Supported" only when every sub-claim the
+ * model rated ("atomic_claims", "Opinion" ones left out) is "Supported". Otherwise, by the
+ * label definitions in the prompt:
+ *   - a supported sub-claim with a contradicted or misleading one: "Mixed" (a verified factual
+ *     core bundled with false assertions);
+ *   - any other mix (supported with unverified, or no supported sub-claim): "Unverified".
+ * Returns the label to show and the sub-claims' verdicts, or null when the rule is kept or
+ * does not apply (another overall verdict, or no rated sub-claims).
+ */
+export function atomicConsistency(verdictLabel: string, atomicClaims: unknown): { label: "Mixed" | "Unverified"; verdicts: string[] } | null {
+  if (verdictLabel !== "Supported" || !Array.isArray(atomicClaims)) return null;
+  const rated = ["Supported", "Contradicted", "Misleading", "Unverified"];
+  const verdicts = atomicClaims.map((a: any) => a?.verdict).filter((v): v is string => typeof v === "string" && rated.includes(v));
+  if (verdicts.length === 0 || verdicts.every((v) => v === "Supported")) return null;
+  const someSupported = verdicts.includes("Supported");
+  const someFalse = verdicts.some((v) => v === "Contradicted" || v === "Misleading");
+  return { label: someSupported && someFalse ? "Mixed" : "Unverified", verdicts };
+}

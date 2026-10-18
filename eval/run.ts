@@ -106,6 +106,8 @@ interface ItemResult {
   verdict_adjustment: unknown;
   grounding: unknown;
   fact_check_lookup_status: string | null;
+  // The verdict of each sub-claim the model rated (atomic_claims), in order; null when none came back
+  atomic_verdicts: string[] | null;
   // Each query the server sent to the Fact Check API, with its hits; null when it reported none
   fact_check_queries: Array<{ query: string; hits: number; error: string | null }> | null;
   takeaway: string | null;
@@ -428,6 +430,7 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     verdict_adjustment: null,
     grounding: null,
     fact_check_lookup_status: null,
+    atomic_verdicts: null,
     fact_check_queries: null,
     takeaway: null,
     takeaway_script: null,
@@ -503,6 +506,8 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   result.verdict_adjustment = json.verdict_adjustment ?? null;
   result.grounding = json.grounding ?? null;
   result.fact_check_lookup_status = textOrNull(json.fact_check_lookup?.status);
+  const atomicClaims = json.data?.atomic_claims;
+  result.atomic_verdicts = Array.isArray(atomicClaims) ? atomicClaims.map((a: any) => String(a?.verdict ?? "-")) : null;
   result.fact_check_queries = Array.isArray(json.fact_check_lookup?.queries)
     ? json.fact_check_lookup.queries.map((q: any) => ({ query: String(q?.query ?? ""), hits: Number(q?.hits) || 0, error: textOrNull(q?.error) }))
     : null;

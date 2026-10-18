@@ -13,7 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { canTieMedia, evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
+import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -3108,6 +3108,22 @@ function formatVerificationResponse(
     // Statements the model flagged as false rested on the same unsupported verdict
     data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
+  }
+
+  // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported
+  // (see atomicConsistency in server/evidenceRule.ts); otherwise Mixed or Unverified
+  const atomic = extras.answeredBy && !breach ? atomicConsistency(reportedVerdict.verdict_label, data.atomic_claims) : null;
+  if (atomic) {
+    const original = reportedVerdict.verdict_label;
+    const list = atomic.verdicts.join(", ");
+    verdictAdjustment = {
+      original_verdict: original,
+      reason: isMostlyDevanagari(extras.claimText ?? "")
+        ? `मॉडल ने "${original}" जवाब दिया था, लेकिन उसने दावे के हिस्सों को ${list} आँका; "Supported" के लिए हर हिस्से का Supported होना ज़रूरी है, इसलिए यह नतीजा ${atomic.label} दिखाया गया है।`
+        : `The model answered "${original}", but rated the claim's parts ${list}; "Supported" needs every part supported, so this result is shown as ${atomic.label}.`,
+    };
+    reportedVerdict.verdict_label = atomic.label;
+    console.warn(`[Evidence] Verdict changed from ${original} to ${atomic.label}: the claim's parts were rated ${list}.`);
   }
 
   // Media rule: a post's image or video is not shown to depict an event by reports that the
