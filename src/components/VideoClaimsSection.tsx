@@ -1,0 +1,229 @@
+import React from "react";
+import { Mic, ExternalLink } from "lucide-react";
+import { SourceCitation, VideoClaim, VideoSpeech } from "../types/verification";
+import { CitedText } from "./CitedText";
+
+// m:ss, as the transcript times are shown
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+const SAYS_LABEL: Record<string, string> = {
+  yes: "Yes",
+  partly: "Partly",
+  no: "No",
+  unclear: "Unclear",
+};
+
+function VerdictBadge({ verdict }: { verdict: VideoClaim["verdict"] }) {
+  const style =
+    verdict === "Supported"
+      ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800"
+      : verdict === "Contradicted"
+      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800"
+      : verdict === null
+      ? "bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-400 border-neutral-300 dark:border-neutral-700"
+      : "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800";
+  return (
+    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border self-start sm:self-auto font-mono uppercase shrink-0 ${style}`}>
+      {verdict ? `Verdict: ${verdict}` : "Not rated"}
+    </span>
+  );
+}
+
+const label = "text-[#7D756D] dark:text-neutral-400";
+
+function ScreenText({ claim }: { claim: VideoClaim }) {
+  const screen = claim.screen;
+  const fields = screen
+    ? ([
+        ["Headline", screen.headline],
+        ["Outlet or site", screen.outlet],
+        ["Date", screen.date],
+        ["Slide text", screen.slide_text],
+      ].filter(([, value]) => Boolean(value)) as Array<[string, string]>)
+    : [];
+  return (
+    <div className="space-y-1">
+      <span className={`${label} font-medium block`}>
+        On screen{claim.frame_seconds !== null ? ` at ${clock(claim.frame_seconds)}` : ""}
+      </span>
+      {fields.length > 0 ? (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[#2D2A26] dark:text-[#EDE8E1]">
+          {fields.map(([name, value]) => (
+            <React.Fragment key={name}>
+              <dt className={label}>{name}</dt>
+              <dd className="break-words min-w-0">&ldquo;{value}&rdquo;</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+      ) : (
+        <p className={label}>{claim.screen_note || "Not read."}</p>
+      )}
+    </div>
+  );
+}
+
+function ShownArticle({ claim }: { claim: VideoClaim }) {
+  const shown = claim.shown_article;
+  if (!shown) return null;
+  return (
+    <div className="space-y-1">
+      <span className={`${label} font-medium block`}>Article shown in the video</span>
+      <p className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">
+        Headline on screen: &ldquo;{shown.headline}&rdquo;
+        {shown.outlet ? <> ({shown.outlet})</> : null}
+      </p>
+      {shown.status === "found" && shown.url ? (
+        <div className="space-y-1">
+          <p className="break-words">
+            Found by search:{" "}
+            <a href={shown.url} target="_blank" rel="noopener noreferrer" className="text-[#3E664C] dark:text-emerald-400 hover:underline font-medium">
+              {shown.title || shown.url}
+              <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
+            </a>
+            {shown.publisher ? <span className={label}> ({shown.publisher})</span> : null}
+            {shown.source_number !== null ? <span className="font-mono text-[10px] ml-1.5">[{shown.source_number}]</span> : null}
+          </p>
+          <p className={label}>
+            Published: {shown.published_date ?? "not stated by the search result or the page"}
+            {shown.date_from ? ` (from the ${shown.date_from === "page" ? "page" : "search result"})` : ""}
+            {shown.days_before_post !== null ? `, ${shown.days_before_post} day${Math.abs(shown.days_before_post) === 1 ? "" : "s"} before the post` : ""}
+            {shown.page_read ? "" : ". The page itself could not be read"}.
+          </p>
+          <p className={label}>
+            Says what the speaker claims: <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{shown.says_claim ? SAYS_LABEL[shown.says_claim] : "Not judged"}</span>
+            {" · "}
+            Older than the video presents it:{" "}
+            <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{shown.older_than_presented ? SAYS_LABEL[shown.older_than_presented] : "Not judged"}</span>
+          </p>
+        </div>
+      ) : (
+        <p className={label}>{shown.status === "not_found" ? shown.reason || "The article shown in the video was not found." : shown.reason || "Not searched for."}</p>
+      )}
+    </div>
+  );
+}
+
+const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = ({ claim, citations }) => {
+  return (
+    <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3 text-xs">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+        <div className="space-y-1 min-w-0">
+          <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">
+            {claim.id} · said at {clock(claim.start)}
+          </span>
+          <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
+        </div>
+        <VerdictBadge verdict={claim.verdict} />
+      </div>
+      <div className="space-y-1">
+        <span className={`${label} font-medium block`}>Transcript line</span>
+        <p className="italic text-[#5C554E] dark:text-[#D6CEC3] break-words">&ldquo;{claim.transcript_line}&rdquo;</p>
+      </div>
+      <ScreenText claim={claim} />
+      <ShownArticle claim={claim} />
+      <div className="space-y-1">
+        <span className={`${label} font-medium block`}>Search for this claim</span>
+        <p className={`${label} break-words`}>
+          {claim.search?.status === "ran" ? (
+            <>
+              &ldquo;{claim.search.query}&rdquo;: {claim.search.results} result{claim.search.results === 1 ? "" : "s"},{" "}
+              {claim.search.added} added to the sources
+              {claim.source_numbers.length > 0 ? <span className="font-mono"> ({claim.source_numbers.map((n) => `[${n}]`).join(", ")})</span> : null}.
+            </>
+          ) : (
+            claim.search?.reason || "No search of its own."
+          )}
+        </p>
+      </div>
+      {(claim.reasoning || claim.verdict_note) && (
+        <div className="pt-2 border-t border-[#E6E1DA]/60 dark:border-[#2C2824] space-y-1 leading-relaxed">
+          {claim.reasoning && (
+            <p className="text-[#5C554E] dark:text-[#D6CEC3]">
+              <CitedText text={claim.reasoning} citations={citations} />
+            </p>
+          )}
+          {claim.verdict_note && <p className="text-amber-700 dark:text-amber-400">{claim.verdict_note}</p>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * "Claims made in the video": the claims picked from a linked video's machine transcript, each
+ * with its transcript line and time, what was on screen, the article shown (found or not) and
+ * its verdict, then the transcript itself, collapsed.
+ */
+export const VideoClaimsSection: React.FC<{ speech: VideoSpeech; citations: SourceCitation[] }> = ({ speech, citations }) => {
+  const transcript = speech.transcript;
+  const limits = speech.groq_limits;
+  return (
+    <div className="print-flow p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4">
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
+        <Mic className="w-4 h-4 text-violet-500" />
+        Claims made in the video{speech.claims.length > 0 ? ` (${speech.claims.length})` : ""}
+      </h3>
+
+      <p className={`text-[11px] leading-relaxed ${label}`}>
+        {transcript
+          ? `The video's speech was transcribed by a machine (Groq, ${transcript.model}) in ${transcript.seconds}s, and ` +
+            (speech.claim_picker
+              ? `${speech.claims.length === 0 ? "no check-worthy factual claim was found in it" : `its check-worthy claims were picked by ${speech.claim_picker}`}. `
+              : "no claims were picked from it. ") +
+            "The text on screen at each claim was read from one frame by a model. A screenshot in the video is never evidence by itself: only sources found by search are."
+          : "The video's speech was not transcribed."}
+        {speech.reason ? ` ${speech.reason}` : ""}
+      </p>
+
+      {speech.claims.length > 0 && (
+        <div className="space-y-3">
+          {speech.claims.map((claim) => (
+            <ClaimCard key={claim.id} claim={claim} citations={citations} />
+          ))}
+        </div>
+      )}
+
+      {transcript && transcript.segments.length > 0 && (
+        <details className="group text-xs rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110]">
+          <summary className="cursor-pointer select-none px-4 py-3 font-medium text-[#2D2A26] dark:text-[#EDE8E1]">
+            Machine transcript ({transcript.segments.length} line{transcript.segments.length === 1 ? "" : "s"}
+            {transcript.language ? `, ${transcript.language}` : ""}): may contain errors
+          </summary>
+          <div className="px-4 pb-4 space-y-1.5">
+            <p className={`text-[11px] ${label}`}>
+              Made by {transcript.model} on Groq. Words, names and numbers can be misheard.
+              {transcript.dropped_segments > 0
+                ? ` ${transcript.dropped_segments} line${transcript.dropped_segments === 1 ? " was" : "s were"} left out because the model marked ${transcript.dropped_segments === 1 ? "it" : "them"} as unlikely speech.`
+                : ""}
+            </p>
+            <ol className="space-y-1">
+              {transcript.segments.map((seg, i) => (
+                <li key={i} className="grid grid-cols-[3rem_1fr] gap-2">
+                  <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5">{clock(seg.start)}</span>
+                  <span className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">{seg.text}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </details>
+      )}
+
+      {limits && (
+        <p className={`text-[11px] leading-relaxed break-words ${label}`}>
+          Groq&apos;s rate limits, as its x-ratelimit headers reported them for this transcription:{" "}
+          <span className="font-mono">
+            {Object.keys(limits.headers)
+              .sort()
+              .map((name) => `${name} ${limits.headers[name]}`)
+              .join(", ")}
+            {limits.retry_after ? `, retry-after ${limits.retry_after}` : ""}
+          </span>
+          .
+        </p>
+      )}
+    </div>
+  );
+};

@@ -432,8 +432,10 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         )}
         {isVideo && (
           <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
-            Not produced by this app: speech transcript, audio waveform analysis, lip-sync analysis, C2PA content
-            credentials.
+            {result.video_speech?.transcript
+              ? "Speech transcript: a machine transcript of the video's speech is under \u201CClaims made in the video\u201D. "
+              : "Speech transcript: made only for a social post's linked video of up to 5 minutes, and not for this one. "}
+            Not produced by this app: audio waveform analysis, lip-sync analysis, C2PA content credentials.
           </p>
         )}
       </div>

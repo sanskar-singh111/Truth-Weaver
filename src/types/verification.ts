@@ -247,6 +247,71 @@ export interface VisualNotes {
   query_writer: string | null;
 }
 
+// What a linked video says and what is on screen while it says it (server/videoSpeech.ts)
+export interface VideoClaimScreen {
+  headline: string | null;
+  outlet: string | null;
+  date: string | null;
+  slide_text: string | null;
+}
+
+export interface VideoShownArticle {
+  status: "found" | "not_found" | "not_searched";
+  headline: string;
+  outlet: string | null;
+  query: string | null;
+  reason: string | null;
+  url: string | null;
+  title: string | null;
+  publisher: string | null;
+  published_date: string | null;
+  date_from: "search" | "page" | null;
+  days_before_post: number | null;
+  page_read: boolean;
+  source_number: number | null;
+  says_claim: "yes" | "partly" | "no" | "unclear" | null;
+  older_than_presented: "yes" | "no" | "unclear" | null;
+}
+
+export interface VideoClaim {
+  id: string;
+  segment: number;
+  start: number;
+  end: number;
+  transcript_line: string;
+  claim: string;
+  query: string;
+  frame_seconds: number | null;
+  screen: VideoClaimScreen | null;
+  screen_note: string | null;
+  shown_article: VideoShownArticle | null;
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number } | null;
+  source_numbers: number[];
+  verdict: "Supported" | "Contradicted" | "Misleading" | "Unverified" | null;
+  reasoning: string | null;
+  verdict_note: string | null;
+}
+
+export interface VideoSpeech {
+  status: "done" | "skipped" | "failed" | "timed_out";
+  reason: string | null;
+  video_seconds: number | null;
+  download: { bytes: number; seconds: number } | null;
+  audio: { codec: string | null; bytes: number; copied: boolean; seconds: number } | null;
+  transcript: {
+    model: string;
+    language: string | null;
+    segments: Array<{ start: number; end: number; text: string }>;
+    dropped_segments: number;
+    seconds: number;
+  } | null;
+  groq_limits: { headers: Record<string, string>; retry_after: string | null; read_at: string } | null;
+  claims: VideoClaim[];
+  claim_picker: string | null;
+  seconds: number | null;
+  budget_seconds: number;
+}
+
 // Live web search (Tavily / SerpAPI) for this request
 export interface SearchGrounding {
   // ok: results came back. no_results: the search ran and returned nothing (or failed).
@@ -322,6 +387,8 @@ export interface VerificationResult {
   // What the query writer was told about the post's image or video before the search; null or
   // absent when no notes were asked for
   visual_notes?: VisualNotes | null;
+  // The speech and screen check of a linked video; null or absent when it was not asked for
+  video_speech?: VideoSpeech | null;
   is_video: boolean;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the

@@ -37,6 +37,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { VideoClaimsSection } from "./VideoClaimsSection";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, NOT_MEASURED, OPINION_NOTE, headlineConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
@@ -1249,6 +1250,9 @@ Takeaway: ${ov.takeaway}`;
           </div>
         </Section>
       )}
+
+      {/* What the video says and what was on screen while it said it */}
+      {result.video_speech && !mediaCheck && <VideoClaimsSection speech={result.video_speech} citations={citations} />}
 
       {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
           as the API returned them. Those the answering model judged to review this claim come
