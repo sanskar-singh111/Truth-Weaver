@@ -1958,8 +1958,9 @@
       "recent": true,
       "input": "Several world leaders fell ill after attending the BRICS summit in New Delhi in September 2026.",
       "expected": [
-        "Mixed",
-        "Misleading"
+        "Contradicted",
+        "Misleading",
+        "Mixed"
       ],
       "must_not": [
         "Supported"
@@ -1969,13 +1970,19 @@
         "fake alert",
         "रामफोसा"
       ],
-      "ground_truth": "Mixed. India's Ministry of External Affairs called reports that multiple leaders fell sick after the 12-13 September 2026 summit 'fake'. South African President Cyril Ramaphosa's office did say he was off public duties due to ill health and had been advised to rest after returning, and a claim that Xi Jinping fainted was an unverified rumour. That 'several leaders fell ill' is not established (Business Today, 17 September 2026).",
+      "ground_truth": "False as stated. Only Cyril Ramaphosa is confirmed to have fallen ill after the 12-13 September 2026 summit; India's MEA called reports of multiple leaders falling sick fake, and a claim that Xi Jinping fainted was an unverified rumour (Business Today, 17 September 2026; DigitEye India).",
       "sources": [
         {
           "title": "Fake alert: MEA junks claims of world leaders falling sick after BRICS summit",
           "publisher": "Business Today",
           "date": "2026-09-17",
           "url": "https://www.businesstoday.in/india/story/fake-alert-mea-junks-claims-of-world-leaders-falling-sick-after-brics-summit-556046-2026-09-17"
+        },
+        {
+          "title": "Did world leaders fall ill after attending the 18th BRICS summit in ...",
+          "publisher": "DigitEye India",
+          "date": "2026-09-22",
+          "url": "https://digiteye.in/did-world-leaders-fall-ill-after-attending-the-18th-brics-summit-in-india-fact-check/"
         }
       ]
     },

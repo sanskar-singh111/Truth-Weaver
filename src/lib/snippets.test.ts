@@ -20,8 +20,8 @@ test("drops chains of share buttons", () => {
   const raw =
     "Share this via Bluesky Share this via Facebook Share this via X Share this via WhatsApp Share this via Email " +
     "Other ways to share Share this via LinkedIn Share this via Reddit Share this via Telegram Share this via Printer " +
-    "Police arrested two activists in Delhi on Monday.";
-  assert.equal(cleanSnippet(raw), "Police arrested two activists in Delhi on Monday.");
+    "Two shops reopened in Lakeview on Monday.";
+  assert.equal(cleanSnippet(raw), "Two shops reopened in Lakeview on Monday.");
   assert.equal(cleanSnippet("Share on Facebook Share on X The vote was held on Friday."), "The vote was held on Friday.");
 });
 

@@ -114,7 +114,7 @@ interface ItemResult {
   relevant_share: number | null;
   sources: ScoredSource[];
   // The Fact Check API's own list. Recorded, but not part of the retrieval scores above.
-  published_fact_checks: (ScoredSource & { textual_rating: string | null; addresses_claim: boolean | null })[];
+  published_fact_checks: (ScoredSource & { textual_rating: string | null; review_date: string | null; addresses_claim: boolean | null })[];
   // The query the server searched with. null with search_query_source "no search was run"
   // means the server had no claim or post text to search for; null with a null source means
   // the query could not be read from the log or the response.
@@ -496,6 +496,7 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   result.published_fact_checks = (Array.isArray(json.published_fact_checks) ? json.published_fact_checks : []).map((fc: any) => ({
     ...scoreSource(item.relevant_terms, fc, [fc?.claim_text]),
     textual_rating: textOrNull(fc?.textual_rating),
+    review_date: textOrNull(fc?.review_date),
     addresses_claim: typeof fc?.addresses_claim === "boolean" ? fc.addresses_claim : null,
   }));
 
