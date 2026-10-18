@@ -35,6 +35,8 @@ import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./s
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
+import { createMonthlyCounter } from "./server/monthlyCount";
+import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
   audioOutputFor,
   describeGroqLimits,
@@ -48,8 +50,11 @@ import {
   transcriptForModel,
   VIDEO_CLAIMS_MAX,
   SPEECH_MAX_VIDEO_SECONDS,
+  SHOWN_ARTICLE_NOT_FOUND,
   TRANSCRIBE_MODEL,
   type ClaimScreen,
+  type ShownArticle,
+  type VideoClaim,
   type GroqLimits,
   type VideoSpeech,
 } from "./server/videoSpeech";
@@ -878,6 +883,52 @@ const onDroppedDomain = (rawUrl: unknown): boolean => {
 const TAVILY_RESULTS_REQUESTED = 10;
 // Successful Tavily requests since the server started: one credit each
 let tavilyRequestCount = 0;
+// Successful Tavily requests this UTC month, saved next to the daily verification count. When it
+// reaches TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, a video's extra searches are skipped.
+const tavilyMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "tavily-usage.json"));
+const TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT = envMs("TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT", 800);
+// What Tavily's own usage endpoint reported when the server started; null when it was not read
+let tavilyReportedUsage: { search_credits: number | null; plan_credits: number | null; plan_limit: number | null; read_at: string } | null = null;
+
+/**
+ * Reads this key's usage from Tavily's /usage endpoint once, logs it, and raises this month's
+ * count to the search credits Tavily reports when that is higher (a basic search is one credit).
+ * Never throws.
+ */
+async function readTavilyUsage(): Promise<void> {
+  const key = tavilyPool.keys[0];
+  if (!key) return;
+  try {
+    const resp = await fetch("https://api.tavily.com/usage", { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(8_000) });
+    if (resp.status !== 200) {
+      console.warn(`[Usage] Tavily's usage endpoint answered HTTP ${resp.status}; this month's count stays at ${tavilyMonth.get().count}.`);
+      return;
+    }
+    const body: any = await resp.json();
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    tavilyReportedUsage = {
+      search_credits: num(body?.key?.search_usage) ?? num(body?.account?.search_usage),
+      plan_credits: num(body?.account?.plan_usage) ?? num(body?.key?.usage),
+      plan_limit: num(body?.account?.plan_limit) ?? num(body?.key?.limit),
+      read_at: new Date().toISOString(),
+    };
+    if (tavilyReportedUsage.search_credits !== null) tavilyMonth.raiseTo(tavilyReportedUsage.search_credits);
+    console.log(
+      `[Usage] Tavily reports for this billing cycle: ${tavilyReportedUsage.search_credits ?? "?"} search credit(s), ` +
+        `${tavilyReportedUsage.plan_credits ?? "?"} of ${tavilyReportedUsage.plan_limit ?? "?"} plan credits used. ` +
+        `This server's count for ${tavilyMonth.get().month}: ${tavilyMonth.get().count} (video searches stop at ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT}).`
+    );
+  } catch (err: any) {
+    console.warn(`[Usage] Tavily's usage endpoint was not read (${err?.message || err}).`);
+  }
+}
+
+/** Why a video's extra searches are skipped this month, or null when they may run */
+function videoSearchesRefused(): string | null {
+  const month = tavilyMonth.get();
+  if (month.count < TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT) return null;
+  return `This month's Tavily searches (${month.count}) have reached the limit of ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT} set for this server's video checks, so the video's extra searches were skipped.`;
+}
 
 /**
  * The sources to keep from search results, which arrive best first, up to maxResults:
@@ -953,8 +1004,10 @@ async function runTavilySearch(
         const data = await resp.json();
         const results = data.results || [];
         tavilyRequestCount++;
+        const month = tavilyMonth.add();
         console.log(
           `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : includeDomains ? "fact-checker sites search " : ""}request ${tavilyRequestCount} since the server started ` +
+            `(${month.count} in ${month.month}) ` +
             `returned ${results.length} result(s) for "${clipText(query, 80)}".`
         );
         const mapped = results.map((r: any, idx: number) => {
@@ -2803,6 +2856,97 @@ async function cutClaimFrames(video: DownloadedVideo, stage: SpeechStage): Promi
   const frames = cut.filter((f): f is ClaimFrame => Boolean(f));
   console.log(`[Speech] ${frames.length} of ${claims.length} claim frame(s) cut in ${secondsSince(startedAt)}s: ${frames.map((f) => `${f.id} at ${f.seconds.toFixed(1)}s`).join(", ") || "none"}.`);
   return frames;
+}
+
+// A headline read on screen needs this many words to be searched for
+const SHOWN_HEADLINE_MIN_WORDS = 3;
+const SHOWN_ARTICLE_SEARCH_RESULTS = 5;
+
+/**
+ * Searches for the article shown on screen at a claim (its headline and outlet), and, when a
+ * result matches (see matchShownArticle), reads its page with the usual page-read limits and
+ * its publication date. Sets claim.shown_article and returns the article as a source, or null.
+ * The screenshot is never a source: only the article the search finds is.
+ */
+async function searchShownArticle(claim: VideoClaim, postDate: string | null, deadlineAt: number): Promise<any | null> {
+  const shown = claim.shown_article as ShownArticle;
+  const query = [shown.headline, shown.outlet].filter(Boolean).join(" ");
+  shown.query = query;
+  const startedAt = Date.now();
+  const results = await runLiveWebSearch(query, SHOWN_ARTICLE_SEARCH_RESULTS, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
+  const match = matchShownArticle(shown.headline, shown.outlet, results);
+  if (!match) {
+    shown.status = "not_found";
+    shown.reason = `${SHOWN_ARTICLE_NOT_FOUND} The search for its headline${shown.outlet ? " and outlet" : ""} returned ${results.length} result(s), none with that headline${shown.outlet ? ` on ${shown.outlet}` : ""}.`;
+    console.log(`[Speech] Shown article for ${claim.id} not found in ${secondsSince(startedAt)}s for "${clipText(query, 100)}" (${results.length} result(s)).`);
+    return null;
+  }
+  shown.status = "found";
+  shown.url = String(match.url);
+  shown.title = match.title ?? null;
+  shown.publisher = match.publisher ?? null;
+  const source: any = { ...match, id: `${match.id}-sa`, shown_article_for: claim.id };
+  const read = await readPageHtml(shown.url, Math.min(PAGE_READ_TIMEOUT_MS, deadlineAt - Date.now()));
+  if (!("error" in read)) {
+    shown.page_read = true;
+    const excerpt = matchingExcerpt(read.html, claim.claim, null, String(match.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
+    if (excerpt) source.page_excerpt = excerpt;
+  }
+  const fromSearch = isoDay(match.date);
+  const fromPage = "error" in read ? null : readPublishedDate(read.html);
+  shown.published_date = fromSearch ?? fromPage;
+  shown.date_from = fromSearch ? "search" : fromPage ? "page" : null;
+  shown.days_before_post = daysBetween(shown.published_date, postDate);
+  if (shown.published_date) source.date = shown.published_date;
+  console.log(
+    `[Speech] Shown article for ${claim.id} found in ${secondsSince(startedAt)}s: ${shown.url}` +
+      ` | page ${shown.page_read ? `read${source.page_excerpt ? `, ${source.page_excerpt.length} chars of matching sentences` : ", no sentence matches the claim"}` : `not read (${"error" in read ? read.error : ""})`}` +
+      ` | published ${shown.published_date ?? "not stated"}${shown.date_from ? ` (from the ${shown.date_from})` : ""}` +
+      `${shown.days_before_post !== null ? `, ${shown.days_before_post} day(s) before the post` : ""}.`
+  );
+  return source;
+}
+
+/**
+ * The searches a video's claims add (see searchShownArticle): one for the first article shown
+ * on screen. Every claim with a headline on screen gets a shown_article entry saying what was
+ * done. Returns the sources found, each tagged with its claim. Skipped, with the reason on each
+ * claim, when this month's Tavily searches have reached their limit.
+ */
+async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<any[]> {
+  const refused = videoSearchesRefused();
+  const found: any[] = [];
+  let articleSearched = false;
+  for (const claim of speech.claims) {
+    const headline = claim.screen?.headline ?? null;
+    if (!headline) continue;
+    claim.shown_article = {
+      status: "not_searched",
+      headline,
+      outlet: claim.screen?.outlet ?? null,
+      query: null,
+      reason: null,
+      url: null,
+      title: null,
+      publisher: null,
+      published_date: null,
+      date_from: null,
+      days_before_post: null,
+      page_read: false,
+      source_number: null,
+      says_claim: null,
+      older_than_presented: null,
+    };
+    if (headline.split(/\s+/).length < SHOWN_HEADLINE_MIN_WORDS) claim.shown_article.reason = "The headline read on screen is too short to search for.";
+    else if (refused) claim.shown_article.reason = refused;
+    else if (articleSearched) claim.shown_article.reason = "Only one shown article is searched for per video.";
+    else {
+      articleSearched = true;
+      const source = await searchShownArticle(claim, postDate, deadlineAt);
+      if (source) found.push(source);
+    }
+  }
+  return found;
 }
 
 /**
@@ -5300,6 +5444,13 @@ async function verifyClaimCascade(
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
   const captionQuery = captionText && runSearch && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
+  // The searches the video's claims add run next to the main ones (see runVideoSearches)
+  const postDay = isoDay(unfurled?.publishedDate);
+  const videoSearchWork: Promise<any[]> =
+    speechForQuery && runSearch ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
+      console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
+      return [];
+    }) : Promise.resolve([]);
   const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
@@ -5484,6 +5635,18 @@ async function verifyClaimCascade(
   // the mainstream fallback and of the caption search
   const keptSources = assembled.kept;
   const addedSources = [...assembled.added, ...captionAdded];
+  // Then what the video's searches found, on top as well. A result already listed is not added
+  // twice: the listed source is tagged with the video claim instead.
+  for (const found of await videoSearchWork) {
+    const listed = [...keptSources, ...addedSources].find((s) => isSameSource(s, found));
+    if (listed) {
+      if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
+      if (found.page_excerpt && !listed.page_excerpt) listed.page_excerpt = found.page_excerpt;
+      if (found.date && !listed.date) listed.date = found.date;
+    } else {
+      addedSources.push(found);
+    }
+  }
   const liveSources = [...keptSources, ...addedSources];
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
@@ -5511,7 +5674,8 @@ async function verifyClaimCascade(
       : relevance
       ? isRelevantResult(r, relevance)
       : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim);
-  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, isAboutClaim, deadline);
+  // A shown article's page was read by its own search, so it does not take one of these reads
+  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, (r) => !r.shown_article_for && isAboutClaim(r), deadline);
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"
@@ -6453,6 +6617,7 @@ async function startServer() {
   const app = express();
   const isProduction = process.env.NODE_ENV === "production";
   void removeStaleTempFiles();
+  void readTavilyUsage();
   app.disable("x-powered-by");
 
   // Behind a hosting proxy, req.ip is the proxy's address unless Express is told to trust it.
@@ -6561,6 +6726,9 @@ async function startServer() {
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
+      // This server's Tavily searches this month, the limit for video searches, and what
+      // Tavily's own usage endpoint reported at start (null when it was not read)
+      tavily_month: { ...tavilyMonth.get(), video_search_limit: TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, tavily_reported: tavilyReportedUsage },
     });
   });
 

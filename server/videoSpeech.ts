@@ -195,7 +195,36 @@ export interface VideoClaim {
   // What the visual notes read on that frame; null when it was not read (see screen_note)
   screen: ClaimScreen | null;
   screen_note: string | null;
+  // The article shown on screen at the claim; null when no headline was read there
+  shown_article: ShownArticle | null;
 }
+
+// An article or headline shown on screen, and what a search found for it (see server/shownArticle.ts)
+export interface ShownArticle {
+  // "found": a search result matches the headline and outlet. "not_found": it was searched
+  // for and nothing matched. "not_searched": see reason.
+  status: "found" | "not_found" | "not_searched";
+  headline: string;
+  outlet: string | null;
+  query: string | null;
+  reason: string | null;
+  url: string | null;
+  title: string | null;
+  publisher: string | null;
+  // As the search result or the page states it (YYYY-MM-DD), and where it was read
+  published_date: string | null;
+  date_from: "search" | "page" | null;
+  // Days from the article's date to the post's; null when either is not known
+  days_before_post: number | null;
+  page_read: boolean;
+  // The article's number among the sources the answering model was shown; null when not shown
+  source_number: number | null;
+  // The answering model's reading of the article against the claim; null when it gave none
+  says_claim: "yes" | "partly" | "no" | "unclear" | null;
+  older_than_presented: "yes" | "no" | "unclear" | null;
+}
+
+export const SHOWN_ARTICLE_NOT_FOUND = "The article shown in the video was not found.";
 
 // The text on screen at a claim, as the visual notes read it, each field exactly as written
 export interface ClaimScreen {
@@ -249,6 +278,7 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       frame_seconds: null,
       screen: null,
       screen_note: null,
+      shown_article: null,
     });
   }
   return claims;
