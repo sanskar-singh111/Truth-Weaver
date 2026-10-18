@@ -214,6 +214,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
           ? "NOT SEARCHED"
           : searchStatus === "not_configured"
           ? "NOT CONFIGURED"
+          : searchStatus === "limit_reached"
+          ? "LIMIT USED UP"
           : "NOTHING RETRIEVED",
       statusColor: searchResultCount > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
@@ -225,6 +227,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
           ? "No web search was run: no Tavily or SerpAPI key is configured."
           : searchStatus === "no_results"
           ? "The web search ran but returned nothing (or failed)."
+          : searchStatus === "limit_reached"
+          ? "Search limit is used up this month: Tavily and SerpAPI have no searches left, so nothing was searched."
           : "No search results were retrieved for this request.",
       telemetry: [
         { label: "Results retrieved", value: String(searchResultCount) },

@@ -321,7 +321,8 @@ export interface VideoSpeech {
 // Live web search (Tavily / SerpAPI) for this request
 export interface SearchGrounding {
   // ok: results came back. no_results: the search ran and returned nothing (or failed).
-  status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | null;
+  // limit_reached: nothing was searched because every provider's monthly quota is used up.
+  status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached" | null;
   // Every query the search was run with: one, or two when a second search was needed
   queries?: string[];
   retrieved_count: number;

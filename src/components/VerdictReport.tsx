@@ -629,7 +629,9 @@ Takeaway: ${ov.takeaway}`;
               {mediaCheck
                 ? `No claim was submitted with this ${result.is_video ? "video" : "image"}, so there was nothing to verify. These are automated sensor results and file metadata, not a verdict.`
                 : noEvidence
-                ? "No evidence could be retrieved for this claim, so no model was asked."
+                ? result.grounding?.status === "limit_reached"
+                  ? "Search limit is used up this month, so no evidence could be retrieved and no model was asked."
+                  : "No evidence could be retrieved for this claim, so no model was asked."
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
                 : adjustment

@@ -46,6 +46,7 @@ import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memoryS
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, searchCacheKey } from "./server/searchCache";
+import { createSearchQuota, hedgedSearch, isQuotaError, SEARCH_LIMIT_USED_UP, verdictUnderSearchLimit } from "./server/webSearch";
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
@@ -940,6 +941,18 @@ async function readTavilyUsage(): Promise<void> {
   }
 }
 
+// The number of Tavily searches the plan allows a month: TAVILY_PLAN_MONTHLY_CREDITS when it is
+// set, else what Tavily's usage endpoint reported at start, else 1000 (the free plan)
+const TAVILY_PLAN_SET = String(process.env.TAVILY_PLAN_MONTHLY_CREDITS ?? "").trim() !== "";
+const TAVILY_PLAN_MONTHLY_CREDITS = envMs("TAVILY_PLAN_MONTHLY_CREDITS", 1000);
+// Which providers have used up their monthly quota (see server/webSearch.ts): Tavily when it
+// answers 432 or 433 or this month's count reaches the plan's size, SerpAPI when it says the
+// account has run out of searches. Searches then go to the other one, or nowhere.
+const searchQuota = createSearchQuota({
+  tavilyCount: () => tavilyMonth.get().count,
+  tavilyPlanSize: () => (TAVILY_PLAN_SET ? TAVILY_PLAN_MONTHLY_CREDITS : tavilyReportedUsage?.plan_limit ?? TAVILY_PLAN_MONTHLY_CREDITS),
+});
+
 /** Why a video's extra searches are skipped this month, or null when they may run */
 function videoSearchesRefused(): string | null {
   const month = tavilyMonth.get();
@@ -964,6 +977,8 @@ interface SearchOutcome {
   results: any[];
   // Why there are no results, when a call failed; null when the provider answered
   error: string | null;
+  // true when the provider said its quota for the month is used up (see server/webSearch.ts)
+  quotaUsedUp?: boolean;
 }
 
 async function runTavilySearch(
@@ -1055,6 +1070,10 @@ async function runTavilySearch(
         });
         searchCache.set(cacheKey, mapped);
         return { results: mapped, error: null };
+      } else if (isQuotaError("Tavily", resp.status, "")) {
+        await resp.body?.cancel().catch(() => {});
+        searchQuota.markUsedUp("Tavily", `Tavily answered HTTP ${resp.status} (the plan's usage limit is reached)`);
+        return { results: [], error: `HTTP ${resp.status}: the plan's usage limit is reached`, quotaUsedUp: true };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
         attempts++;
@@ -1135,6 +1154,9 @@ async function runSerpApiSearch(
         });
         searchCache.set(cacheKey, mapped);
         return { results: mapped, error: null };
+      } else if (resp.status === 429 && isQuotaError("SerpAPI", resp.status, await resp.text().catch(() => ""))) {
+        searchQuota.markUsedUp("SerpAPI", "SerpAPI answered HTTP 429: the account has run out of searches");
+        return { results: [], error: "HTTP 429: the account has run out of searches", quotaUsedUp: true };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
         attempts++;
@@ -1197,30 +1219,18 @@ function mergeSearchResults(first: any[], second: any[], maxResults: number): an
 }
 
 /**
- * Live web search, Tavily first with SerpAPI as a hedge. SerpAPI is started only if Tavily
- * fails, returns too few results, or is still silent after SEARCH_HEDGE_DELAY_MS. Whichever
- * provider returns results first is used; the other is merged in only if it finishes within
- * SEARCH_GRACE_MS. `timeoutMs` is the time this step may use, derived from the request budget.
+ * Live web search, Tavily first with SerpAPI as a hedge (see hedgedSearch in
+ * server/webSearch.ts). SerpAPI is started only if Tavily is not usable (no key, or its quota
+ * used up), fails, returns too few results, or is still silent after SEARCH_HEDGE_DELAY_MS.
+ * Whichever provider returns results first is used; the other is merged in only if it finishes
+ * within SEARCH_GRACE_MS. With both quotas used up nothing is searched and the list is empty
+ * (see searchQuota). `timeoutMs` is the time this step may use, derived from the request budget.
  */
 async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: number): Promise<any[]> {
   const hasTavily = tavilyPool.hasKeys();
   const hasSerp = serpApiPool.hasKeys();
   if (!hasTavily && !hasSerp) return [];
 
-  const startedAt = Date.now();
-  const deadlineAt = startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs);
-  const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
-  const sleep = (ms: number) => new Promise<null>((resolve) => setTimeout(() => resolve(null), ms));
-
-  type Settled = SearchOutcome & { provider: "Tavily" | "SerpAPI"; took: string };
-  const cancelTavily = new AbortController();
-  const cancelSerp = new AbortController();
-  const startTavily = (): Promise<Settled> =>
-    runTavilySearch(query, TAVILY_RESULTS_REQUESTED, deadlineAt, cancelTavily.signal).then((o) => ({ ...o, provider: "Tavily", took: elapsed() }));
-  const startSerp = (): Promise<Settled> =>
-    runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancelSerp.signal).then((o) => ({ ...o, provider: "SerpAPI", took: elapsed() }));
-  const describe = (r: Settled) =>
-    r.error && r.results.length === 0 ? `${r.provider} failed (${r.error}) at ${r.took}` : `${r.provider} returned ${r.results.length} result(s) in ${r.took}`;
   // Duplicates out, then the sources to keep (see selectSearchSources). The kept list is logged.
   const keep = (first: any[], second: any[]): any[] => {
     const all = mergeSearchResults(first, second, first.length + second.length);
@@ -1232,57 +1242,27 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
     );
     return kept;
   };
-
-  if (!hasTavily) {
-    const serp = await startSerp();
-    console.log(`[Search] Used SerpAPI because no Tavily key is configured. ${describe(serp)}.`);
-    return keep(serp.results, []);
-  }
-
-  const tavilyCall = startTavily();
-  const early = await Promise.race([tavilyCall, sleep(SEARCH_HEDGE_DELAY_MS)]);
-
-  if (early) {
-    // Tavily settled within the hedge delay
-    if (early.results.length >= SEARCH_MIN_RESULTS || !hasSerp) {
-      console.log(`[Search] Used Tavily only. ${describe(early)}; SerpAPI ${hasSerp ? "was not called" : "has no key"}.`);
-      return keep(early.results, []);
+  const outcome = await hedgedSearch(
+    {
+      name: "Tavily",
+      configured: hasTavily,
+      call: (deadlineAt, cancel) => runTavilySearch(query, TAVILY_RESULTS_REQUESTED, deadlineAt, cancel),
+    },
+    {
+      name: "SerpAPI",
+      configured: hasSerp,
+      call: (deadlineAt, cancel) => runSerpApiSearch(query, SEARCH_RESULTS_PER_PROVIDER, deadlineAt, cancel),
+    },
+    {
+      timeoutMs: Math.min(SEARCH_TIMEOUT_MS, timeoutMs),
+      hedgeDelayMs: SEARCH_HEDGE_DELAY_MS,
+      graceMs: SEARCH_GRACE_MS,
+      minResults: SEARCH_MIN_RESULTS,
+      quota: searchQuota,
+      log: (line) => console.log(line),
     }
-    const why = early.error && early.results.length === 0 ? `Tavily failed (${early.error})` : `Tavily returned only ${early.results.length} result(s)`;
-    console.log(`[Search] Starting SerpAPI at ${elapsed()} because ${why}.`);
-    const serp = await startSerp();
-    console.log(`[Search] Used ${early.results.length > 0 ? "Tavily + SerpAPI" : "SerpAPI"}. ${describe(serp)}.`);
-    return keep(early.results, serp.results);
-  }
-
-  // Tavily is still silent after the hedge delay
-  if (!hasSerp) {
-    const tavily = await tavilyCall;
-    console.log(`[Search] Used Tavily only (no SerpAPI key to hedge with). ${describe(tavily)}.`);
-    return keep(tavily.results, []);
-  }
-  console.log(`[Search] Starting SerpAPI at ${elapsed()} because Tavily has not answered yet.`);
-  const serpCall = startSerp();
-  const first = await Promise.race([tavilyCall, serpCall]);
-  const otherCall = first.provider === "Tavily" ? serpCall : tavilyCall;
-  const otherName = first.provider === "Tavily" ? "SerpAPI" : "Tavily";
-  const cancelOther = first.provider === "Tavily" ? cancelSerp : cancelTavily;
-
-  if (first.results.length === 0) {
-    // The first to settle had nothing, so the other one is the only hope
-    const second = await otherCall;
-    console.log(`[Search] ${describe(first)}. Used ${second.provider}. ${describe(second)}.`);
-    return keep(second.results, []);
-  }
-
-  const second = await Promise.race([otherCall, sleep(SEARCH_GRACE_MS)]);
-  if (!second) {
-    cancelOther.abort();
-    console.log(`[Search] Used ${first.provider} only. ${describe(first)}; ${otherName} did not finish within the ${SEARCH_GRACE_MS / 1000}s grace period and was dropped.`);
-    return keep(first.results, []);
-  }
-  console.log(`[Search] Used ${first.provider}${second.results.length > 0 ? ` + ${second.provider}` : " only"}. ${describe(first)}; ${describe(second)} (within the grace period).`);
-  return keep(first.results, second.results);
+  );
+  return keep(outcome.first, outcome.second);
 }
 
 /**
@@ -1292,6 +1272,11 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
  */
 async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults: number, timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
+  const usedUp = searchQuota.usedUp("Tavily");
+  if (usedUp) {
+    console.warn(`[Search] No Tavily news search: ${usedUp}.`);
+    return [];
+  }
   const startedAt = Date.now();
   const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, { news: window });
   if (outcome.error && outcome.results.length === 0) {
@@ -1317,6 +1302,11 @@ const MAX_SOURCES_IN_ALL = 10;
  */
 async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
+  const usedUp = searchQuota.usedUp("Tavily");
+  if (usedUp) {
+    console.warn(`[Search] No caption search: ${usedUp}.`);
+    return [];
+  }
   const startedAt = Date.now();
   const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
     includeDomains: FACT_CHECK_DOMAINS,
@@ -3430,7 +3420,8 @@ function sourcesByNumber(modelSources: unknown, citations: Citation[]): unknown 
 }
 
 // ok: results came back. no_results: the search ran and returned nothing (or failed).
-type WebSearchStatus = "ok" | "no_results" | "not_configured" | "skipped_no_claim_text";
+// "limit_reached": nothing came back because every configured provider has used up its quota this month
+type WebSearchStatus = "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached";
 
 // A 0-100 score only when one was actually supplied; never a stand-in number
 function percentOrNull(value: unknown): number | null {
@@ -3675,10 +3666,20 @@ function formatVerificationResponse(
   const mediaCheckOnly = requestHasMedia && extras.hasClaimText === false;
   if (mediaCheckOnly) reportedVerdict.verdict_label = "Unverified";
 
+  // With every search provider's quota used up, nothing was searched, so no verdict is
+  // decisive: a decisive answer (resting on a published fact-check alone, say) is shown as
+  // Unverified, and the response says why
+  let verdictAdjustment: { original_verdict: string; reason: string } | null = null;
+  const underLimit = verdictUnderSearchLimit(reportedVerdict.verdict_label, extras.searchStatus);
+  if (underLimit) {
+    verdictAdjustment = { original_verdict: reportedVerdict.verdict_label, reason: underLimit.reason };
+    console.warn(`[Evidence] Verdict changed from ${reportedVerdict.verdict_label} to Unverified: ${SEARCH_LIMIT_USED_UP}.`);
+    reportedVerdict.verdict_label = underLimit.label;
+  }
+
   // Evidence rule: a decisive verdict must cite at least one source that is not social media.
   // The prompt asks for this; this check enforces it. A verdict that fails is shown as
   // Unverified, and the response says what the model originally answered and why it changed.
-  let verdictAdjustment: { original_verdict: string; reason: string } | null = null;
   // What the model saw in attached media carries no number, so a verdict resting on it alone
   // (with no source cited) fails here too (see server/evidenceRule.ts).
   const breach = extras.answeredBy ? evidenceRuleBreach(reportedVerdict.verdict_label, data, extras.evidenceGiven?.citations ?? []) : null;
@@ -5895,6 +5896,11 @@ async function verifyClaimCascade(
     ? "not_configured"
     : searchResults.length > 0 || liveSources.length > 0
     ? "ok"
+    : searchQuota.allUsedUp([
+        { name: "Tavily", configured: tavilyPool.hasKeys() },
+        { name: "SerpAPI", configured: serpApiPool.hasKeys() },
+      ])
+    ? "limit_reached"
     : "no_results";
 
   // Search results as prompt text. Each snippet is capped: a search API can return pages of
@@ -6260,6 +6266,7 @@ async function verifyClaimCascade(
       no_results: "ran and returned nothing",
       not_configured: "is not configured (no Tavily or SerpAPI key)",
       skipped_no_claim_text: "was not run because the request had no claim text or post text",
+      limit_reached: `was not run: ${SEARCH_LIMIT_USED_UP} (Tavily and SerpAPI)`,
     };
     const describeFactCheck: Record<FactCheckLookup["status"], string> = {
       found: "found entries",
@@ -6279,6 +6286,7 @@ async function verifyClaimCascade(
       no_results: "वेब खोज की गई, पर कोई नतीजा नहीं मिला।",
       not_configured: "वेब खोज सेट नहीं है (Tavily या SerpAPI की कोई API key नहीं है)।",
       skipped_no_claim_text: "वेब खोज नहीं की गई, क्योंकि अनुरोध में दावे या पोस्ट का कोई पाठ नहीं था।",
+      limit_reached: `वेब खोज नहीं की गई: इस महीने की खोज सीमा पूरी हो चुकी है (${SEARCH_LIMIT_USED_UP})।`,
     };
     const factCheckInHindi: Record<FactCheckLookup["status"], string> = {
       found: "Fact Check API में प्रविष्टियाँ मिलीं।",
