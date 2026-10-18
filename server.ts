@@ -26,7 +26,7 @@ import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTe
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
-import { captionQueryText } from "./server/captionQuery";
+import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { matchingExcerpt } from "./server/pageExcerpt";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
@@ -1323,9 +1323,10 @@ function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFact
 }
 
 // A result of a search after the first one (news, Hindi or "fact check", mainstream fallback).
-// The first search, a second reading's search, the English search of a Devanagari claim and
-// the caption search all run at the start, and count as the first search.
-const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m)$/.test(String(source.id ?? ""));
+// The first search, a second reading's search and the English search of a Devanagari claim all
+// run at the start, and count as the first search. A caption-search result (id ending "-c")
+// counts as an extra one: it comes first only when it is relevant (see verifyClaimCascade).
+const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m|c)$/.test(String(source.id ?? ""));
 // Results of the mainstream fallback added on top of what the other searches kept (see
 // assembleSources in server/sourceOrder.ts), so a model sees up to 6 + 2 sources
 const MAINSTREAM_FALLBACK_MAX_ADDED = 2;
@@ -4154,7 +4155,7 @@ Most posts checked here come from people in India. When a name could mean someth
 
 "neutral_query" and "neutral_query_hi": the same event as a reporter would search for it before knowing whether the claim is true, at most 8 words each: the anchors, then neutral words for what happened. Leave out the claimed outcome (shot, killed, dead, arrested, booked, and the like) and any month, year or date. "neutral_query" is in English. "neutral_query_hi" is in Hindi (Devanagari), with place and person names as Hindi news writes them and organisation and brand names kept in English letters. Example: for a post claiming that a bank manager in Indore was murdered by a colleague, write "Indore bank manager colleague attack" and "इंदौर बैंक मैनेजर सहकर्मी हमला".
 
-"india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a protest in Delhi, an Indian YouTuber, a ministry, a party). When unsure, true.
+"india_related": true when the text mentions Indian people, places, organisations, government bodies, political parties or events (a festival in Pune, an Indian YouTuber, a ministry, a party). When unsure, true.
 
 "hindi_keywords": always given, whatever india_related is. Keywords for a Hindi news search, in Devanagari script, except that organisation and brand names stay in English letters: the anchors as Hindi news writes them, then two or three topic nouns from the text, then the month and year given under "Posted", in Hindi. Nouns and names only: no verbs, no particles, and no outcome words such as arrested, booked, charged, convicted or sentenced, even when the text uses them. Example: for a post saying a Mumbai builder, Ramesh Shah, was arrested over a mall fire, posted in March 2026, write "रमेश शाह मुंबई मॉल आग मार्च 2026".`;
 
@@ -4720,8 +4721,8 @@ async function verifyClaimCascade(
   // server/captionQuery.ts): a fact-check of a viral clip quotes its caption, which a query
   // written about the event may not match. Those words go to the Fact Check API next to the
   // query, and, with "fact check" added, to a Tavily search of fact-checkers' sites only.
-  // That search runs at the start with the first search, so its results count as the first
-  // search's when they are put in order.
+  // Its results come first when they quote the post or pass the relevance check, and are
+  // ranked with the extra searches' results otherwise.
   const captionText =
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
   const captionQuery = captionText && runSearch && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
@@ -4768,6 +4769,11 @@ async function verifyClaimCascade(
     );
   }
   const isCaptionResult = (r: any) => String(r.id ?? "").endsWith("-c");
+  // A caption-search result that quotes the post (see quotesCaption) is relevant whatever
+  // language it is in; one that neither quotes it nor passes the relevance check is ranked
+  // with the extra searches' results, and does not count towards the searches below
+  const quotesPost = (r: any) => isCaptionResult(r) && Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string);
+  const captionCounts = (r: any) => !isCaptionResult(r) || quotesPost(r) || (relevance ? isRelevantResult(r, relevance) : false);
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
@@ -4792,9 +4798,9 @@ async function verifyClaimCascade(
     // claim, else the first query plus "fact check". The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
-    // A caption-search result counts only when it passes the relevance check: those sites
-    // have fact-checks of many other captions
-    const onTopic = (r: any) => isNotSocial(r) && (relevance ? isRelevantResult(r, relevance) : !isCaptionResult(r));
+    // A caption-search result counts only when it is relevant (see captionCounts): those
+    // sites have fact-checks of many other captions
+    const onTopic = (r: any) => isNotSocial(r) && (relevance ? isRelevantResult(r, relevance) || quotesPost(r) : captionCounts(r));
     let usable = firstSearchResults.filter(onTopic).length;
     const counted = relevance
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
@@ -4851,8 +4857,8 @@ async function verifyClaimCascade(
   // apart, and at most MAINSTREAM_FALLBACK_MAX_ADDED of them go on top of what the other
   // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
-  // As above, a caption-search result counts only when it passes the relevance check
-  const countsAsMainstream = (r: any) => mainstream(r) && (!isCaptionResult(r) || (relevance ? isRelevantResult(r, relevance) : false));
+  // As above, a caption-search result counts only when it is relevant
+  const countsAsMainstream = (r: any) => mainstream(r) && captionCounts(r);
   let mainstreamResults: any[] = [];
   if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(countsAsMainstream)) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
@@ -4862,7 +4868,7 @@ async function verifyClaimCascade(
     if (newsQuery && deadline - Date.now() > 0) {
       console.log(
         `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept` +
-          `${searchResults.some(isCaptionResult) ? "; caption-search results that fail the relevance check do not count" : ""}). ` +
+          `${searchResults.some(isCaptionResult) ? "; caption-search results that are not relevant do not count" : ""}). ` +
           `Tavily news search (${describeNewsWindow(window)}) for: "${newsQuery}"`
       );
       searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(window)}]`);
@@ -4885,7 +4891,12 @@ async function verifyClaimCascade(
   // check first, then failing first-search results, then failing extra-search results, each
   // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
-  const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
+  // Without anchors there is no relevance check, except that a caption-search result must quote the post
+  const passesRelevance = relevance
+    ? (r: any) => isRelevantResult(r, relevance) || quotesPost(r)
+    : searchResults.some(isCaptionResult)
+    ? captionCounts
+    : null;
   const notAFactCheck = (s: any) => {
     const duplicate = factCheckKeys.has(urlKey(s.url));
     if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
@@ -4909,7 +4920,7 @@ async function verifyClaimCascade(
       return id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
     };
     const describe = (r: any, i: number) =>
-      `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${passesRelevance ? (passesRelevance(r) ? ", relevant" : "") : ""})`;
+      `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${relevance && passesRelevance?.(r) ? ", relevant" : ""}${quotesPost(r) ? ", quotes the post" : ""})`;
     console.log(
       `[Search] Source order for the model: ${liveSources.map(describe).join(" | ") || "none"}` +
         (assembled.leftOut.length > 0 ? `; left out over the limit of ${keptSources.length}: ${assembled.leftOut.map((r) => siteOf(r.url)).join(", ")}` : "") +

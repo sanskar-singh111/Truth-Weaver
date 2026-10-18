@@ -4,7 +4,7 @@
 //   1. results that pass it, in type order, then by search score;
 //   2. results that fail it and came from the first search, in type order, then by score;
 //   3. results that fail it and came from an extra search (news, Hindi, "fact check",
-//      mainstream fallback), in type order, then by score.
+//      caption search, mainstream fallback), in type order, then by score.
 // Without one: type order, then score.
 // Type order is fact-checker, official, news, other, social media. Within a group, results
 // with a search score come first, best first; results without one (SerpAPI gives none) follow

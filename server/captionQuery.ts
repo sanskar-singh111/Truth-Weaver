@@ -2,6 +2,8 @@
 // for a post with an image or video the caption is searched as it stands (on fact-checkers'
 // sites only, see server.ts), alongside the query the query writer gives.
 
+import { containsWord } from "./relevance";
+
 // About as many words as a fact-check quotes from a caption, and short enough for a search
 export const CAPTION_QUERY_MAX_WORDS = 15;
 // Fewer words than this are not worth a search of their own
@@ -28,4 +30,23 @@ export function captionQueryText(text: string): string | null {
     if (words.length >= CAPTION_QUERY_MAX_WORDS) break;
   }
   return words.length >= CAPTION_QUERY_MIN_WORDS ? words.join(" ") : null;
+}
+
+// Consecutive caption words a result must have to count as quoting the post
+export const CAPTION_QUOTE_RUN_WORDS = 4;
+
+/**
+ * True when `text` (a result's title and snippet) has CAPTION_QUOTE_RUN_WORDS consecutive words
+ * of the caption (all of it when it is shorter), as whole words, whatever the case. A
+ * fact-check of the post quotes it, in the post's own language, which the relevance check's
+ * English and Hindi names may not match.
+ */
+export function quotesCaption(text: string, caption: string): boolean {
+  const words = caption.split(" ").filter(Boolean);
+  const run = Math.min(CAPTION_QUOTE_RUN_WORDS, words.length);
+  if (run === 0) return false;
+  for (let i = 0; i + run <= words.length; i++) {
+    if (containsWord(text, words.slice(i, i + run).join(" "))) return true;
+  }
+  return false;
 }
