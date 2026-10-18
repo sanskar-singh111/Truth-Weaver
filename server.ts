@@ -13,7 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
+import { canTieMedia, evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -2812,6 +2812,8 @@ interface Citation {
   publisher: string | null;
   title: string | null;
   source_type: SourceType;
+  // Whether this source can tie a post's image or video to the event (see canTieMedia)
+  can_tie_media: boolean;
 }
 
 // The model returns the sources it relied on as { n, stance }. Replace each number with the
@@ -3113,11 +3115,14 @@ function formatVerificationResponse(
   // (see mediaTieBreach in server/evidenceRule.ts); without one it is shown as Unverified.
   const mediaBreach =
     extras.answeredBy && !breach
-      ? mediaTieBreach(reportedVerdict.verdict_label, data, extras.evidenceGiven?.citations ?? [], Boolean(extras.postPresentsMedia))
+      ? mediaTieBreach(reportedVerdict.verdict_label, data, Boolean(extras.postPresentsMedia), (n) =>
+          (extras.evidenceGiven?.citations ?? []).some((c) => c.number === n && c.source_type !== "social media" && c.can_tie_media)
+        )
       : null;
   if (mediaBreach) {
     const original = reportedVerdict.verdict_label;
-    const named = mediaBreach.named === null ? "" : ` (the source it named, [${mediaBreach.named}], is not a numbered source that can)`;
+    const named =
+      mediaBreach.named === null ? "" : ` (the source it named, [${mediaBreach.named}], is not about the claim or does not mention the image or video)`;
     verdictAdjustment = {
       original_verdict: original,
       reason: isMostlyDevanagari(extras.claimText ?? "")
@@ -5252,8 +5257,33 @@ async function verifyClaimCascade(
       snippet_chars: limits.snippetChars,
       // What each [n] in the model's answer refers to
       citations: [
-        ...search.map((src, i) => ({ number: i + 1, kind: "search", url: src.url, publisher: src.publisher, title: src.title ?? null, source_type: sourceTypeOf(src) })),
-        ...factChecks.map((fc, i) => ({ number: firstFactCheckNumber + i, kind: "fact_check", url: fc.url, publisher: fc.publisher, title: fc.title, source_type: classifySourceType(fc.url, true) })),
+        ...search.map((src, i) => ({
+          number: i + 1,
+          kind: "search",
+          url: src.url,
+          publisher: src.publisher,
+          title: src.title ?? null,
+          source_type: sourceTypeOf(src),
+          can_tie_media: canTieMedia({ text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, aboutClaim: isAboutClaim(src), quotesPost: quotesPost(src) }),
+        })),
+        ...factChecks.map((fc, i) => {
+          // A published fact-check is judged on its title and the claim it reviewed
+          const asResult = { title: fc.title ?? "", snippet: `${fc.claim_text ?? ""} ${fc.textual_rating ?? ""}` };
+          const text = `${asResult.title} ${asResult.snippet}`;
+          return {
+            number: firstFactCheckNumber + i,
+            kind: "fact_check",
+            url: fc.url,
+            publisher: fc.publisher,
+            title: fc.title,
+            source_type: classifySourceType(fc.url, true),
+            can_tie_media: canTieMedia({
+              text,
+              aboutClaim: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
+              quotesPost: Boolean(captionText) && quotesCaption(text, captionText as string),
+            }),
+          };
+        }),
       ],
     };
   };

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { citedSourceNumbers, evidenceRuleBreach, mediaTieBreach } from "./evidenceRule";
+import { canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia } from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -50,21 +50,35 @@ test("Unverified and Opinion are never breaches", () => {
   assert.equal(evidenceRuleBreach("Opinion", data, citations), null);
 });
 
-test("media rule: a Supported post with media needs a numbered source, not social media, that ties the media to the event", () => {
+test("media rule: a Supported post with media needs a source that can tie the media to the event", () => {
   const tied = (n: unknown) => ({ overall_verdict: { verdict_label: "Supported" }, media_tied_by: n });
-  // Source 2 (news) says the footage is from the event
-  assert.equal(mediaTieBreach("Supported", tied(2), citations, true), null);
-  // No source ties it: reports that the flood happened are not enough
-  assert.deepEqual(mediaTieBreach("Supported", tied(0), citations, true), { kind: "media_not_tied", named: null });
-  assert.deepEqual(mediaTieBreach("Supported", {}, citations, true), { kind: "media_not_tied", named: null });
-  // A social media post, or a number that was never given, does not count
-  assert.deepEqual(mediaTieBreach("Supported", tied(1), citations, true), { kind: "media_not_tied", named: 1 });
-  assert.deepEqual(mediaTieBreach("Supported", tied(9), citations, true), { kind: "media_not_tied", named: 9 });
-  assert.deepEqual(mediaTieBreach("Supported", tied("x"), citations, true), { kind: "media_not_tied", named: null });
+  const canTie = (n: number) => n === 2;
+  assert.equal(mediaTieBreach("Supported", tied(2), true, canTie), null);
+  // No source named, a source that cannot tie it, or something that is not a number
+  assert.deepEqual(mediaTieBreach("Supported", tied(0), true, canTie), { kind: "media_not_tied", named: null });
+  assert.deepEqual(mediaTieBreach("Supported", {}, true, canTie), { kind: "media_not_tied", named: null });
+  assert.deepEqual(mediaTieBreach("Supported", tied(1), true, canTie), { kind: "media_not_tied", named: 1 });
+  assert.deepEqual(mediaTieBreach("Supported", tied("x"), true, canTie), { kind: "media_not_tied", named: null });
 });
 
 test("media rule: only Supported verdicts of posts that present media are checked", () => {
-  assert.equal(mediaTieBreach("Contradicted", { media_tied_by: 0 }, citations, true), null);
-  assert.equal(mediaTieBreach("Unverified", { media_tied_by: 0 }, citations, true), null);
-  assert.equal(mediaTieBreach("Supported", { media_tied_by: 0 }, citations, false), null);
+  assert.equal(mediaTieBreach("Contradicted", { media_tied_by: 0 }, true, () => false), null);
+  assert.equal(mediaTieBreach("Unverified", { media_tied_by: 0 }, true, () => false), null);
+  assert.equal(mediaTieBreach("Supported", { media_tied_by: 0 }, false, () => false), null);
+});
+
+test("a source ties the media only when it is about the claim and mentions the media or quotes the post", () => {
+  const flood = "Floodwater reached the market in Lakeview on Monday, officials said.";
+  const footage = "Footage of floodwater in the Lakeview market was filmed on Monday, the city confirmed.";
+  assert.equal(canTieMedia({ text: footage, aboutClaim: true, quotesPost: false }), true);
+  // About the event, but says nothing of any image or video
+  assert.equal(canTieMedia({ text: flood, aboutClaim: true, quotesPost: false }), false);
+  // Quotes the post, about the claim
+  assert.equal(canTieMedia({ text: flood, aboutClaim: true, quotesPost: true }), true);
+  // Mentions a video, but is not about the claim
+  assert.equal(canTieMedia({ text: "A video of a parade in another town", aboutClaim: false, quotesPost: false }), false);
+  // Other languages, whole words only
+  assert.equal(mentionsMedia("बाज़ार में पानी का वीडियो सोमवार का है"), true);
+  assert.equal(mentionsMedia("المقطع يظهر السوق يوم الاثنين"), true);
+  assert.equal(mentionsMedia("The videographer's union met"), false);
 });

@@ -3,6 +3,8 @@
 // observation and carries no number, so it can describe the media but never by itself
 // carries a decisive verdict about a real-world event.
 
+import { containsWord } from "./relevance";
+
 // Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
 // nothing, so the citation rule must never turn it into "Unverified".
 export const DECISIVE_VERDICTS = ["Supported", "Contradicted", "Misleading", "Mixed"];
@@ -53,23 +55,46 @@ export function evidenceRuleBreach(
   return citations.length > 0 ? { kind: "nothing_cited" } : { kind: "no_sources" };
 }
 
+// Words that say a text is about an image or video, in English, Hindi and Arabic (the languages
+// the posts checked here are written in), each whole, without case
+const MEDIA_WORDS = [
+  "video", "videos", "clip", "clips", "footage", "photo", "photos", "photograph", "photographs", "image", "images",
+  "वीडियो", "फोटो", "तस्वीर", "तस्वीरें", "क्लिप", "फुटेज",
+  "فيديو", "الفيديو", "مقطع", "المقطع", "صورة", "الصورة", "صور", "الصور", "لقطات", "اللقطات",
+];
+
+/** True when the text mentions an image or video (see MEDIA_WORDS) */
+export function mentionsMedia(text: string): boolean {
+  return MEDIA_WORDS.some((word) => containsWord(text, word));
+}
+
+/**
+ * Whether a numbered source can tie a post's media to the event: it is about the claim (it
+ * passes the relevance check, or quotes the post) and its title, snippet or read page mentions
+ * the media or quotes the post. A source about the event that says nothing of any image or
+ * video cannot show that this one depicts it.
+ */
+export function canTieMedia(source: { text: string; aboutClaim: boolean; quotesPost: boolean }): boolean {
+  return source.aboutClaim && (source.quotesPost || mentionsMedia(source.text));
+}
+
 /**
  * The media rule, for a social post that presents an image or video as showing an event:
  * reports that the event happened do not support the post unless a source ties this media to
  * that event. The model names that source in "media_tied_by" (0 when none does). A "Supported"
- * verdict whose answer names no such source, or names one that is not among the numbered
- * sources or is social media, breaks the rule. null when the rule is kept or does not apply.
+ * verdict breaks the rule when the answer names no source, or names one that `canTie` refuses
+ * (not a numbered source, social media, or one canTieMedia rejects). null when the rule is
+ * kept or does not apply.
  */
 export function mediaTieBreach(
   verdictLabel: string,
   data: any,
-  citations: Array<{ number: number; source_type: string }>,
-  postPresentsMedia: boolean
+  postPresentsMedia: boolean,
+  canTie: (sourceNumber: number) => boolean
 ): { kind: "media_not_tied"; named: number | null } | null {
   if (!postPresentsMedia || verdictLabel !== "Supported") return null;
   const raw = Number(data?.media_tied_by);
   const named = Number.isInteger(raw) && raw > 0 ? raw : null;
-  const source = named === null ? undefined : citations.find((c) => c.number === named);
-  if (source && source.source_type !== "social media") return null;
+  if (named !== null && canTie(named)) return null;
   return { kind: "media_not_tied", named };
 }
