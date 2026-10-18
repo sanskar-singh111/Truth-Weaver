@@ -24,10 +24,15 @@ const PROVIDERS: Provider[] = [
         objects) for the search step. That model is told not to copy phone numbers, email addresses, street
         addresses, ID or account numbers or number plates, and before the notes are logged, used, saved or shown
         the server removes email addresses and any run of six or more digits (phone numbers, PIN codes, ID numbers),
-        so these personal details are left out of the notes. When no Groq key can be used, that model is also sent the text of a
+        so these personal details are left out of the notes. For a linked video whose speech is checked (see Groq), that
+        model is also sent up to three more frames, each cut at a moment the speaker makes a claim and labelled with
+        that line of the machine transcript, to read the headline, outlet or site name, date and slide text shown
+        on screen, under the same filter. The answering model is then sent those claims: their transcript lines,
+        times and the text read on screen. When no Groq key can be used, that model is also sent the text of a
         linked social post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s
         page gives them, the month it was posted, and those notes on its media), or of a long claim, to write the
-        search query, and a claim in Hindi to be translated into English for the search.
+        search query, and a claim in Hindi to be translated into English for the search; and when Groq does not
+        pick a video&apos;s claims, the video&apos;s machine transcript and the post&apos;s text, to pick them.
       </>
     ),
     terms: (
@@ -48,10 +53,14 @@ const PROVIDERS: Provider[] = [
     sent: (
       <>
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
-        readings). Groq is never sent a file. Groq&apos;s gpt-oss models are also sent the text of a linked social
+        readings, and a video&apos;s claims with their transcript lines and on-screen text). For a social post&apos;s
+        linked video of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
+        (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
+        the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to three factual claims from it. No other
+        file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
-        them, the month it was posted, and the notes Gemini wrote on what its image or video frames show, with phone numbers, email addresses and
-        street addresses left out), or of a
+        them, the month it was posted, the notes Gemini wrote on what its image or video frames show, with phone numbers, email addresses and
+        street addresses left out, and the claims picked from its video&apos;s transcript), or of a
         long claim, to write the search query, and Groq&apos;s smallest
         model a claim in Hindi to translate it into English for the search.
       </>
@@ -71,7 +80,8 @@ const PROVIDERS: Provider[] = [
     name: "OpenRouter (third model tier)",
     sent: (
       <>
-        When Gemini and Groq do not answer: the same text as above. An uploaded image, or the first image of a
+        When Gemini and Groq do not answer: the same text as above, a video&apos;s claims with their transcript lines
+        and on-screen text included. An uploaded image, or the first image of a
         linked social post, is sent to the models that accept images. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
       </>
     ),
@@ -103,7 +113,11 @@ const PROVIDERS: Provider[] = [
         outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
         the post or the claim, or the last 12 months. For a social post with an image or video, also the
         post&apos;s own first 15 words (links, @handles and hashtags taken out) with &ldquo;fact check&rdquo;
-        added, as a search of fact-checkers&apos; sites only.
+        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, a query for each
+        of up to two claims picked from its machine transcript, and the headline and outlet of an article shown on
+        screen, as read from a frame; email addresses and runs of six or more digits are taken out of these
+        queries first. The name and handle of the account that posted something are left out of queries unless the
+        claim is about that person.
       </>
     ),
     terms: (
@@ -291,7 +305,8 @@ export default function PrivacyPolicy() {
             while the request runs. Videos, and images that need converting, are written to a private temporary folder
             that is deleted when the request ends; anything left behind by a crash is deleted when the server next
             starts, once it is more than an hour old. Frames cut from linked videos, and a linked post&apos;s image while
-            it is scaled down, are handled the same way.
+            it is scaled down, are handled the same way, and so is a linked video downloaded for its speech check, with
+            the audio cut out of it: both are deleted when the request ends, also when it fails.
           </li>
         </ul>
       </LegalSection>
