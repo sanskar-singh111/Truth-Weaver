@@ -5,6 +5,7 @@
 //
 //   npm run eval
 //   npm run eval -- --only=t01,o01 --delay=5
+//   npm run eval -- --only=real   (a set name selects every item in that set; ids and sets can be mixed)
 //   npm run eval -- --limit=3
 //   npm run eval -- --compare=eval/results/2026-10-13_11-42.json   (also lists what changed since that run)
 //   npm run eval -- --sightengine   (allow a server that sends media to Sightengine)
@@ -45,7 +46,7 @@ const LOG_LINE = /^\[(Cascade|Search|FactCheck|Evidence|Unfurl|Tier [^\]]*)\]/;
 
 interface ClaimItem {
   id: string;
-  // "core" or "hard" from version 2 of the claims file on; absent in version 1
+  // "core", "hard" or "real" from version 2 of the claims file on; absent in version 1
   set?: string;
   tags?: string[];
   category: string;
@@ -152,7 +153,7 @@ function readArgs(argv: string[]) {
       continue;
     }
     const match = arg.match(/^--(only|limit|delay|compare)=(.+)$/);
-    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01, --limit=<n>, --delay=<seconds>, --compare=<results file> or --sightengine.`);
+    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file> or --sightengine.`);
     const [, name, value] = match;
     if (name === "compare") {
       args.compare = value.trim();
@@ -182,9 +183,10 @@ function loadItems(only: string[] | null, limit: number | null): ClaimItem[] {
 
   let items = all;
   if (only) {
-    const unknown = only.filter((id) => !all.some((item) => item.id === id));
-    if (unknown.length > 0) fail(`--only names ids that are not in ${CLAIMS_FILE}: ${unknown.join(", ")}`);
-    items = all.filter((item) => only.includes(item.id));
+    // Each name is an item id or a set name
+    const unknown = only.filter((name) => !all.some((item) => item.id === name || item.set === name));
+    if (unknown.length > 0) fail(`--only names ids or sets that are not in ${CLAIMS_FILE}: ${unknown.join(", ")}`);
+    items = all.filter((item) => only.includes(item.id) || (item.set !== undefined && only.includes(item.set)));
   }
   return limit ? items.slice(0, limit) : items;
 }
@@ -577,11 +579,19 @@ function summarize(results: ItemResult[]) {
     engines[engine] = (engines[engine] ?? 0) + 1;
   }
   const withFactChecks = results.filter((r) => r.published_fact_checks.length > 0);
+  // Each set as its own group: how many items passed, missed, were harmful, or got no answer
+  const outcomesBySet: Record<string, { items: number; correct: number; misses: number; harmful: number; errors: number; timeouts: number }> = {};
+  for (const set of new Set(results.map((r) => r.set))) {
+    const rows = results.filter((r) => r.set === set);
+    const count = (outcome: Outcome) => rows.filter((r) => r.result === outcome).length;
+    outcomesBySet[set] = { items: rows.length, correct: count("pass"), misses: count("miss"), harmful: count("harmful"), errors: count("error"), timeouts: count("timeout") };
+  }
 
   return {
     items: results.length,
     pass_rate: rate(results),
     pass_rate_by_set: groupBy("set"),
+    outcomes_by_set: outcomesBySet,
     pass_rate_by_tag: byTag,
     pass_rate_by_category: groupBy("category"),
     pass_rate_by_lang: groupBy("lang"),
@@ -628,6 +638,11 @@ function printSummary(summary: ReturnType<typeof summarize>) {
     for (const [name, r] of Object.entries(groups)) console.log(`  ${name.padEnd(18)} ${rateText(r)}`);
   };
   group("Pass rate by set:", summary.pass_rate_by_set);
+  console.log("Outcomes by set:");
+  for (const [name, o] of Object.entries(summary.outcomes_by_set)) {
+    const failed = o.errors + o.timeouts > 0 ? `, ${o.errors} error(s), ${o.timeouts} timeout(s)` : "";
+    console.log(`  ${name.padEnd(18)} ${o.correct} correct, ${o.misses} miss(es), ${o.harmful} harmful of ${o.items}${failed}`);
+  }
   group("Pass rate by tag:", summary.pass_rate_by_tag);
   group("Pass rate by category:", summary.pass_rate_by_category);
   group("Pass rate by language:", summary.pass_rate_by_lang);

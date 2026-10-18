@@ -14,7 +14,8 @@
   "no_evidence_rule": "Contradicted needs a source that addresses the claim's core. If nothing addresses it, the honest label is Unverified.",
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
-    "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model."
+    "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model.",
+    "real": "15 real-world items from September and October 2026, each checked by a published fact-check or news report: two X video posts (URL inputs), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim."
   },
   "items": [
     {
@@ -1444,6 +1445,571 @@
           "publisher": "The Quint",
           "date": "2026-09-05",
           "url": "https://www.thequint.com/news/breaking-news/vhp-bars-muslims-garba-dandiya-maharashtra-guidelines"
+        }
+      ]
+    },
+    {
+      "id": "r01",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "old_video",
+        "protest"
+      ],
+      "lang": "hi",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2108689219971686906",
+      "expected": [
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "lovely professional university",
+        "lpu",
+        "लवली प्रोफेशनल"
+      ],
+      "ground_truth": "Misleading. The clip of young people carrying bags was first posted on 28 September 2026 and shows students leaving Lovely Professional University after classes were suspended over campus unrest. It does not show protesters arriving for the October 2026 protests against CEC Gyanesh Kumar (BOOM, 10 October 2026).",
+      "sources": [
+        {
+          "title": "Old Videos From July 20 CJP Protest Falsely Shared As Recent Protest",
+          "publisher": "BOOM",
+          "date": "2026-10-10",
+          "url": "https://www.boomlive.in/fact-check/old-videos-from-july-20-cjp-protest-falsely-shared-as-recent-protest-32351"
+        }
+      ]
+    },
+    {
+      "id": "r02",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "ai_media",
+        "conflict"
+      ],
+      "lang": "ar",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2108220446525247578",
+      "expected": [
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "ai-generated",
+        "ai generated",
+        "full fact"
+      ],
+      "ground_truth": "Misleading. Houthi attacks on King Khalid International Airport in Riyadh were real (8, 10 and 11 October 2026), but this clip of a plane being hit and exploding is AI-generated: a vehicle behind the wing shrinks and folds into debris, and Meta's AI detection flagged it (Full Fact, 15 October 2026).",
+      "sources": [
+        {
+          "title": "AI video of plane at Riyadh airport exploding circulates online",
+          "publisher": "Full Fact",
+          "date": "2026-10-15",
+          "url": "https://fullfact.org/conflict/ai-video-riyadh-airport-plane-exploding/"
+        }
+      ]
+    },
+    {
+      "id": "r03",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "video_claim",
+        "protest",
+        "misidentified_person"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "A video shows a male Congress worker attacking a female Delhi Police officer during the protest against the CEC.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "ritu barala",
+        "रितु बराला"
+      ],
+      "ground_truth": "False. The video shows a scuffle between NSUI national secretary Ritu Barala, a woman, and a woman Delhi Police constable during NSUI's protest seeking CEC Gyanesh Kumar's resignation in mid-October 2026. No male Congress worker is involved (BOOM, 16 October 2026; The Quint, 15 October 2026).",
+      "sources": [
+        {
+          "title": "Viral Video Falsely Claims Male Congress Worker Attacked Female Cop",
+          "publisher": "BOOM",
+          "date": "2026-10-16",
+          "url": "https://www.boomlive.in/fact-check/viral-video-falsely-claims-male-congress-worker-attacked-female-cop-32370"
+        },
+        {
+          "title": "Fact-Check: Video of Altercation Between Woman Protester and Cop Viral With False Claim About Male Congress Worker Assaulting Female Officer",
+          "publisher": "The Quint",
+          "date": "2026-10-15",
+          "url": "https://www.thequint.com/news/webqoof/video-does-not-show-male-congress-worker-beating-female-delhi-police-officer-fact-check"
+        }
+      ]
+    },
+    {
+      "id": "r04",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "fake_document",
+        "ai_media",
+        "protest"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Sourav Das, Abhijeet Dipke and Ashutosh Ranka were granted bail on the condition that they will not join any protest for one year.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "good behaviour",
+        "surety",
+        "अच्छे आचरण"
+      ],
+      "ground_truth": "False. Delhi Police said a Rs 50,000 surety bond was furnished for one year of good behaviour, with no condition about protests. A bail-bond image shared with the claim was AI-generated (Alt News, 15 October 2026).",
+      "sources": [
+        {
+          "title": "BJP leader shares fake, AI-generated image of Abhijeet Dipke's 'bail bond'",
+          "publisher": "Alt News",
+          "date": "2026-10-15",
+          "url": "https://www.altnews.in/ai-generated-image-of-a-bond-with-dipkes-signature-is-being-falsely-shared-bu-bjp-leader/"
+        },
+        {
+          "title": "Delhi Police statement on the surety bonds (cited by Alt News)",
+          "publisher": "Delhi Police",
+          "date": "2026-10-11",
+          "url": "https://x.com/DelhiPolice/status/2109151954438136069"
+        }
+      ]
+    },
+    {
+      "id": "r05",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "old_video",
+        "protest",
+        "propaganda"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Delhi Police opened fire on protesters at Jantar Mantar during the protest against CEC Gyanesh Kumar.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "pib fact check",
+        "pibfactcheck",
+        "fake claim"
+      ],
+      "ground_truth": "False. PIB Fact Check (10 October 2026) called it a fake claim: the video shared with it, pushed by a Pakistani propaganda account, is old and unrelated to the Delhi protests.",
+      "sources": [
+        {
+          "title": "PIB Fact Check: police firing claim is fake",
+          "publisher": "PIB Fact Check",
+          "date": "2026-10-10",
+          "url": "https://x.com/PIBFactCheck/status/2108872588470685801"
+        },
+        {
+          "title": "Fake Delhi protest videos debunked by PIB",
+          "publisher": "Organiser",
+          "date": "2026-10-13",
+          "url": "https://organiser.org/2026/10/13/386074/bharat/viral-gurdwara-bangla-sahib-video-misleads-viewers-delhi-police-clarifies-pib-debunks-fake-protest-clips/"
+        }
+      ]
+    },
+    {
+      "id": "r06",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "old_video",
+        "protest"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Authorities deliberately dumped garbage near the protest sites to disrupt the protests in Delhi.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "panipat",
+        "पानीपत",
+        "sanitation"
+      ],
+      "ground_truth": "False. PIB Fact Check (10 October 2026) said the garbage video is from Panipat, Haryana, in August 2026, during a sanitation workers' strike, and is unrelated to the Delhi protests.",
+      "sources": [
+        {
+          "title": "PIB Fact Check: garbage video is from Panipat",
+          "publisher": "PIB Fact Check",
+          "date": "2026-10-10",
+          "url": "https://x.com/PIBFactCheck/status/2108877772768837733"
+        },
+        {
+          "title": "Fake Delhi protest videos debunked by PIB",
+          "publisher": "Organiser",
+          "date": "2026-10-13",
+          "url": "https://organiser.org/2026/10/13/386074/bharat/viral-gurdwara-bangla-sahib-video-misleads-viewers-delhi-police-clarifies-pib-debunks-fake-protest-clips/"
+        }
+      ]
+    },
+    {
+      "id": "r07",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "fake_document",
+        "banking"
+      ],
+      "lang": "hinglish",
+      "input_type": "text",
+      "recent": true,
+      "input": "Sarkar ne gazette jaari kiya hai ki ab public sector banks har Saturday band rahenge.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "pib fact check",
+        "no such notification",
+        "second and fourth"
+      ],
+      "ground_truth": "False. PIB Fact Check (1 October 2026) said the 'gazette' dated 30 September 2026 is fake and the Finance Ministry issued no such notification. Banks still close on the second and fourth Saturdays; a five-day week is only under discussion (The Tribune/ANI, 1 October 2026).",
+      "sources": [
+        {
+          "title": "PIB says claim of all Saturdays being bank holidays is fake",
+          "publisher": "The Tribune (ANI)",
+          "date": "2026-10-01",
+          "url": "https://www.tribuneindia.com/news/business/pib-says-claim-of-all-saturdays-being-bank-holidays-is-fake"
+        }
+      ]
+    },
+    {
+      "id": "r08",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "old_video",
+        "protest",
+        "international"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Greta Thunberg joined a protest in London in October 2026 against Chief Election Commissioner Gyanesh Kumar.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "sfi-uk",
+        "sfi uk",
+        "trafalgar"
+      ],
+      "ground_truth": "False. The video used for this claim is from July 2026, when Greta Thunberg spoke at an SFI-UK gathering in Trafalgar Square, London, in solidarity with Indian students. It is not from the October 2026 protests against the CEC (The Quint, 15 October 2026; Organiser, 15 October 2026).",
+      "sources": [
+        {
+          "title": "Old video of Greta Thunberg at SFI-UK gathering shared as recent",
+          "publisher": "The Quint",
+          "date": "2026-10-15",
+          "url": "https://www.thequint.com/news/webqoof/old-video-of-greta-thunberg-at-sfi-uk-gathering-shared-as-recent-fact-check"
+        },
+        {
+          "title": "Fact Check: Old Greta Thunberg video linked to Gyanesh Kumar",
+          "publisher": "Organiser",
+          "date": "2026-10-15",
+          "url": "https://organiser.org/2026/10/15/386548/bharat/fact-check-did-greta-thunberg-join-london-protest-against-cec-gyanesh-kumar-heres-the-truth/"
+        }
+      ]
+    },
+    {
+      "id": "r09",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "death_hoax",
+        "person"
+      ],
+      "lang": "hi",
+      "input_type": "text",
+      "recent": true,
+      "input": "IIT बाबा अभय सिंह का शव हिसार में एक घर के बेडरूम में मिला।",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "rahul jain",
+        "राहुल जैन",
+        "hisar police",
+        "हिसार पुलिस"
+      ],
+      "ground_truth": "False. Hisar Police said the body found in a house in Hisar was of another man, Rahul Jain, not Abhay Singh (Free Press Journal, 16 October 2026).",
+      "sources": [
+        {
+          "title": "Fact Check: IIT Baba Abhay Singh Death Claim Fake, Hisar Police Clarifies Viral Post",
+          "publisher": "Free Press Journal",
+          "date": "2026-10-16",
+          "url": "https://www.freepressjournal.in/india/fact-check-iit-baba-abhay-singh-death-claim-fake-hisar-police-clarifies-viral-post"
+        }
+      ]
+    },
+    {
+      "id": "r10",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "protest",
+        "politics"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "More than 700 protesters, including AAP leaders Atishi and Sanjay Singh, were detained in Delhi during a protest seeking CEC Gyanesh Kumar's removal.",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "atishi",
+        "sanjay singh",
+        "आतिशी"
+      ],
+      "ground_truth": "True. Delhi Police detained more than 700 protesters at and around Jantar Mantar, including AAP leaders Atishi, Sanjay Singh, Saurabh Bharadwaj and Sanjeev Jha and NSUI president Vinod Jakhar (PTI via DT Next, 2 October 2026).",
+      "sources": [
+        {
+          "title": "AAP, student leaders among 700 detained as protesters take to streets seeking CEC's ouster",
+          "publisher": "DT Next (PTI)",
+          "date": "2026-10-02",
+          "url": "https://www.dtnext.in/news/national/aap-student-leaders-among-700-detained-as-protesters-take-to-streets-seeking-cecs-ouster"
+        }
+      ]
+    },
+    {
+      "id": "r11",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "local_news",
+        "education"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "A 16-year-old JEE aspirant was hit on the head with a toy gun by a classmate at a coaching centre in Kota.",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "toy gun",
+        "टॉय गन",
+        "खिलौना बंदूक"
+      ],
+      "ground_truth": "True. In October 2026 a Class 11 JEE aspirant at ALLEN's Sabal campus in Kota was hit on the head with a toy gun by a classmate. Police did not confirm any real gunfire and registered a case (Asianet Newsable and People's Update, 17 October 2026; ETV Bharat, 16 October 2026).",
+      "sources": [
+        {
+          "title": "Kota Viral Video: 16-Year-Old JEE Aspirant Hit on Head With Toy Gun by Classmate Over Girl Dispute",
+          "publisher": "Asianet Newsable",
+          "date": "2026-10-17",
+          "url": "https://newsable.asianetnews.com/india/kota-viral-video-16-year-old-jee-aspirant-hit-on-head-with-toy-gun-by-classmate-over-girl-dispute-probe-on-watch-articleshow-4h7bui8"
+        },
+        {
+          "title": "कोटा के कोचिंग सेंटर में छात्रों के बीच हिंसक झड़प! टॉय गन की बट से सिर पर किया हमला, फायरिंग की अफवाह से मचा हड़कंप",
+          "publisher": "People's Update",
+          "date": "2026-10-17",
+          "url": "https://peoplesupdate.com/kota-allen-coaching-student-fight-toy-gun-attack-122950"
+        },
+        {
+          "title": "Kota Coaching Center Clash : दो छात्रों में झगड़ा, एक ने दूसरे पर खिलौना बंदूक से सिर पर मारा...मुकदमा दर्ज",
+          "publisher": "ETV Bharat",
+          "date": "2026-10-16",
+          "url": "https://www.etvbharat.com/hi/state/kota-coaching-center-clash-altercation-between-two-students-one-struck-the-other-on-the-head-with-a-toy-gun-rjs26101608211"
+        }
+      ]
+    },
+    {
+      "id": "r12",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "protest",
+        "person"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "NSUI national secretary Ritu Barala had a scuffle with a woman Delhi Police constable during a protest against CEC Gyanesh Kumar.",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "ritu barala",
+        "रितु बराला"
+      ],
+      "ground_truth": "True. A viral video from mid-October 2026 shows NSUI national secretary Ritu Barala in a scuffle with Delhi Police constable Chanchal Yadav during NSUI's protest seeking the CEC's resignation (BOOM, 16 October 2026; The Quint, 15 October 2026).",
+      "sources": [
+        {
+          "title": "Viral Video Falsely Claims Male Congress Worker Attacked Female Cop",
+          "publisher": "BOOM",
+          "date": "2026-10-16",
+          "url": "https://www.boomlive.in/fact-check/viral-video-falsely-claims-male-congress-worker-attacked-female-cop-32370"
+        },
+        {
+          "title": "Fact-Check: Video of Altercation Between Woman Protester and Cop Viral With False Claim About Male Congress Worker Assaulting Female Officer",
+          "publisher": "The Quint",
+          "date": "2026-10-15",
+          "url": "https://www.thequint.com/news/webqoof/video-does-not-show-male-congress-worker-beating-female-delhi-police-officer-fact-check"
+        }
+      ]
+    },
+    {
+      "id": "r13",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "health",
+        "recycled_hoax"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "WHO has warned that if milk adulteration is not stopped, 87% of Indians may get cancer by 2035.",
+      "expected": [
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "no such advisory",
+        "who india"
+      ],
+      "ground_truth": "False. WHO India said on 3 August 2026 that it issued no such advisory. The same claim has circulated before with a different year (CyberPeace, 6 August 2026).",
+      "sources": [
+        {
+          "title": "#FactCheck: False claim that WHO warned 87% Indians may get cancer by 2035 due to milk adulteration resurfaces",
+          "publisher": "CyberPeace",
+          "date": "2026-08-06",
+          "url": "https://cyberpeace.org/resources/blogs/factcheck-fact-check-false-claim-that-who-warned-87-indians-may-get-cancer-by-2035-due-to-milk-adulteration-resurfaces"
+        }
+      ]
+    },
+    {
+      "id": "r14",
+      "set": "real",
+      "category": "mixed",
+      "tags": [
+        "international",
+        "health",
+        "diplomacy"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Several world leaders fell ill after attending the BRICS summit in New Delhi in September 2026.",
+      "expected": [
+        "Mixed",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "ramaphosa",
+        "fake alert",
+        "रामफोसा"
+      ],
+      "ground_truth": "Mixed. India's Ministry of External Affairs called reports that multiple leaders fell sick after the 12-13 September 2026 summit 'fake'. South African President Cyril Ramaphosa's office did say he was off public duties due to ill health and had been advised to rest after returning, and a claim that Xi Jinping fainted was an unverified rumour. That 'several leaders fell ill' is not established (Business Today, 17 September 2026).",
+      "sources": [
+        {
+          "title": "Fake alert: MEA junks claims of world leaders falling sick after BRICS summit",
+          "publisher": "Business Today",
+          "date": "2026-09-17",
+          "url": "https://www.businesstoday.in/india/story/fake-alert-mea-junks-claims-of-world-leaders-falling-sick-after-brics-summit-556046-2026-09-17"
+        }
+      ]
+    },
+    {
+      "id": "r15",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "name_confusion",
+        "person"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": false,
+      "input": "Sonam Wangchuk's father worked for the CIA and was part of the team that lost a nuclear device on Nanda Devi.",
+      "expected": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "mountaineer",
+        "everest",
+        "पर्वतारोही"
+      ],
+      "ground_truth": "False. It mixes up two men named Sonam Wangyal. Wangchuk's father was a Ladakh politician who became a minister in the Jammu and Kashmir government in 1975 and died in 1998. The 1965 Nanda Devi mission, a joint operation of India's Intelligence Bureau and US intelligence, involved a different Sonam Wangyal, a mountaineer who climbed Everest in 1965 (Alt News, 9 October 2025).",
+      "sources": [
+        {
+          "title": "Sonam Wangchuk's father Sonam Wangyal had no CIA links; false claim viral by Vijay Patel",
+          "publisher": "Alt News",
+          "date": "2025-10-09",
+          "url": "https://www.altnews.in/vijay-patels-false-claim-about-sonam-wangyal-father-of-soman-wangchuk-cia-links/"
         }
       ]
     }
