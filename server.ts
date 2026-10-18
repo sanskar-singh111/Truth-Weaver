@@ -5978,6 +5978,8 @@ async function startServer() {
 
   app.use((_req: Request, res: Response, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
+    // Names this server, so the eval runner can tell its answers from another program's on the same port
+    res.setHeader("X-Served-By", "truth-weaver");
     // No referrer leaves the page: a video played from X, images and links carry none. The
     // YouTube and X embeds keep sending the origin, set on each iframe, as their players need it.
     res.setHeader("Referrer-Policy", "no-referrer");

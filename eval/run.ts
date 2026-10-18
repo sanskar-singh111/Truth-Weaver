@@ -20,9 +20,17 @@ import path from "path";
 import { normalize } from "../server/relevance";
 
 // 127.0.0.1, not localhost: the server listens on IPv4 only (0.0.0.0), and localhost can
-// resolve to ::1 first, where another program on port 3000 would answer instead (one item of a
-// run once got a 404 that never reached this server)
-const BASE_URL = "http://127.0.0.1:3000";
+// resolve to ::1 first. The port is EVAL_PORT (the server's PORT), 3000 when unset: run the eval
+// server on an uncommon port, since another program on 3000 once answered some requests
+//   PORT=3917 npm run dev          and          EVAL_PORT=3917 npm run eval
+const EVAL_PORT = Number.parseInt(process.env.EVAL_PORT ?? "", 10) || 3000;
+const BASE_URL = `http://127.0.0.1:${EVAL_PORT}`;
+// Our server names itself in this header on every answer (see server.ts); an answer without it
+// came from another program on the same port
+const SERVED_BY_HEADER = "x-served-by";
+const SERVED_BY = "truth-weaver";
+// How long to wait before the one retry of an item another program answered
+const WRONG_SERVER_RETRY_DELAY_MS = 5_000;
 // When the server has an access password, the runner sends it from its own environment:
 //   ACCESS_USER=... ACCESS_PASSWORD=... npm run eval
 const ACCESS_USER = (process.env.ACCESS_USER ?? "").trim();
@@ -64,7 +72,9 @@ interface ClaimItem {
   ground_truth: string;
 }
 
-type Outcome = "pass" | "harmful" | "miss" | "error" | "timeout";
+// "wrong_server": the answer did not come from this server (another program on the port); it is
+// retried once, and is not counted in any pass rate
+type Outcome = "pass" | "harmful" | "miss" | "error" | "timeout" | "wrong_server";
 
 interface ScoredSource {
   title: string | null;
@@ -227,7 +237,8 @@ function loadLatestResults(): Map<string, EarlierItem> {
   const byId = new Map<string, EarlierItem>();
   for (const run of runs) {
     for (const item of run.items) {
-      if (typeof item?.id !== "string" || byId.has(item.id)) continue;
+      // An item another program answered has no result to compare with
+      if (typeof item?.id !== "string" || byId.has(item.id) || item.result === "wrong_server") continue;
       byId.set(item.id, { result: textOrNull(item.result), verdict_label: textOrNull(item.verdict_label), engine: textOrNull(item.engine), file: run.file });
     }
   }
@@ -309,17 +320,29 @@ function printComparison(comparison: ReturnType<typeof compareWithEarlier>, file
   if (notInEarlier.length > 0) console.log(`${latest ? "No earlier result" : "Not in that file"}, so not compared: ${notInEarlier.join(", ")}`);
 }
 
-async function checkHealth(): Promise<Record<string, unknown>> {
-  const notUp = `The server is not answering at ${BASE_URL}/api/health. Start it with "npm run dev" and run this again.`;
+// Whether this server answers GET /api/health: exactly {"status":"online"}, with its header.
+// The reason when it does not.
+async function ourServerProblem(): Promise<string | null> {
   let resp: Response;
   try {
     resp = await fetch(`${BASE_URL}/api/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-  } catch {
-    fail(notUp);
+  } catch (e: any) {
+    return `GET /api/health failed (${e?.message ?? "no answer"})`;
   }
-  const health = await resp.json().catch(() => null);
-  if (!resp.ok || health?.status !== "online") fail(`${notUp} (It answered HTTP ${resp.status}.)`);
-  return health;
+  const raw = await resp.text().catch(() => "");
+  let body: unknown = null;
+  try {
+    body = JSON.parse(raw);
+  } catch {}
+  if (resp.headers.get(SERVED_BY_HEADER) !== SERVED_BY) return `GET /api/health was answered by another program (HTTP ${resp.status}: ${raw.slice(0, 80)})`;
+  if (!resp.ok || JSON.stringify(body) !== JSON.stringify({ status: "online" })) return `GET /api/health answered HTTP ${resp.status}: ${raw.slice(0, 80)}`;
+  return null;
+}
+
+async function checkHealth(): Promise<Record<string, unknown>> {
+  const problem = await ourServerProblem();
+  if (problem) fail(`The server is not answering as expected at ${BASE_URL}: ${problem}. Start it with "PORT=${EVAL_PORT} npm run dev" and run this again.`);
+  return { status: "online" };
 }
 
 // The server's configuration as the page sees it (GET /api/engine: which services have keys,
@@ -407,8 +430,9 @@ function logTextSince(offset: number | null): string | null {
   }
 }
 
-async function runItem(item: ClaimItem): Promise<ItemResult> {
-  const result: ItemResult = {
+// An item's result before anything is known about it
+function blankResult(item: ClaimItem): ItemResult {
+  return {
     id: item.id,
     set: item.set ?? "-",
     tags: item.tags ?? [],
@@ -449,6 +473,15 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     visual_notes: null,
     server_log: null,
   };
+}
+
+// The result of an item that was not sent (see the wrong-server check in main)
+async function runItemNotSent(item: ClaimItem): Promise<ItemResult> {
+  return blankResult(item);
+}
+
+async function runItem(item: ClaimItem): Promise<ItemResult> {
+  const result = blankResult(item);
 
   // /api/verify reads claim_text for a typed claim and url for a link
   const body = item.input_type === "url" ? { url: item.input } : { claim_text: item.input };
@@ -465,6 +498,12 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
     });
     result.http_status = resp.status;
     const raw = await resp.text();
+    if (resp.headers.get(SERVED_BY_HEADER) !== SERVED_BY) {
+      result.result = "wrong_server";
+      result.error = `Answered by another program on port ${EVAL_PORT} (HTTP ${resp.status}: ${raw.slice(0, 80)})`;
+      result.client_seconds = Number(((Date.now() - startedAt) / 1000).toFixed(2));
+      return result;
+    }
     try {
       json = JSON.parse(raw);
     } catch {
@@ -603,7 +642,9 @@ function printTable(results: ItemResult[]) {
 }
 
 function summarize(results: ItemResult[]) {
-  const rate = (rows: ItemResult[]) => {
+  // Items another program answered are left out of every rate: nothing was measured for them
+  const rate = (all: ItemResult[]) => {
+    const rows = all.filter((r) => r.result !== "wrong_server");
     const passed = rows.filter((r) => r.result === "pass").length;
     return { passed, total: rows.length, percent: rows.length > 0 ? Math.round((passed / rows.length) * 100) : null };
   };
@@ -626,11 +667,19 @@ function summarize(results: ItemResult[]) {
   }
   const withFactChecks = results.filter((r) => r.published_fact_checks.length > 0);
   // Each set as its own group: how many items passed, missed, were harmful, or got no answer
-  const outcomesBySet: Record<string, { items: number; correct: number; misses: number; harmful: number; errors: number; timeouts: number }> = {};
+  const outcomesBySet: Record<string, { items: number; correct: number; misses: number; harmful: number; errors: number; timeouts: number; wrong_server: number }> = {};
   for (const set of new Set(results.map((r) => r.set))) {
     const rows = results.filter((r) => r.set === set);
     const count = (outcome: Outcome) => rows.filter((r) => r.result === outcome).length;
-    outcomesBySet[set] = { items: rows.length, correct: count("pass"), misses: count("miss"), harmful: count("harmful"), errors: count("error"), timeouts: count("timeout") };
+    outcomesBySet[set] = {
+      items: rows.length,
+      correct: count("pass"),
+      misses: count("miss"),
+      harmful: count("harmful"),
+      errors: count("error"),
+      timeouts: count("timeout"),
+      wrong_server: count("wrong_server"),
+    };
   }
 
   return {
@@ -646,6 +695,7 @@ function summarize(results: ItemResult[]) {
     miss_ids: ids("miss"),
     error_ids: ids("error"),
     timeout_ids: ids("timeout"),
+    wrong_server_ids: ids("wrong_server"),
     retrieval_hit_rate: { hits, total: results.length, percent: results.length > 0 ? Math.round((hits / results.length) * 100) : null },
     published_fact_checks: {
       items_with_any: withFactChecks.length,
@@ -686,7 +736,9 @@ function printSummary(summary: ReturnType<typeof summarize>) {
   group("Pass rate by set:", summary.pass_rate_by_set);
   console.log("Outcomes by set:");
   for (const [name, o] of Object.entries(summary.outcomes_by_set)) {
-    const failed = o.errors + o.timeouts > 0 ? `, ${o.errors} error(s), ${o.timeouts} timeout(s)` : "";
+    const failed =
+      (o.errors + o.timeouts > 0 ? `, ${o.errors} error(s), ${o.timeouts} timeout(s)` : "") +
+      (o.wrong_server > 0 ? `, ${o.wrong_server} answered by another program (not counted)` : "");
     console.log(`  ${name.padEnd(18)} ${o.correct} correct, ${o.misses} miss(es), ${o.harmful} harmful of ${o.items}${failed}`);
   }
   group("Pass rate by tag:", summary.pass_rate_by_tag);
@@ -697,6 +749,7 @@ function printSummary(summary: ReturnType<typeof summarize>) {
   console.log(`Misses:              ${idList(summary.miss_ids)}`);
   console.log(`Errors:              ${idList(summary.error_ids)}`);
   console.log(`Timeouts:            ${idList(summary.timeout_ids)}`);
+  console.log(`Wrong server:        ${idList(summary.wrong_server_ids)} (answered by another program on the port, after one retry; not counted)`);
   const hit = summary.retrieval_hit_rate;
   console.log(`Retrieval hit rate:  ${hit.total > 0 ? `${hit.hits}/${hit.total} (${hit.percent}%)` : "no items"}`);
   console.log(
@@ -789,7 +842,22 @@ async function main() {
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    const r = await runItem(item);
+    // Before each item: this server must answer the health check; an item another program
+    // answers (or would answer) is retried once after a short wait
+    const attempt = async (): Promise<ItemResult> => {
+      const problem = await ourServerProblem();
+      if (!problem) return runItem(item);
+      const skipped = await runItemNotSent(item);
+      skipped.result = "wrong_server";
+      skipped.error = problem;
+      return skipped;
+    };
+    let r = await attempt();
+    if (r.result === "wrong_server") {
+      console.log(`[${i + 1}/${items.length}] ${item.id}  wrong server (${r.error}); retrying once in ${WRONG_SERVER_RETRY_DELAY_MS / 1000}s`);
+      await sleep(WRONG_SERVER_RETRY_DELAY_MS);
+      r = await attempt();
+    }
     results.push(r);
     console.log(
       `[${i + 1}/${items.length}] ${r.id}  ${r.result.padEnd(7)}  got ${r.verdict_label ?? "-"} (expected ${r.expected.join("/")})  ` +

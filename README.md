@@ -474,11 +474,17 @@ media the answering model was sent (the uploaded file, a video frame or the post
 16 seconds per item plus a 10-second gap; around 18 minutes for all 40).
 
 ```bash
-VERIFY_RATE_LIMITS_DISABLED=true SIGHTENGINE_DISABLED=true npm run dev > eval/results/server.log 2>&1   # in one terminal
-npm run eval                                                                  # in another
-npm run eval -- --only=t01,o01 --delay=5
-npm run eval -- --compare=eval/results/<earlier run>.json
+VERIFY_RATE_LIMITS_DISABLED=true SIGHTENGINE_DISABLED=true PORT=3917 npm run dev > eval/results/server.log 2>&1   # in one terminal
+EVAL_PORT=3917 npm run eval                                                             # in another
+EVAL_PORT=3917 npm run eval -- --only=t01,o01 --delay=5
+EVAL_PORT=3917 npm run eval -- --compare=latest
 ```
+
+The evaluation server runs on its own port (3917 above; the runner uses `EVAL_PORT`, 3000 when
+unset), so no other program on a common port answers its requests. Before each item the runner
+checks that `GET /api/health` returns exactly `{"status":"online"}` from this server (which
+names itself in an `X-Served-By` header). An item answered by another program is marked
+"wrong server", retried once, and left out of the pass rates.
 
 The evaluation server runs without Sightengine, so a run does not spend the allowance the live
 site shares. The runner stops before sending anything when the server says Sightengine is on;
