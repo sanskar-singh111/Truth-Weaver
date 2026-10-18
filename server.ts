@@ -36,6 +36,7 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./serv
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
+import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
   audioOutputFor,
@@ -314,11 +315,12 @@ function postedMonthYear(publishedDate?: string): string | null {
 // Platforms whose posts get a search query written by a model (see writeSearchQuery)
 const SOCIAL_POST_PLATFORMS = new Set(["X (Twitter)", "Reddit", "TikTok", "YouTube"]);
 
-// Search query for a social post: the author's name, the post's first distinct sentence and
-// the month and year it was posted. The raw text makes a poor query: a slogan repeated three
-// times finds other uses of the slogan, not reporting about this post. A model-written query
-// (see writeSearchQuery) is used in its place when one comes back.
-function buildPostSearchQuery(text: string, authorName?: string | null, postedAt?: Date | null): string {
+// Search query for a social post: the post's first distinct sentence and the month and year it
+// was posted. The raw text makes a poor query: a slogan repeated three times finds other uses
+// of the slogan, not reporting about this post. The author's name is left out (see
+// server/authorQuery.ts). A model-written query (see writeSearchQuery) is used in its place
+// when one comes back.
+function buildPostSearchQuery(text: string, postedAt?: Date | null): string {
   const seen = new Set<string>();
   const sentences: string[] = [];
   for (const raw of text.replace(/https?:\/\/\S+/g, " ").split(/\n+|(?<=[.!?\u0964])\s+/)) {
@@ -332,7 +334,7 @@ function buildPostSearchQuery(text: string, authorName?: string | null, postedAt
   // A short opener ("BREAKING: Big news.", "Wow.") says little, so the first fuller sentence is preferred
   const first = sentences.find((sentence) => sentence.split(" ").length >= 4) ?? sentences[0] ?? "";
   const when = postedAt ? monthYear(postedAt) : "";
-  return [authorName?.trim(), first.slice(0, POST_QUERY_SENTENCE_MAX_CHARS).trim(), when].filter(Boolean).join(" ");
+  return [first.slice(0, POST_QUERY_SENTENCE_MAX_CHARS).trim(), when].filter(Boolean).join(" ");
 }
 
 const PAGE_FETCH_TIMEOUT_MS = 6_000;
@@ -450,8 +452,6 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
     };
     const dateText = (date: Date | null) => (date ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined);
     // The name to search with; the handle when the API gave no display name
-    const authorForQuery = (name: unknown) => (typeof name === "string" && name.trim() ? name : user !== "i" ? user : null);
-
     // Helper for Twitter Syndication API token
     const getSyndicationToken = (tweetId: string) => {
       return ((Number(tweetId) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
@@ -530,7 +530,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 videoResolution: isVideo ? videoResolution : undefined,
                 canonicalUrl: tweet.url || cleanUrl,
                 publishedDate: dateText(postedAt(tweet.created_at)),
-                extractedSearchQuery: buildPostSearchQuery(tweet.text, authorForQuery(tweet.author?.name), postedAt(tweet.created_at)),
+                extractedSearchQuery: buildPostSearchQuery(tweet.text, postedAt(tweet.created_at)),
                 tweetId: id,
                 videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
               };
@@ -575,7 +575,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             postImageUrl: hasDirectVid ? undefined : vxData.mediaDetails?.find((m: any) => m.type === "image" && m.url)?.url,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(vxData.date)),
-            extractedSearchQuery: buildPostSearchQuery(vxData.text, authorForQuery(vxData.user_name), postedAt(vxData.date)),
+            extractedSearchQuery: buildPostSearchQuery(vxData.text, postedAt(vxData.date)),
             tweetId: id,
             videoEmbedUrl: hasDirectVid ? twitterEmbedUrl : undefined,
           };
@@ -639,7 +639,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoThumbnail,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(synData.created_at)),
-            extractedSearchQuery: buildPostSearchQuery(synData.text, authorForQuery(synData.user?.name), postedAt(synData.created_at)),
+            extractedSearchQuery: buildPostSearchQuery(synData.text, postedAt(synData.created_at)),
             tweetId: id,
             videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
           };
@@ -671,7 +671,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoUrl: undefined,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(idDate),
-            extractedSearchQuery: buildPostSearchQuery(cleanText, authorForQuery(oData.author_name), idDate),
+            extractedSearchQuery: buildPostSearchQuery(cleanText, idDate),
             tweetId: id,
             videoEmbedUrl: undefined,
           };
@@ -725,7 +725,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           videoUrl: embedUrl || cleanUrl,
           videoThumbnail: yData.thumbnail_url || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
           canonicalUrl: cleanUrl,
-          extractedSearchQuery: `${title} ${author} fact check`,
+          extractedSearchQuery: `${title} fact check`,
         };
       }
     } catch (e: any) {
@@ -4817,14 +4817,14 @@ export interface WrittenQuery {
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>"}
+{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>", "about_author": <true or false>}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #NeerajChopra means "Neeraj Chopra", even where the text misspells the name.
 - the core event, in plain words: what is said to have happened, and to whom.
 - the month and year given under "Posted", when one is given.
-Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the name of the account that posted it. One exception: when the post is the author's own statement, opinion or announcement, not a report about others, include the author's name.
-When the text states a view or a slogan rather than reporting an event, the query is the author's name, the gist of what they say and the month and year. "query" is never empty.
+Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the display name and handle of the account that posted it, in "query" and in every other field: a display name is often a common first name, and a search with it finds other people of that name. One exception: when the claim is about the author themself (what the author did, announced, was given or went through, as in "I was appointed..."), include the author's full name and set "about_author" to true; otherwise "about_author" is false.
+When the text states a view or a slogan rather than reporting an event, the query is the gist of what is said and the month and year. "query" is never empty.
 
 Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Georgia" can be the US state or the country), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query".
 "second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
@@ -5272,6 +5272,35 @@ export async function writeSearchQuery(input: {
   if (failures.length > 0) console.warn(`[Search] Query writer fell back: ${failures.join("; ")}.`);
   // The month and year of the post, when the model left them out
   if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
+
+  // The author's name and handle stay out of every query and anchor, unless the model says the
+  // claim is about the author or the text, the video's claims or the notes' names name them
+  // (see server/authorQuery.ts). Anchors for the author go too, with their Hindi spellings.
+  const author = { name: input.authorName, handle: input.authorHandle };
+  const keepAuthor =
+    !input.platform || parsed.about_author === true || mentionsAuthor([input.text, ...(input.videoClaims ?? []), ...(notes?.names ?? []), notes?.subject], author);
+  if (!keepAuthor && authorTerms(author).length > 0) {
+    const terms = authorTerms(author);
+    const isAuthor = (name: unknown) => typeof name === "string" && terms.some((t) => removeTerms(name, [t]) === "");
+    const anchors: any[] = Array.isArray(parsed.anchors) ? parsed.anchors : [];
+    const hindiSpellings = anchors.filter((a) => isAuthor(a?.en)).map((a) => String(a?.hi ?? "")).filter(Boolean);
+    const allTerms = [...terms, ...hindiSpellings];
+    const strip = (value: unknown) => (typeof value === "string" ? removeTerms(value, allTerms) : value);
+    const before = query;
+    query = removeTerms(query, allTerms);
+    parsed.anchors = anchors.filter((a) => !isAuthor(a?.en));
+    parsed.second_query = strip(parsed.second_query);
+    parsed.neutral_query = strip(parsed.neutral_query);
+    parsed.neutral_query_hi = strip(parsed.neutral_query_hi);
+    parsed.hindi_keywords = strip(parsed.hindi_keywords);
+    if (before !== query || parsed.anchors.length !== anchors.length) {
+      console.log(`[Search] The author's name was taken out of the written query and anchors: "${before}" -> "${query}".`);
+    }
+    if (query.replace(/\b(19|20)\d{2}\b/g, "").trim().split(/\s+/).filter((w) => w.length > 1).length < 2) {
+      console.warn(`[Search] Without the author's name the written query says too little ("${query}"). Searching with the query built from the text.`);
+      return null;
+    }
+  }
 
   const indiaRelated = parsed.india_related === true;
   const hindi = cleanHindiKeywords(parsed.hindi_keywords);
