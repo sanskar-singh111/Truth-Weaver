@@ -27,6 +27,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText } from "./server/captionQuery";
+import { matchingExcerpt } from "./server/pageExcerpt";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -1246,6 +1247,94 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
     `[Search] Caption search kept ${kept.length} of ${outcome.results.length} fact-checker result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`
   );
   return kept;
+}
+
+// ==============================================================================
+// 3.0 READING A TOP SOURCE'S PAGE
+// ==============================================================================
+
+// One of the first two sources, when it is a fact-checker or news and its snippet is too short
+// to say much (SerpAPI gives one line), is read from its own page: the page's sentences that
+// match the claim (see server/pageExcerpt.ts) are added to what the model is shown of it.
+const PAGE_READ_TOP_SOURCES = 2;
+const PAGE_READ_SHORT_SNIPPET_CHARS = 300;
+const PAGE_READ_TIMEOUT_MS = 4_000;
+// Bytes of a page read at most; the rest is not downloaded
+const PAGE_READ_MAX_BYTES = 1024 * 1024;
+// Characters of matching sentences kept from a page
+const PAGE_EXCERPT_MAX_CHARS = 600;
+
+function needsPageRead(source: any): boolean {
+  const type = sourceTypeOf(source);
+  const snippet = String(source.snippet ?? "");
+  return (type === "fact-checker" || type === "news") && (source.retrieved_via === "serpapi" || snippet.length < PAGE_READ_SHORT_SNIPPET_CHARS);
+}
+
+// Up to PAGE_READ_MAX_BYTES of a page's HTML, through safeFetch (a search result's URL is not ours)
+async function readPageHtml(url: string, timeoutMs: number): Promise<{ html: string; bytes: number; cut: boolean } | { error: string }> {
+  if (timeoutMs <= 0) return { error: "no time left" };
+  try {
+    const resp = await safeFetch(url, { headers: BROWSER_PAGE_HEADERS, signal: AbortSignal.timeout(timeoutMs) });
+    if (!resp.ok || !resp.body) {
+      await resp.body?.cancel().catch(() => {});
+      return { error: `HTTP ${resp.status}` };
+    }
+    const type = (resp.headers.get("content-type") || "").toLowerCase();
+    if (type && !/html|xml/.test(type)) {
+      await resp.body.cancel().catch(() => {});
+      return { error: `not a web page (${type.split(";")[0]})` };
+    }
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let cut = false;
+    const reader = resp.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      bytes += value.byteLength;
+      if (bytes >= PAGE_READ_MAX_BYTES) {
+        cut = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    return { html: Buffer.concat(chunks).subarray(0, PAGE_READ_MAX_BYTES).toString("utf8"), bytes: Math.min(bytes, PAGE_READ_MAX_BYTES), cut };
+  } catch (err: any) {
+    return {
+      error:
+        err?.name === "TimeoutError"
+          ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s`
+          : [err?.cause?.code, err?.cause?.message || err?.message].filter(Boolean).join(": ") || "fetch error",
+    };
+  }
+}
+
+/**
+ * Reads the pages of the first PAGE_READ_TOP_SOURCES sources that need it (see needsPageRead),
+ * at the same time, and sets `page_excerpt` on each source whose page has matching sentences.
+ * A source whose page cannot be read, or has none, keeps its snippet alone. Every read is logged.
+ */
+async function addPageExcerpts(sources: any[], claim: string, relevance: RelevanceTerms | null, deadlineAt: number): Promise<void> {
+  const toRead = sources.slice(0, PAGE_READ_TOP_SOURCES).filter(needsPageRead);
+  await Promise.all(
+    toRead.map(async (source) => {
+      const startedAt = Date.now();
+      const read = await readPageHtml(String(source.url), Math.min(PAGE_READ_TIMEOUT_MS, deadlineAt - Date.now()));
+      const took = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+      const why = source.retrieved_via === "serpapi" ? "SerpAPI snippet" : `snippet of ${String(source.snippet ?? "").length} chars`;
+      if ("error" in read) {
+        console.warn(`[Search] Page read failed for ${source.url} (${why}): ${read.error} after ${took}; its snippet is used alone.`);
+        return;
+      }
+      const excerpt = matchingExcerpt(read.html, claim, relevance, String(source.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
+      if (excerpt) source.page_excerpt = excerpt;
+      console.log(
+        `[Search] Page read for ${source.url} (${why}): ${Math.round(read.bytes / 1024)} KB${read.cut ? " (cut at the limit)" : ""} in ${took}, ` +
+          (excerpt ? `${excerpt.length} chars of matching sentences added: "${clipText(excerpt, 160)}"` : "no sentence matches the claim; its snippet is used alone")
+      );
+    })
+  );
 }
 
 // ==============================================================================
@@ -4844,6 +4933,10 @@ async function verifyClaimCascade(
     );
   }
 
+  // The first sources' own pages, when their snippets are short (see addPageExcerpts). Read
+  // while the media checks finish; awaited with them below.
+  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, deadline);
+
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"
     : !searchConfigured
@@ -4872,7 +4965,8 @@ async function verifyClaimCascade(
     if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
     search.forEach((s, i) => {
-      block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)} (URL: ${s.url})\n`;
+      const fromPage = s.page_excerpt ? ` From the page itself: "${clipText(s.page_excerpt, limits.snippetChars)}"` : "";
+      block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)}${fromPage} (URL: ${s.url})\n`;
     });
     return block;
   };
@@ -4896,7 +4990,7 @@ async function verifyClaimCascade(
   };
 
   // The media checks, started before the search, are done by now or finish here
-  const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork]);
+  const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads]);
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
   // The frames of a video that the answering model is sent, in time order

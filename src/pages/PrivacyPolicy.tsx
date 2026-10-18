@@ -237,6 +237,11 @@ export default function PrivacyPolicy() {
           VxTwitter, X&apos;s syndication service and X&apos;s oEmbed service; for YouTube and TikTok, their oEmbed
           services; for Reddit, Reddit&apos;s public JSON. These receive the link, from the server&apos;s address.
         </p>
+        <p>
+          The server may also fetch the pages of up to two of the sources a search found (a fact-check or a news
+          article whose search summary is short), to read what they say about the claim. Those sites receive only
+          the request for their own page, from the server&apos;s address.
+        </p>
       </LegalSection>
 
       <LegalSection title="What your browser loads from others">
