@@ -27,7 +27,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
-import { matchingExcerpt } from "./server/pageExcerpt";
+import { matchingExcerpt, sharesClaimTerms } from "./server/pageExcerpt";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
@@ -1227,9 +1227,10 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
 // 3.0 READING A TOP SOURCE'S PAGE
 // ==============================================================================
 
-// One of the first two sources, when it is a fact-checker or news and its snippet is too short
-// to say much (SerpAPI gives one line), is read from its own page: the page's sentences that
-// match the claim (see server/pageExcerpt.ts) are added to what the model is shown of it.
+// One of the first two sources, when it is a fact-checker or news, its snippet is too short to
+// say much (SerpAPI gives one line) and it is about the claim (it passes the relevance check or
+// quotes the post), is read from its own page: the page's sentences that match the claim (see
+// server/pageExcerpt.ts) are added to what the model is shown of it.
 const PAGE_READ_TOP_SOURCES = 2;
 const PAGE_READ_SHORT_SNIPPET_CHARS = 300;
 const PAGE_READ_TIMEOUT_MS = 4_000;
@@ -1285,12 +1286,23 @@ async function readPageHtml(url: string, timeoutMs: number): Promise<{ html: str
 }
 
 /**
- * Reads the pages of the first PAGE_READ_TOP_SOURCES sources that need it (see needsPageRead),
- * at the same time, and sets `page_excerpt` on each source whose page has matching sentences.
- * A source whose page cannot be read, or has none, keeps its snippet alone. Every read is logged.
+ * Reads the pages of the first PAGE_READ_TOP_SOURCES sources that need it (see needsPageRead)
+ * and are about the claim (`isAboutClaim`), at the same time, and sets `page_excerpt` on each
+ * source whose page has matching sentences. A source whose page cannot be read, or has none,
+ * keeps its snippet alone. Every read, and every short snippet left unread, is logged.
  */
-async function addPageExcerpts(sources: any[], claim: string, relevance: RelevanceTerms | null, deadlineAt: number): Promise<void> {
-  const toRead = sources.slice(0, PAGE_READ_TOP_SOURCES).filter(needsPageRead);
+async function addPageExcerpts(
+  sources: any[],
+  claim: string,
+  relevance: RelevanceTerms | null,
+  isAboutClaim: (source: any) => boolean,
+  deadlineAt: number
+): Promise<void> {
+  const short = sources.slice(0, PAGE_READ_TOP_SOURCES).filter(needsPageRead);
+  for (const source of short.filter((s) => !isAboutClaim(s))) {
+    console.log(`[Search] Page not read for ${source.url}: its snippet is short, but it does not pass the relevance check or quote the post.`);
+  }
+  const toRead = short.filter(isAboutClaim);
   await Promise.all(
     toRead.map(async (source) => {
       const startedAt = Date.now();
@@ -4926,9 +4938,13 @@ async function verifyClaimCascade(
     );
   }
 
-  // The first sources' own pages, when their snippets are short (see addPageExcerpts). Read
-  // while the media checks finish; awaited with them below.
-  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, deadline);
+  // The first sources' own pages, when their snippets are short and they are about the claim
+  // (see addPageExcerpts). Without anchors there is no relevance check, so a title and snippet
+  // with two of the claim's own words stand in for it. Read while the media checks finish;
+  // awaited with them below.
+  const isAboutClaim = (r: any) =>
+    quotesPost(r) || (relevance ? isRelevantResult(r, relevance) : sharesClaimTerms(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
+  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, isAboutClaim, deadline);
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"

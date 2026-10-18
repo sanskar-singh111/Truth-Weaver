@@ -63,6 +63,14 @@ export function claimTerms(claim: string): string[] {
   return terms;
 }
 
+/**
+ * True when `text` has at least `min` different words of the claim (see claimTerms): the stand-in
+ * for the relevance check when the query writer gave no anchors
+ */
+export function sharesClaimTerms(text: string, claim: string, min = 2): boolean {
+  return claimTerms(claim).filter((t) => containsWord(text, t)).length >= min;
+}
+
 /** How well a sentence matches: the number of different terms it has, or 0 when it does not match at all */
 function sentenceScore(sentence: string, relevance: RelevanceTerms | null, fallbackTerms: string[]): number {
   if (relevance && relevance.anchors.length > 0) {

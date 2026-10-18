@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimTerms, matchingExcerpt, pageSentences } from "./pageExcerpt";
+import { claimTerms, matchingExcerpt, pageSentences, sharesClaimTerms } from "./pageExcerpt";
 import type { RelevanceTerms } from "./relevance";
 
 const page = `<html><head><title>Fact check</title><script>var x = "The mayor of Lakeview resigned.";</script></head><body>
@@ -58,4 +58,10 @@ test("leaves out what the snippet already says, and stays within the length", ()
   const terms: RelevanceTerms = { anchors: [{ en: "Lakeview", hi: null, ambiguous: false }], eventWords: ["collapse", "collapsing", "closed"] };
   // All three match equally well, and only the first fits in 110 characters
   assert.equal(matchingExcerpt(page, "", terms, "", 110), "Fact Check: Viral clip does not show the Lakeview bridge collapse");
+});
+
+test("a title shares the claim's words when it has two different ones", () => {
+  const claim = "Engineer Mara Quill said the bridge was closed for repairs.";
+  assert.equal(sharesClaimTerms("Lakeview bridge closed for a week", claim), true);
+  assert.equal(sharesClaimTerms("Lakeview bridge reopens", claim), false);
 });
