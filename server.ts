@@ -28,6 +28,7 @@ import { assembleSources, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText } from "./server/captionQuery";
 import { matchingExcerpt } from "./server/pageExcerpt";
+import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -123,36 +124,6 @@ const serpApiPool = new AccountKeyPool("SerpAPI", "SERPAPI_API_KEYS", "SERPAPI_A
 // ==============================================================================
 // 2. RESILIENT REGEX JSON EXTRACTOR & URL UNFURLER
 // ==============================================================================
-
-function cleanLlmJson(rawText: string): any | null {
-  if (!rawText) return null;
-  const cleaned = rawText.trim();
-
-  // Try direct parse
-  try {
-    return JSON.parse(cleaned);
-  } catch {}
-
-  // Strip Markdown code fences ```json ... ```
-  if (cleaned.includes("```")) {
-    const codeMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-    if (codeMatch && codeMatch[1]) {
-      try {
-        return JSON.parse(codeMatch[1].trim());
-      } catch {}
-    }
-  }
-
-  // Regex extract outermost JSON object { ... }
-  const jsonMatch = cleaned.match(/(\{[\s\S]*\})/);
-  if (jsonMatch && jsonMatch[1]) {
-    try {
-      return JSON.parse(jsonMatch[1].trim());
-    } catch {}
-  }
-
-  return null;
-}
 
 export interface UnfurledPost {
   isSocialOrWeb: boolean;
@@ -3696,6 +3667,14 @@ function coolGeminiAfter429(model: string, keyIdx: number, err: any) {
   setCooldown("gemini", model, keyIdx, geminiRateLimitCooldown(model, err).ms, "HTTP 429");
 }
 
+// A model answer that was not a usable verdict, logged in full (up to REJECTED_ANSWER_LOG_CHARS)
+// so the reason can be checked against what the model wrote
+const REJECTED_ANSWER_LOG_CHARS = 4_000;
+function logRejectedAnswer(label: string, model: string, text: string) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  console.info(`[Cascade] ${label} | ${model} | rejected answer (${flat.length} chars): ${flat ? clipText(flat, REJECTED_ANSWER_LOG_CHARS) : "(empty)"}`);
+}
+
 /**
  * Runs one provider tier, model first: each model is tried on every key before the next
  * model. Each provider has one key (see AccountKeyPool), so in practice each model is tried
@@ -5369,17 +5348,20 @@ async function verifyClaimCascade(
               responseMimeType: "application/json",
             },
           });
-          const parsed = cleanLlmJson(response.text || "");
+          const text = response.text || "";
+          const read = readVerdictJson(text);
           // Token use as Gemini reports it (thinking tokens are counted apart from the answer)
           const usage: any = response.usageMetadata ?? {};
+          const finishReason = response.candidates?.[0]?.finishReason;
           const usageNote =
             typeof usage.promptTokenCount === "number"
               ? `(actual usage: ${usage.promptTokenCount} prompt + ${usage.candidatesTokenCount ?? "?"} output tokens` +
-                `${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""})`
+                `${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""}` +
+                `${finishReason && finishReason !== "STOP" ? `, finish reason ${finishReason}` : ""})`
               : undefined;
-          return parsed && parsed.overall_verdict
-            ? { kind: "ok", parsed, note: usageNote }
-            : { kind: "bad_json", detail: `no usable verdict JSON${usageNote ? ` ${usageNote}` : ""}` };
+          if (read.ok) return { kind: "ok", parsed: read.parsed, note: usageNote };
+          logRejectedAnswer("Tier 1 Gemini", model, text);
+          return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem}${usageNote ? ` ${usageNote}` : ""}` };
         } catch (err: any) {
           const text = String(err?.message || err);
           const status = Number(err?.status) || Number(text.match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
@@ -5512,9 +5494,10 @@ async function verifyClaimCascade(
               detail: `the answer stopped before it was complete (max_completion_tokens ${groqMaxCompletionTokens}) ${usageNote}`.trim(),
             };
           }
-          const parsed = cleanLlmJson(content);
-          if (parsed && parsed.overall_verdict) return { kind: "ok", parsed, note: usageNote };
-          return { kind: "bad_json", detail: `no usable verdict JSON ${usageNote}`.trim() };
+          const read = readVerdictJson(content);
+          if (read.ok) return { kind: "ok", parsed: read.parsed, note: usageNote };
+          logRejectedAnswer("Tier 2 Groq", model, content);
+          return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem} ${usageNote}`.trim() };
         } catch (err: any) {
           return isTimeoutError(err)
             ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
@@ -5623,10 +5606,11 @@ async function verifyClaimCascade(
             typeof usage.prompt_tokens === "number"
               ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens)`
               : "";
-          const parsed = cleanLlmJson(body.choices?.[0]?.message?.content || "");
-          return parsed && parsed.overall_verdict
-            ? { kind: "ok", parsed, meta: mediaInput, note: usageNote }
-            : { kind: "bad_json", detail: `no usable verdict JSON ${usageNote}`.trim() };
+          const content: string = body.choices?.[0]?.message?.content || "";
+          const read = readVerdictJson(content);
+          if (read.ok) return { kind: "ok", parsed: read.parsed, meta: mediaInput, note: usageNote };
+          logRejectedAnswer("Tier 3 OpenRouter", model.id, content);
+          return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem} ${usageNote}`.trim() };
         } catch (err: any) {
           return isTimeoutError(err)
             ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) }
