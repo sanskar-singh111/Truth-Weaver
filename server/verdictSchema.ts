@@ -49,6 +49,17 @@ export const VERDICT_JSON_SCHEMA = object({
   }),
   relevant_fact_checks: { type: "array", items: { type: "integer" } },
   media_tied_by: { type: "integer", minimum: 0 },
+  video_claims: {
+    type: "array",
+    maxItems: 3,
+    items: object({
+      claim_id: text,
+      verdict: { type: "string", enum: ["Supported", "Contradicted", "Misleading", "Unverified"] },
+      reasoning: text,
+      shown_article_says_claim: { type: "string", enum: ["yes", "partly", "no", "unclear", "not_found"] },
+      shown_article_older: { type: "string", enum: ["yes", "no", "unclear", "not_found"] },
+    }),
+  },
   sources: {
     type: "array",
     maxItems: 6,

@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyVideoClaimAnswers,
   audioOutputFor,
   claimFrameSeconds,
   describeGroqLimits,
@@ -13,6 +14,7 @@ import {
   readWhisperSegments,
   speechSkipReason,
   transcriptForModel,
+  type VideoClaim,
 } from "./videoSpeech";
 
 test("audio Groq accepts is copied in a fitting container; anything else becomes 16 kHz FLAC", () => {
@@ -148,4 +150,55 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
   assert.deepEqual(screens.get("V2"), { headline: null, outlet: null, date: null, slide_text: null });
   assert.equal(screens.has("V7"), false);
   assert.equal(readClaimScreens("not a list", ["V1"]).size, 0);
+});
+
+// A picked claim with nothing checked yet, as readPickedClaims returns it
+function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
+  return {
+    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`,
+    frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, source_numbers: [], verdict: null, reasoning: null, verdict_note: null,
+    ...extra,
+  };
+}
+
+test("applyVideoClaimAnswers keeps a decisive rating only with a cited source that is not social media", () => {
+  const claims = [claim("V1"), claim("V2"), claim("V3")];
+  const citations = [
+    { number: 1, source_type: "news" },
+    { number: 2, source_type: "social media" },
+  ];
+  const verdicts = applyVideoClaimAnswers(
+    [
+      { claim_id: "V1", verdict: "Contradicted", reasoning: "The dam opened in 2004 [1]." },
+      { claim_id: "v2", verdict: "Supported", reasoning: "A post says so [2]." },
+      { claim_id: "V3", verdict: "Supported", reasoning: "The frame shows the headline." },
+    ],
+    claims,
+    citations
+  );
+  assert.deepEqual(verdicts, ["Contradicted", "Unverified", "Unverified"]);
+  assert.equal(claims[0].verdict_note, null);
+  assert.match(claims[1].verdict_note ?? "", /without citing a numbered source that is not social media/);
+  assert.match(claims[2].verdict_note ?? "", /shown as Unverified/);
+});
+
+test("applyVideoClaimAnswers keeps shown-article readings only for an article that was found", () => {
+  const shown = (status: "found" | "not_found") => ({
+    status, headline: "Dam opens to traffic", outlet: null, query: "q", reason: null, url: null, title: null, publisher: null,
+    published_date: null, date_from: null, days_before_post: null, page_read: false, source_number: null, says_claim: null, older_than_presented: null,
+  });
+  const found = claim("V1", { shown_article: shown("found") as any });
+  const missing = claim("V2", { shown_article: shown("not_found") as any });
+  applyVideoClaimAnswers(
+    [
+      { claim_id: "V1", verdict: "Unverified", reasoning: "Not settled [1].", shown_article_says_claim: "partly", shown_article_older: "yes" },
+      { claim_id: "V2", verdict: "Unverified", reasoning: "Not settled.", shown_article_says_claim: "yes", shown_article_older: "no" },
+    ],
+    [found, missing],
+    [{ number: 1, source_type: "news" }]
+  );
+  assert.equal(found.shown_article?.says_claim, "partly");
+  assert.equal(found.shown_article?.older_than_presented, "yes");
+  assert.equal(missing.shown_article?.says_claim, null);
+  assert.equal(missing.shown_article?.older_than_presented, null);
 });

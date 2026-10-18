@@ -13,7 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach, namesAccount } from "./server/evidenceRule";
+import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach, namesAccount, verdictFromVideoClaims } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -52,6 +52,10 @@ import {
   SPEECH_MAX_VIDEO_SECONDS,
   SHOWN_ARTICLE_NOT_FOUND,
   TRANSCRIBE_MODEL,
+  VIDEO_CLAIM_SEARCHES_MAX,
+  VIDEO_CLAIM_SOURCES_MAX,
+  applyVideoClaimAnswers,
+  formatClock,
   type ClaimScreen,
   type ShownArticle,
   type VideoClaim,
@@ -2908,18 +2912,44 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
 }
 
 /**
- * The searches a video's claims add (see searchShownArticle): one for the first article shown
- * on screen. Every claim with a headline on screen gets a shown_article entry saying what was
- * done. Returns the sources found, each tagged with its claim. Skipped, with the reason on each
- * claim, when this month's Tavily searches have reached their limit.
+ * One claim's own search: its query, and up to VIDEO_CLAIM_SOURCES_MAX results that are not
+ * social media, each tagged with the claim. Sets claim.search.
+ */
+async function searchVideoClaim(claim: VideoClaim, deadlineAt: number): Promise<any[]> {
+  const startedAt = Date.now();
+  const results = await runLiveWebSearch(claim.query, DEFAULT_EVIDENCE_LIMITS.maxSources, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
+  const kept = results.filter((r) => classifySourceType(r.url) !== "social media").slice(0, VIDEO_CLAIM_SOURCES_MAX);
+  claim.search = { status: "ran", query: claim.query, reason: null, results: results.length, added: kept.length };
+  console.log(
+    `[Speech] Search for ${claim.id} in ${secondsSince(startedAt)}s: "${clipText(claim.query, 100)}" returned ${results.length} result(s); ` +
+      `${kept.length} kept: ${kept.map((r) => siteOf(r.url)).join(", ") || "none"}.`
+  );
+  return kept.map((r) => ({ ...r, id: `${r.id}-${claim.id.toLowerCase()}`, video_claim: claim.id }));
+}
+
+/**
+ * The searches a video's claims add, at most VIDEO_CLAIM_SEARCHES_MAX + 1 and all at once: one
+ * for each of the first claims (see searchVideoClaim), and one for the first article shown on
+ * screen (see searchShownArticle). A headline counts as an article shown on screen only when an
+ * outlet or site name was read with it: a headline alone is as likely a slide's title. Every
+ * claim says what was done for it. Returns the sources
+ * found, each tagged with its claim. Skipped, with the reason on each claim, when this month's
+ * Tavily searches have reached their limit.
  */
 async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<any[]> {
   const refused = videoSearchesRefused();
-  const found: any[] = [];
+  if (refused) console.warn(`[Speech] ${refused}`);
+  const work: Array<Promise<any[]>> = [];
+  speech.claims.forEach((claim, i) => {
+    if (refused) claim.search = { status: "skipped", query: claim.query, reason: refused, results: 0, added: 0 };
+    else if (i >= VIDEO_CLAIM_SEARCHES_MAX) {
+      claim.search = { status: "skipped", query: claim.query, reason: `Only the first ${VIDEO_CLAIM_SEARCHES_MAX} claims get a search of their own; this one is rated on the other sources.`, results: 0, added: 0 };
+    } else work.push(searchVideoClaim(claim, deadlineAt));
+  });
   let articleSearched = false;
   for (const claim of speech.claims) {
     const headline = claim.screen?.headline ?? null;
-    if (!headline) continue;
+    if (!headline || !claim.screen?.outlet) continue;
     claim.shown_article = {
       status: "not_searched",
       headline,
@@ -2942,11 +2972,10 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
     else if (articleSearched) claim.shown_article.reason = "Only one shown article is searched for per video.";
     else {
       articleSearched = true;
-      const source = await searchShownArticle(claim, postDate, deadlineAt);
-      if (source) found.push(source);
+      work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
     }
   }
-  return found;
+  return (await Promise.all(work)).flat();
 }
 
 /**
@@ -2983,7 +3012,6 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
         `${audio.copied ? `${result.audio.codec} copied as it is` : `${result.audio.codec ?? "unknown codec"} re-encoded to 16 kHz mono FLAC`}.`
     );
     await request.run(video, audio, stage);
-    if (result.status !== "failed") result.status = "done";
   })();
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), Math.max(0, stage.deadlineAt - Date.now()))));
@@ -3056,7 +3084,8 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
             let speechWork: Promise<VideoSpeech> | null = null;
             if (speech) {
               const stageStartedAt = Date.now();
-              const result = emptySpeech("failed", null, SPEECH_STAGE_BUDGET_MS / 1000);
+              // "done" until a step fails or the time runs out
+              const result = emptySpeech("done", null, SPEECH_STAGE_BUDGET_MS / 1000);
               result.video_seconds = duration;
               const skip = duration === null || duration > SPEECH_MAX_VIDEO_SECONDS ? speechSkipReason({ durationSeconds: duration, hasAudio: null }) : null;
               if (skip) {
@@ -3066,7 +3095,7 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
                 const download = await downloadVideoToFile(source.url, videoPath, { maxBytes: VIDEO_DOWNLOAD_MAX_BYTES, timeoutMs: VIDEO_DOWNLOAD_TIMEOUT_MS });
                 if ("error" in download) {
                   console.warn(`[Speech] The video was not downloaded (${download.error}); its frames are read through the relay and its speech is not checked.`);
-                  reportSpeech({ ...result, reason: `The video could not be downloaded for the speech check (${download.error}).`, seconds: Number(secondsSince(stageStartedAt)) });
+                  reportSpeech({ ...result, status: "failed", reason: `The video could not be downloaded for the speech check (${download.error}).`, seconds: Number(secondsSince(stageStartedAt)) });
                 } else {
                   console.log(`[Speech] Video downloaded once in ${download.seconds}s: ${(download.bytes / 1024 / 1024).toFixed(1)} MB; its frames and audio are read from it.`);
                   result.download = { bytes: download.bytes, seconds: download.seconds };
@@ -3265,12 +3294,23 @@ JSON SCHEMA:
   },
   "relevant_fact_checks": [<the source numbers of the PUBLISHED FACT-CHECKS entries whose reviewed claim is this same claim; an empty array if none of them is, or if no list was given>],
   "media_tied_by": <integer: the number of the source that ties the post's image or video to the event it is said to show; 0 if no source does, or if the post has no image or video>,
+  "video_claims": [
+    {
+      "claim_id": "V1",
+      "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
+      "reasoning": "<1 sentence with its source number>",
+      "shown_article_says_claim": "yes" | "partly" | "no" | "unclear" | "not_found",
+      "shown_article_older": "yes" | "no" | "unclear" | "not_found"
+    }
+  ],
   "sources": [
     { "n": <source number>, "stance": "supports" | "refutes" | "neutral" | "unclear" }
   ]
 }
 
 "atomic_claims": 1 to 3 entries. Include only sub-claims the input actually contains; do not add entries for categories that do not apply.
+
+"video_claims": an empty array, unless the user message lists CLAIMS MADE IN THE VIDEO; then one entry for each of them, as that section says.
 
 "sources": one entry for each numbered source you relied on, at most 6, giving its number and whether it supports or refutes the claim. Do not add sources that are not in the numbered lists.
 
@@ -3336,6 +3376,9 @@ interface Citation {
   source_type: SourceType;
   // Whether this source can tie a post's image or video to the event (see canTieMedia)
   can_tie_media: boolean;
+  // The video claim whose search found it, and the claim whose shown article it is
+  video_claim?: string;
+  shown_article_for?: string;
 }
 
 // The model returns the sources it relied on as { n, stance }. Replace each number with the
@@ -3632,9 +3675,50 @@ function formatVerificationResponse(
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
   }
 
-  // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported
-  // (see atomicConsistency in server/evidenceRule.ts); otherwise Mixed or Unverified
-  const atomic = extras.answeredBy && !breach ? atomicConsistency(reportedVerdict.verdict_label, data.atomic_claims) : null;
+  // The video's claims (see applyVideoClaimAnswers): each rating under the same evidence rule,
+  // with the numbers of the sources found for it in the tier that answered
+  const speech = extras.videoSpeech ?? null;
+  let videoVerdicts: string[] = [];
+  if (speech) {
+    const citations = extras.evidenceGiven?.citations ?? [];
+    for (const claim of speech.claims) {
+      claim.verdict = null;
+      claim.reasoning = null;
+      claim.verdict_note = null;
+      claim.source_numbers = extras.answeredBy ? citations.filter((c) => c.video_claim === claim.id || c.shown_article_for === claim.id).map((c) => c.number) : [];
+      if (claim.shown_article) claim.shown_article.source_number = extras.answeredBy ? citations.find((c) => c.shown_article_for === claim.id)?.number ?? null : null;
+    }
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, speech.claims, citations) : [];
+    if (videoVerdicts.length > 0) console.log(`[Evidence] Video claims rated: ${speech.claims.map((c) => `${c.id} ${c.verdict ?? "not rated"}${c.verdict_note ? " (changed: no usable source cited)" : ""}`).join(", ")}.`);
+  }
+  delete data.video_claims;
+
+  // A post whose text is only an opinion takes its overall verdict from its video's claims
+  // (see verdictFromVideoClaims), when the model rated any
+  if (extras.answeredBy && !breach && reportedVerdict.verdict_label === "Opinion") {
+    const fromVideo = verdictFromVideoClaims(videoVerdicts);
+    if (fromVideo) {
+      verdictAdjustment = {
+        original_verdict: "Opinion",
+        reason: isMostlyDevanagari(extras.claimText ?? "")
+          ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${videoVerdicts.join(", ")}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
+          : `The post's text is an opinion, but its video makes factual claims, rated ${videoVerdicts.join(", ")}; the overall verdict follows them: ${fromVideo}.`,
+      };
+      console.warn(`[Evidence] Verdict changed from Opinion to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${videoVerdicts.join(", ")}.`);
+      reportedVerdict.verdict_label = fromVideo;
+    }
+  }
+
+  // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported,
+  // the video's claims included (see atomicConsistency in server/evidenceRule.ts); otherwise
+  // Mixed or Unverified
+  const atomic =
+    extras.answeredBy && !breach
+      ? atomicConsistency(reportedVerdict.verdict_label, [
+          ...(Array.isArray(data.atomic_claims) ? data.atomic_claims : []),
+          ...videoVerdicts.map((verdict) => ({ verdict })),
+        ])
+      : null;
   if (atomic) {
     const original = reportedVerdict.verdict_label;
     const list = atomic.verdicts.join(", ");
@@ -4751,6 +4835,8 @@ Most posts checked here come from people in India. When a name could mean someth
 - The kind of place and the objects can show which reading fits the scene. When they only fit one reading, prefer it; when they fit both, they settle nothing.
 - Never take what happened, its outcome, or who anyone is from the notes. The event words and the claimed event still come from the text.
 
+"Claims the video's speaker makes" (given for some posts with a video): claims picked from a machine transcript of the video's speech. When the text reports an event, they are only clues, like the notes. When the text itself reports no event (a view, a reaction, praise or a joke about the video), write "query", "anchors", "event_words" and the neutral queries about the first of these claims instead.
+
 "anchors": two to five names that pin the claim down: places, organisations and people, each as short as news headlines write it (a town's name alone, an organisation's short name). For each: "en", the name in English letters; "hi", the name as Hindi news writes it in Devanagari, or in English letters when Hindi news keeps it that way; "ambiguous": true when that short name could also mean other well-known places, people or organisations (a common first name or surname, a name shared by a town and a company), else false. Never a general body such as the police, the army, the government or a court, and no words for kinds of people (student, farmer, minister). Fewer than two only when the text names fewer.
 
 "event_words": six to twelve single words for what is said to have happened, as actions or objects, in English and in Hindi (Devanagari) as Hindi news writes them. Give the text's own words and also neutral words a report of the same event would use even if the claim turns out wrong. Example: for a claimed stabbing, "stabbed", "knife", "attack", "fight", "चाकू", "हमला", "झगड़ा". No names, no places, no words for people (student, police, victim) and no dates.
@@ -5641,6 +5727,7 @@ async function verifyClaimCascade(
     const listed = [...keptSources, ...addedSources].find((s) => isSameSource(s, found));
     if (listed) {
       if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
+      if (found.video_claim && !listed.video_claim) listed.video_claim = found.video_claim;
       if (found.page_excerpt && !listed.page_excerpt) listed.page_excerpt = found.page_excerpt;
       if (found.date && !listed.date) listed.date = found.date;
     } else {
@@ -5726,6 +5813,48 @@ async function verifyClaimCascade(
     });
     block +=
       "These articles were found by keyword search and may be about a different claim. An entry's rating applies only if the claim it reviewed makes the same assertion as the claim under verification (in any language); list the numbers of those entries in \"relevant_fact_checks\". What an entry reports happened can still support or refute the claim under verification (see A FACT-CHECK OF A DIFFERENT CLAIM).\n";
+    return block;
+  };
+
+  // The claims the video's speaker makes, for the answering model, with the numbers of the
+  // sources found for each (its own search, and the article shown on screen when it was found)
+  const buildVideoClaimsBlock = (limits: EvidenceLimits): string => {
+    const claims = speechForQuery?.claims ?? [];
+    if (claims.length === 0) return "";
+    const { search } = numberedEvidence(limits);
+    const numbers = (pick: (s: any) => boolean) => search.map((src, i) => (pick(src) ? i + 1 : 0)).filter((n) => n > 0);
+    const quoted = (label: string, value: string | null) => (value ? `${label} "${value}"` : null);
+    let block =
+      "\n\nCLAIMS MADE IN THE VIDEO (picked from a machine transcript of the video's speech, which may have errors; rate each in \"video_claims\"):\n";
+    for (const claim of claims) {
+      const screen = claim.screen;
+      const onScreen = screen ? [quoted("headline", screen.headline), quoted("outlet", screen.outlet), quoted("date", screen.date), quoted("slide text", screen.slide_text)].filter(Boolean).join(", ") : "";
+      const own = numbers((src) => src.video_claim === claim.id);
+      const shown = claim.shown_article;
+      const shownNumber = numbers((src) => src.shown_article_for === claim.id)[0];
+      block +=
+        `- ${claim.id}, said at ${formatClock(claim.start)}: "${clipText(claim.transcript_line, 300)}"\n` +
+        `  Claim: "${claim.claim}"\n` +
+        `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
+        `  Sources from this claim's own search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (no search of its own)")}\n` +
+        `  Article shown on screen: ${
+          !shown
+            ? "none"
+            : shown.status === "found" && shownNumber
+            ? `found by search as [${shownNumber}], published ${shown.published_date ?? "on a date neither the search nor the page states"}` +
+              `${shown.days_before_post !== null ? ` (${shown.days_before_post} day(s) before the post, which was posted ${unfurled?.publishedDate ?? "on a date not known"})` : ""}`
+            : shown.status === "not_searched"
+            ? `"${shown.headline}" was shown but not searched for`
+            : `"${shown.headline}" was shown; ${SHOWN_ARTICLE_NOT_FOUND}`
+        }\n`;
+    }
+    block +=
+      "Rules for \"video_claims\": one entry per claim above, with its \"claim_id\". \"verdict\" is Supported, Contradicted, Misleading or Unverified, by the same rules as the overall verdict, and \"reasoning\" cites the numbered sources it rests on, like [3]. " +
+      "What the video shows on screen, a screenshot of an article included, is never evidence by itself: only a numbered source is. A claim no numbered source speaks to is Unverified. " +
+      "\"shown_article_says_claim\": for a claim whose shown article was found, whether that article says what the speaker claims (yes, partly, no or unclear); else \"not_found\". " +
+      "\"shown_article_older\": for a claim whose shown article was found, \"yes\" when it is older than the video presents it (for example the speaker presents it as recent news, but it was published long before the post), \"no\" or \"unclear\"; else \"not_found\". " +
+      "An article that was not found does not by itself make the claim false. " +
+      "When the post's own text is only an opinion or a reaction, the overall verdict follows these claims; otherwise rate the post as usual and treat these as more of what it presents. Keep each \"reasoning\" to one short sentence.\n";
     return block;
   };
 
@@ -5902,7 +6031,7 @@ async function verifyClaimCascade(
       }
     }
 
-    const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits);
+    const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + buildVideoClaimsBlock(limits);
     // Said outright, so a model with nothing to cite does not fall back on its memory
     const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
     return (
@@ -5951,6 +6080,9 @@ async function verifyClaimCascade(
           title: src.title ?? null,
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
+          // Found by a video claim's own search, or the article shown on screen at a claim
+          ...(src.video_claim ? { video_claim: src.video_claim } : {}),
+          ...(src.shown_article_for ? { shown_article_for: src.shown_article_for } : {}),
         })),
         ...factChecks.map((fc, i) => {
           // A published fact-check is judged on its title and the claim it reviewed

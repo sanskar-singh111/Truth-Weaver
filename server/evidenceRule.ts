@@ -133,3 +133,23 @@ export function atomicConsistency(verdictLabel: string, atomicClaims: unknown): 
   const someFalse = verdicts.some((v) => v === "Contradicted" || v === "Misleading");
   return { label: someSupported && someFalse ? "Mixed" : "Unverified", verdicts };
 }
+
+/**
+ * The overall verdict for a post whose text is only an opinion, from the ratings of the claims
+ * its video makes ("Opinion" and unrated ones left out): every claim Supported gives Supported,
+ * every one Contradicted gives Contradicted; a supported claim with a contradicted or misleading
+ * one gives Mixed; contradicted or misleading claims with none supported give Misleading;
+ * anything else (an unverified claim among them, with nothing false) gives Unverified. null
+ * when no claim was rated, so the post stays an Opinion.
+ */
+export function verdictFromVideoClaims(verdicts: string[]): "Supported" | "Contradicted" | "Misleading" | "Mixed" | "Unverified" | null {
+  const rated = verdicts.filter((v) => ["Supported", "Contradicted", "Misleading", "Unverified"].includes(v));
+  if (rated.length === 0) return null;
+  if (rated.every((v) => v === "Supported")) return "Supported";
+  if (rated.every((v) => v === "Contradicted")) return "Contradicted";
+  const someSupported = rated.includes("Supported");
+  const someFalse = rated.some((v) => v === "Contradicted" || v === "Misleading");
+  if (someSupported && someFalse) return "Mixed";
+  if (someFalse) return "Misleading";
+  return "Unverified";
+}

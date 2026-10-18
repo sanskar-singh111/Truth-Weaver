@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia, namesAccount } from "./evidenceRule";
+import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia, namesAccount, verdictFromVideoClaims } from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -115,4 +115,15 @@ test("atomic consistency: Supported only when every rated sub-claim is Supported
   // Only an overall Supported is checked
   assert.equal(atomicConsistency("Mixed", claims("Supported", "Contradicted")), null);
   assert.equal(atomicConsistency("Contradicted", claims("Supported")), null);
+});
+
+test("an opinion post's verdict follows its video's claims", () => {
+  assert.equal(verdictFromVideoClaims(["Supported", "Supported"]), "Supported");
+  assert.equal(verdictFromVideoClaims(["Contradicted", "Contradicted"]), "Contradicted");
+  assert.equal(verdictFromVideoClaims(["Supported", "Contradicted"]), "Mixed");
+  assert.equal(verdictFromVideoClaims(["Contradicted", "Misleading"]), "Misleading");
+  assert.equal(verdictFromVideoClaims(["Contradicted", "Unverified"]), "Misleading");
+  assert.equal(verdictFromVideoClaims(["Supported", "Unverified"]), "Unverified");
+  assert.equal(verdictFromVideoClaims(["Opinion"]), null);
+  assert.equal(verdictFromVideoClaims([]), null);
 });

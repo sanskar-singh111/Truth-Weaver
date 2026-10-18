@@ -3,6 +3,7 @@
 // and which of its claims are checked. server.ts does the calls.
 
 import { cleanNoteText } from "./noteRedact";
+import { DECISIVE_VERDICTS } from "./evidenceRule";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -197,7 +198,21 @@ export interface VideoClaim {
   screen_note: string | null;
   // The article shown on screen at the claim; null when no headline was read there
   shown_article: ShownArticle | null;
+  // This claim's own search (at most VIDEO_CLAIM_SEARCHES_MAX claims get one)
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number } | null;
+  // The numbered sources found for this claim (its own search and its shown article)
+  source_numbers: number[];
+  // The answering model's rating, after the evidence rule; null when no model rated it
+  verdict: "Supported" | "Contradicted" | "Misleading" | "Unverified" | null;
+  reasoning: string | null;
+  // Set when the server changed the model's rating, saying why
+  verdict_note: string | null;
 }
+
+// Claims that get a search of their own; with the one shown article, at most 3 extra searches a video
+export const VIDEO_CLAIM_SEARCHES_MAX = 2;
+// Results a claim's search adds to the sources, at most
+export const VIDEO_CLAIM_SOURCES_MAX = 2;
 
 // An article or headline shown on screen, and what a search found for it (see server/shownArticle.ts)
 export interface ShownArticle {
@@ -279,6 +294,11 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       screen: null,
       screen_note: null,
       shown_article: null,
+      search: null,
+      source_numbers: [],
+      verdict: null,
+      reasoning: null,
+      verdict_note: null,
     });
   }
   return claims;
@@ -315,4 +335,56 @@ export function readClaimScreens(value: unknown, ids: string[]): Map<string, Cla
     });
   }
   return screens;
+}
+
+// ------------------------------------------------------------------------------
+// The answering model's ratings of the video's claims
+// ------------------------------------------------------------------------------
+
+const RATED = ["Supported", "Contradicted", "Misleading", "Unverified"] as const;
+const SAYS = ["yes", "partly", "no", "unclear"] as const;
+const OLDER = ["yes", "no", "unclear"] as const;
+
+// Source numbers like [2] or [1, 4] in a text
+function citedIn(text: string): number[] {
+  const numbers = new Set<number>();
+  for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) for (const n of match[1].split(",")) numbers.add(Number(n.trim()));
+  return [...numbers];
+}
+
+/**
+ * Puts the answering model's "video_claims" on the claims, under the same evidence rule as the
+ * overall verdict: a decisive rating must cite at least one numbered source that is not social
+ * media, else it is shown as Unverified and says why. What is on screen is never a numbered
+ * source, so a rating resting on the video alone fails here too. The shown-article readings
+ * are kept only for an article that was found. A claim the model did not rate keeps a null
+ * verdict. Returns the ratings now on the claims.
+ */
+export function applyVideoClaimAnswers(
+  answer: unknown,
+  claims: VideoClaim[],
+  citations: Array<{ number: number; source_type: string }>
+): string[] {
+  const entries: any[] = Array.isArray(answer) ? answer : [];
+  for (const claim of claims) {
+    const entry = entries.find((e) => typeof e?.claim_id === "string" && e.claim_id.trim().toUpperCase() === claim.id);
+    if (!entry) continue;
+    const verdict = (RATED as readonly string[]).includes(entry.verdict) ? (entry.verdict as VideoClaim["verdict"]) : "Unverified";
+    claim.reasoning = typeof entry.reasoning === "string" && entry.reasoning.trim() ? entry.reasoning.trim().slice(0, 600) : null;
+    claim.verdict = verdict;
+    if (verdict && DECISIVE_VERDICTS.includes(verdict)) {
+      const cited = citedIn(claim.reasoning ?? "");
+      const usable = citations.filter((c) => cited.includes(c.number) && c.source_type !== "social media");
+      if (usable.length === 0) {
+        claim.verdict_note = `The model rated this claim "${verdict}" without citing a numbered source that is not social media, so it is shown as Unverified.`;
+        claim.verdict = "Unverified";
+      }
+    }
+    const shown = claim.shown_article;
+    if (shown && shown.status === "found") {
+      shown.says_claim = (SAYS as readonly string[]).includes(entry.shown_article_says_claim) ? entry.shown_article_says_claim : null;
+      shown.older_than_presented = (OLDER as readonly string[]).includes(entry.shown_article_older) ? entry.shown_article_older : null;
+    }
+  }
+  return claims.map((c) => c.verdict).filter((v): v is NonNullable<VideoClaim["verdict"]> => Boolean(v));
 }
