@@ -3,7 +3,7 @@
 const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
 
 // error is null when the text parsed
-type Parsed = { ok: boolean; value?: any; error: string | null };
+type Parsed = { ok: boolean; value?: any; error: string | null; repair?: string };
 
 function tryParse(text: string): Parsed {
   try {
@@ -13,15 +13,45 @@ function tryParse(text: string): Parsed {
   }
 }
 
+// Stray closing braces removed at most by closeEarlyRepair
+const MAX_EARLY_CLOSE_REPAIRS = 3;
+
 /**
- * The JSON in a model's answer: the whole answer, else the inside of a ```json fence, else the
- * text from the first "{" to the last "}". The first parse error when none of them parses.
+ * Seen from gemini-3.5-flash-lite in JSON mode: the root object is closed one brace early, in
+ * the middle of the answer, and the remaining keys follow it (`..."atomic_claims":[{...}]},
+ * "text_audit":{...},"sources":[]}`). JSON.parse then stops at "after JSON". The brace that
+ * closed the object early is removed, when what follows it starts another key, and the text is
+ * parsed again. Nothing else in the answer is changed. null when it is not that case.
+ */
+function closeEarlyRepair(text: string, error: string | null): { value: any; removed: number } | null {
+  let current = text;
+  let currentError = error;
+  for (let removed = 1; removed <= MAX_EARLY_CLOSE_REPAIRS; removed++) {
+    const position = Number(currentError?.match(/after JSON at position (\d+)/)?.[1]);
+    if (!Number.isFinite(position)) return null;
+    let brace = position - 1;
+    while (brace >= 0 && /\s/.test(current[brace])) brace--;
+    if (current[brace] !== "}" || !/^\s*,\s*"/.test(current.slice(position))) return null;
+    current = current.slice(0, brace) + current.slice(brace + 1);
+    const parsed = tryParse(current);
+    if (parsed.ok) return parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value) ? { value: parsed.value, removed } : null;
+    currentError = parsed.error;
+  }
+  return null;
+}
+
+/**
+ * The JSON in a model's answer: the whole answer, else the answer with an object that closed
+ * early repaired (see closeEarlyRepair), else the inside of a ```json fence, else the text from
+ * the first "{" to the last "}". The first parse error when none of them parses.
  */
 export function parseLlmJson(rawText: string): Parsed {
   const cleaned = (rawText ?? "").trim();
   if (!cleaned) return { ok: false, error: "the answer is empty" };
   const direct = tryParse(cleaned);
   if (direct.ok) return direct;
+  const repaired = closeEarlyRepair(cleaned, direct.error);
+  if (repaired) return { ok: true, value: repaired.value, error: null, repair: `removed ${repaired.removed} closing brace(s) that ended the object early` };
   const fenced = cleaned.includes("```") ? cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/)?.[1] : undefined;
   if (fenced) {
     const parsed = tryParse(fenced.trim());
@@ -52,7 +82,8 @@ function aroundError(text: string, error: string, chars = 60): string | null {
 }
 
 // problem is null when the verdict can be used
-export type VerdictRead = { ok: boolean; parsed?: any; problem: string | null };
+// repair: what was fixed in the text before it parsed, when anything was
+export type VerdictRead = { ok: boolean; parsed?: any; problem: string | null; repair?: string };
 
 /**
  * The model's verdict JSON, or why it cannot be used: the answer is empty or not JSON (with the
@@ -90,5 +121,5 @@ export function readVerdictJson(rawText: string): VerdictRead {
   if (!VERDICT_LABELS.includes(label)) {
     return { ok: false, problem: `"overall_verdict.verdict_label" is ${JSON.stringify(label).slice(0, 60)}, not one of ${VERDICT_LABELS.join(", ")}` };
   }
-  return { ok: true, parsed: value, problem: null };
+  return { ok: true, parsed: value, problem: null, ...(parsed.repair ? { repair: parsed.repair } : {}) };
 }

@@ -35,3 +35,19 @@ test("says when the JSON is not an object or has no usable verdict", () => {
     '"overall_verdict.verdict_label" is "False", not one of Supported, Contradicted, Misleading, Unverified, Mixed, Opinion'
   );
 });
+
+test("repairs an object that was closed early with the remaining keys after it, and says so", () => {
+  // The shape seen from a model: the root object closed after "atomic_claims", then more keys
+  const early =
+    '{"overall_verdict": {"verdict_label": "Unverified", "takeaway": "No source shows the bridge fell."}, "scores": {"overall_confidence_percent": 60}, ' +
+    '"atomic_claims": [{"claim_id": "c1", "verdict": "Unverified"}]}, "text_audit": {"has_inaccuracies": false, "incorrect_segments": []}, "relevant_fact_checks": [], "sources": []}';
+  const read = readVerdictJson(early);
+  assert.equal(read.ok, true);
+  assert.equal(read.repair, "removed 1 closing brace(s) that ended the object early");
+  assert.deepEqual(Object.keys(read.parsed), ["overall_verdict", "scores", "atomic_claims", "text_audit", "relevant_fact_checks", "sources"]);
+  assert.equal(read.parsed.overall_verdict.verdict_label, "Unverified");
+  // Text after the JSON that is not another key is not repaired
+  const twoObjects = readVerdictJson('{"overall_verdict": {"verdict_label": "Unverified"}} {"again": 1}');
+  assert.equal(twoObjects.ok, false);
+  assert.match(twoObjects.problem ?? "", /^not valid JSON: Unexpected non-whitespace character after JSON/);
+});

@@ -5370,7 +5370,7 @@ async function verifyClaimCascade(
                 `${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""}` +
                 `${finishReason && finishReason !== "STOP" ? `, finish reason ${finishReason}` : ""})`
               : undefined;
-          if (read.ok) return { kind: "ok", parsed: read.parsed, note: usageNote };
+          if (read.ok) return { kind: "ok", parsed: read.parsed, note: [usageNote, read.repair && `(JSON repaired: ${read.repair})`].filter(Boolean).join(" ") || undefined };
           logRejectedAnswer("Tier 1 Gemini", model, text);
           return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem}${usageNote ? ` ${usageNote}` : ""}` };
         } catch (err: any) {
@@ -5506,7 +5506,7 @@ async function verifyClaimCascade(
             };
           }
           const read = readVerdictJson(content);
-          if (read.ok) return { kind: "ok", parsed: read.parsed, note: usageNote };
+          if (read.ok) return { kind: "ok", parsed: read.parsed, note: [usageNote, read.repair && `(JSON repaired: ${read.repair})`].filter(Boolean).join(" ") };
           logRejectedAnswer("Tier 2 Groq", model, content);
           return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem} ${usageNote}`.trim() };
         } catch (err: any) {
@@ -5619,7 +5619,7 @@ async function verifyClaimCascade(
               : "";
           const content: string = body.choices?.[0]?.message?.content || "";
           const read = readVerdictJson(content);
-          if (read.ok) return { kind: "ok", parsed: read.parsed, meta: mediaInput, note: usageNote };
+          if (read.ok) return { kind: "ok", parsed: read.parsed, meta: mediaInput, note: [usageNote, read.repair && `(JSON repaired: ${read.repair})`].filter(Boolean).join(" ") };
           logRejectedAnswer("Tier 3 OpenRouter", model.id, content);
           return { kind: "bad_json", detail: `no usable verdict JSON: ${read.problem} ${usageNote}`.trim() };
         } catch (err: any) {
