@@ -68,14 +68,29 @@ export function mentionsMedia(text: string): boolean {
   return MEDIA_WORDS.some((word) => containsWord(text, word));
 }
 
+/** True when the text names the posting account: its handle, with or without the @, as a whole word */
+export function namesAccount(text: string, handle: string | null | undefined): boolean {
+  const bare = (handle ?? "").trim().replace(/^@/, "");
+  return bare.length >= 3 && (containsWord(text, `@${bare}`) || containsWord(text, bare));
+}
+
 /**
- * Whether a numbered source can tie a post's media to the event: it is about the claim (it
- * passes the relevance check, or quotes the post) and its title, snippet or read page mentions
- * the media or quotes the post. A source about the event that says nothing of any image or
- * video cannot show that this one depicts it.
+ * Whether a numbered source can tie a post's image or video to the event it is said to show:
+ *   a) it quotes the post's text or names the posting account (it is about this post), or
+ *   b) it is a fact-checker whose title, snippet or read page is about this post's media: it
+ *      passes the relevance check and mentions an image or video.
+ * A news report showing its own footage or photos of the same event does not count: that its
+ * footage shows the event says nothing of whether this post's does.
  */
-export function canTieMedia(source: { text: string; aboutClaim: boolean; quotesPost: boolean }): boolean {
-  return source.aboutClaim && (source.quotesPost || mentionsMedia(source.text));
+export function canTieMedia(source: {
+  text: string;
+  isFactChecker: boolean;
+  passesRelevance: boolean;
+  quotesPost: boolean;
+  namesAccount: boolean;
+}): boolean {
+  if (source.quotesPost || source.namesAccount) return true;
+  return source.isFactChecker && source.passesRelevance && mentionsMedia(source.text);
 }
 
 /**

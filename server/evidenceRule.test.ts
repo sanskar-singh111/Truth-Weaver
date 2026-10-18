@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia } from "./evidenceRule";
+import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia, namesAccount } from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -67,17 +67,32 @@ test("media rule: only Supported verdicts of posts that present media are checke
   assert.equal(mediaTieBreach("Supported", { media_tied_by: 0 }, false, () => false), null);
 });
 
-test("a source ties the media only when it is about the claim and mentions the media or quotes the post", () => {
-  const flood = "Floodwater reached the market in Lakeview on Monday, officials said.";
-  const footage = "Footage of floodwater in the Lakeview market was filmed on Monday, the city confirmed.";
-  assert.equal(canTieMedia({ text: footage, aboutClaim: true, quotesPost: false }), true);
-  // About the event, but says nothing of any image or video
-  assert.equal(canTieMedia({ text: flood, aboutClaim: true, quotesPost: false }), false);
-  // Quotes the post, about the claim
-  assert.equal(canTieMedia({ text: flood, aboutClaim: true, quotesPost: true }), true);
-  // Mentions a video, but is not about the claim
-  assert.equal(canTieMedia({ text: "A video of a parade in another town", aboutClaim: false, quotesPost: false }), false);
-  // Other languages, whole words only
+test("a source ties a post's media only when it is about this post, or is a fact-checker about its media", () => {
+  const source = (text: string, extra: Partial<Parameters<typeof canTieMedia>[0]> = {}) =>
+    canTieMedia({ text, isFactChecker: false, passesRelevance: true, quotesPost: false, namesAccount: false, ...extra });
+  // Different footage of the same event: a news report with its own video does not count
+  assert.equal(source("Video obtained by reporters shows smoke rising over the Lakeview market on Monday."), false);
+  assert.equal(source("Photos: floodwater fills the Lakeview market", { passesRelevance: true }), false);
+  // A source that quotes the post or names the account that posted it
+  assert.equal(source("The post says the market flooded this morning.", { quotesPost: true }), true);
+  assert.equal(source("A clip shared by @riverwatch is from 2019.", { namesAccount: true }), true);
+  // A fact-checker about the media, on topic
+  assert.equal(source("Fact check: the viral video of the Lakeview market flood is from 2019.", { isFactChecker: true }), true);
+  // A fact-checker on topic that says nothing of any image or video, or off topic
+  assert.equal(source("Fact check: the Lakeview market did not flood on Monday.", { isFactChecker: true }), false);
+  assert.equal(source("Fact check: a video of a parade elsewhere", { isFactChecker: true, passesRelevance: false }), false);
+});
+
+test("an account is named by its handle, with or without the @, as a whole word", () => {
+  assert.equal(namesAccount("The clip was first posted by @riverwatch on Monday.", "@riverwatch"), true);
+  assert.equal(namesAccount("Posted by riverwatch, the clip went viral.", "@riverwatch"), true);
+  assert.equal(namesAccount("Posted by riverwatchers on Monday.", "@riverwatch"), false);
+  assert.equal(namesAccount("Posted by x on Monday.", "@x"), false);
+  assert.equal(namesAccount("anything", null), false);
+});
+
+test("media words in English, Hindi and Arabic, whole words only", () => {
+  assert.equal(mentionsMedia("Footage of floodwater in the market"), true);
   assert.equal(mentionsMedia("बाज़ार में पानी का वीडियो सोमवार का है"), true);
   assert.equal(mentionsMedia("المقطع يظهر السوق يوم الاثنين"), true);
   assert.equal(mentionsMedia("The videographer's union met"), false);

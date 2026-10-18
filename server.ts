@@ -13,7 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach } from "./server/evidenceRule";
+import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach, namesAccount } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -2699,7 +2699,7 @@ SOURCES AND CITATIONS (MANDATORY):
 - Each source is labelled with a type. A "social media" source can show that a claim is circulating, but it cannot confirm or refute anything: never cite one as proof of a fact, and never rest the verdict on one. If the only sources are social media posts, the verdict is "Unverified" (or "Opinion", when that is what the input is).
 - The details listed under PRIMARY SOURCE (platform, author, date posted, post text) were read from the platform for this request. Stating them needs no number; say that they come from the post itself.
 - A statement about what attached media shows is your own observation and needs no number; say that it is what the media shows. It can describe the media (what is visible, what text it carries), but it is not evidence of what happened in the world: a verdict of "Supported", "Contradicted", "Misleading" or "Mixed" about a real-world event must rest on at least one numbered source that is not social media. When only the media speaks to the event, the verdict is "Unverified", and what the media shows goes in the text fields.
-- When a post presents an image or video as showing an event, the claim is that this media shows that event. Reports that the event happened do not support the post unless a source ties this media to that event (it describes this image or footage, or traces where it comes from). Without such a source the verdict is not "Supported": use "Unverified", or "Misleading" or "Contradicted" when a source shows the media is from another time, place or event. Give the number of the source that ties the media to the event in "media_tied_by".
+- When a post presents an image or video as showing an event, the claim is that this media shows that event. Reports that the event happened do not support the post unless a source ties this media to that event: it quotes the post or names the account that posted it, or it is a fact-check about this image or footage. A news report showing its own footage or photos of the same event does not tie this post's media to it. Without such a source the verdict is not "Supported": use "Unverified", or "Misleading" or "Contradicted" when a source shows the media is from another time, place or event. Give the number of the source that ties the media to the event in "media_tied_by".
 - A reading listed under AUTOMATED SIGNALS (a detector score or file metadata) needs no number; say that it is an automated signal. A detector score is a signal, not proof: never state that media is AI-generated, manipulated or authentic on a score alone.
 
 REPLY LANGUAGE: The user message ends with a REPLY LANGUAGE line that says which language each text field is written in. Follow it. Verdict labels, "stance" values and JSON keys always stay in English, exactly as the schema spells them.
@@ -3141,13 +3141,12 @@ function formatVerificationResponse(
       : null;
   if (mediaBreach) {
     const original = reportedVerdict.verdict_label;
-    const named =
-      mediaBreach.named === null ? "" : ` (the source it named, [${mediaBreach.named}], is not about the claim or does not mention the image or video)`;
+    const named = mediaBreach.named === null ? "" : ` (the model named [${mediaBreach.named}], which is not about this post or its media)`;
     verdictAdjustment = {
       original_verdict: original,
       reason: isMostlyDevanagari(extras.claimText ?? "")
-        ? `मॉडल ने "${original}" जवाब दिया था, लेकिन किसी स्रोत ने यह नहीं दिखाया कि पोस्ट की तस्वीर या वीडियो उसी घटना का है, इसलिए यह नतीजा Unverified दिखाया गया है।`
-        : `The model answered "${original}", but no source ties this post's image or video to the event it is said to show${named}, so this result is shown as Unverified.`,
+        ? "स्रोत घटना की पुष्टि करते हैं, पर कोई यह नहीं दिखाता कि यह तस्वीर या वीडियो उसी घटना का है।"
+        : "Sources confirm the event, but none shows that this media is from it.",
     };
     reportedVerdict.verdict_label = "Unverified";
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: no source ties the post's media to the event${named}.`);
@@ -5269,6 +5268,16 @@ async function verifyClaimCascade(
     visualNotes,
     postPresentsMedia: isSocialPost && postHasMedia,
   };
+  // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
+  // its text (title, snippet and any read page), its type and the relevance check
+  const tieCheck = (text: string, isFactChecker: boolean, asResult: { title?: unknown; snippet?: unknown }) =>
+    canTieMedia({
+      text,
+      isFactChecker,
+      passesRelevance: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
+      quotesPost: Boolean(captionText) && quotesCaption(text, captionText as string),
+      namesAccount: namesAccount(text, unfurled?.authorHandle),
+    });
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     return {
@@ -5284,7 +5293,7 @@ async function verifyClaimCascade(
           publisher: src.publisher,
           title: src.title ?? null,
           source_type: sourceTypeOf(src),
-          can_tie_media: canTieMedia({ text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, aboutClaim: isAboutClaim(src), quotesPost: quotesPost(src) }),
+          can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
         })),
         ...factChecks.map((fc, i) => {
           // A published fact-check is judged on its title and the claim it reviewed
@@ -5297,11 +5306,7 @@ async function verifyClaimCascade(
             publisher: fc.publisher,
             title: fc.title,
             source_type: classifySourceType(fc.url, true),
-            can_tie_media: canTieMedia({
-              text,
-              aboutClaim: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
-              quotesPost: Boolean(captionText) && quotesCaption(text, captionText as string),
-            }),
+            can_tie_media: tieCheck(text, true, asResult),
           };
         }),
       ],
