@@ -37,6 +37,9 @@ import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memoryS
 
 const execFileAsync = promisify(execFile);
 
+// A PORT given when the server is started (PORT=3917 npm run dev, or the host's own) is read
+// before .env is loaded, since .env overrides the environment
+const PORT_AT_START = process.env.PORT;
 dotenv.config({ override: true });
 
 // Every log line from here on has API key values and key-shaped strings replaced
@@ -56,8 +59,9 @@ const upload = multer({
   limits: { fileSize: UPLOAD_MAX_BYTES, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 },
 });
 
-// Hosts such as Render set PORT; 3000 is the local default (the eval runner and launch entries use it)
-const PORT = Number.parseInt(process.env.PORT ?? "", 10) || 3000;
+// Hosts such as Render set PORT; 3000 is the local default. A PORT given at start wins over one
+// in .env, so the eval server can run on its own port (see "How to run it" in the README).
+const PORT = Number.parseInt(PORT_AT_START ?? "", 10) || Number.parseInt(process.env.PORT ?? "", 10) || 3000;
 
 // ==============================================================================
 // 1. ACCOUNT KEY POOL CLASS (TypeScript)
