@@ -24,7 +24,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
-import { addOnTop, assembleSources, type SourceType } from "./server/sourceOrder";
+import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { matchingExcerpt, sharesClaimTerms } from "./server/pageExcerpt";
@@ -1228,23 +1228,17 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
 // 3.0 READING A TOP SOURCE'S PAGE
 // ==============================================================================
 
-// One of the first two sources, when it is a fact-checker or news, its snippet is too short to
-// say much (SerpAPI gives one line) and it is about the claim (it passes the relevance check or
-// quotes the post), is read from its own page: the page's sentences that match the claim (see
-// server/pageExcerpt.ts) are added to what the model is shown of it.
-const PAGE_READ_TOP_SOURCES = 2;
-const PAGE_READ_SHORT_SNIPPET_CHARS = 300;
+// Up to PAGE_READ_MAX_PAGES sources the model is shown are read from their own pages: those about
+// the claim (they pass the relevance check or quote the post), fact-checkers first, then news,
+// whatever the length of their snippets (see pickPagesToRead in server/sourceOrder.ts). The
+// page's sentences that match the claim (see server/pageExcerpt.ts) are added to what the model
+// is shown of the source.
+const PAGE_READ_MAX_PAGES = 2;
 const PAGE_READ_TIMEOUT_MS = 4_000;
 // Bytes of a page read at most; the rest is not downloaded
 const PAGE_READ_MAX_BYTES = 1024 * 1024;
 // Characters of matching sentences kept from a page
 const PAGE_EXCERPT_MAX_CHARS = 600;
-
-function needsPageRead(source: any): boolean {
-  const type = sourceTypeOf(source);
-  const snippet = String(source.snippet ?? "");
-  return (type === "fact-checker" || type === "news") && (source.retrieved_via === "serpapi" || snippet.length < PAGE_READ_SHORT_SNIPPET_CHARS);
-}
 
 // Up to PAGE_READ_MAX_BYTES of a page's HTML, through safeFetch (a search result's URL is not ours)
 async function readPageHtml(url: string, timeoutMs: number): Promise<{ html: string; bytes: number; cut: boolean } | { error: string }> {
@@ -1287,10 +1281,9 @@ async function readPageHtml(url: string, timeoutMs: number): Promise<{ html: str
 }
 
 /**
- * Reads the pages of the first PAGE_READ_TOP_SOURCES sources that need it (see needsPageRead)
- * and are about the claim (`isAboutClaim`), at the same time, and sets `page_excerpt` on each
- * source whose page has matching sentences. A source whose page cannot be read, or has none,
- * keeps its snippet alone. Every read, and every short snippet left unread, is logged.
+ * Reads the pages of up to PAGE_READ_MAX_PAGES sources (see pickPagesToRead), at the same time,
+ * and sets `page_excerpt` on each source whose page has matching sentences. A source whose page
+ * cannot be read, or has none, keeps its snippet alone. Every read is logged.
  */
 async function addPageExcerpts(
   sources: any[],
@@ -1299,17 +1292,17 @@ async function addPageExcerpts(
   isAboutClaim: (source: any) => boolean,
   deadlineAt: number
 ): Promise<void> {
-  const short = sources.slice(0, PAGE_READ_TOP_SOURCES).filter(needsPageRead);
-  for (const source of short.filter((s) => !isAboutClaim(s))) {
-    console.log(`[Search] Page not read for ${source.url}: its snippet is short, but it does not pass the relevance check or quote the post.`);
+  const toRead = pickPagesToRead(sources, (s) => sourceTypeOf(s), isAboutClaim, PAGE_READ_MAX_PAGES);
+  const candidates = sources.filter((s) => ["fact-checker", "news"].includes(sourceTypeOf(s)));
+  if (candidates.length > 0 && toRead.length === 0) {
+    console.log(`[Search] No page read: none of the ${candidates.length} fact-checker or news source(s) passes the relevance check or quotes the post.`);
   }
-  const toRead = short.filter(isAboutClaim);
   await Promise.all(
     toRead.map(async (source) => {
       const startedAt = Date.now();
       const read = await readPageHtml(String(source.url), Math.min(PAGE_READ_TIMEOUT_MS, deadlineAt - Date.now()));
       const took = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
-      const why = source.retrieved_via === "serpapi" ? "SerpAPI snippet" : `snippet of ${String(source.snippet ?? "").length} chars`;
+      const why = `${sourceTypeOf(source)}, [${sources.indexOf(source) + 1}], ${source.retrieved_via === "serpapi" ? "SerpAPI" : "Tavily"} snippet of ${String(source.snippet ?? "").length} chars`;
       if ("error" in read) {
         console.warn(`[Search] Page read failed for ${source.url} (${why}): ${read.error} after ${took}; its snippet is used alone.`);
         return;
@@ -4948,10 +4941,9 @@ async function verifyClaimCascade(
     );
   }
 
-  // The first sources' own pages, when their snippets are short and they are about the claim
-  // (see addPageExcerpts). Without anchors there is no relevance check, so a title and snippet
-  // with two of the claim's own words stand in for it. Read while the media checks finish;
-  // awaited with them below.
+  // The pages of up to two sources about the claim, fact-checkers first (see addPageExcerpts).
+  // Without anchors there is no relevance check, so a title and snippet with two of the claim's
+  // own words stand in for it. Read while the media checks finish; awaited with them below.
   const isAboutClaim = (r: any) =>
     quotesPost(r) || (relevance ? isRelevantResult(r, relevance) : sharesClaimTerms(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
   const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, isAboutClaim, deadline);

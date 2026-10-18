@@ -98,3 +98,13 @@ export function addOnTop<T>(listed: T[], candidates: T[], max: number, isSame: (
   }
   return added;
 }
+
+/**
+ * The sources whose pages are read (see addPageExcerpts in server.ts): up to `max` that are
+ * about the claim, fact-checkers first, then news, each in the order the model is shown them.
+ * No other type is read, and snippet length plays no part.
+ */
+export function pickPagesToRead<T>(sources: T[], typeOf: (source: T) => SourceType, isAboutClaim: (source: T) => boolean, max: number): T[] {
+  const about = sources.filter(isAboutClaim);
+  return [...about.filter((s) => typeOf(s) === "fact-checker"), ...about.filter((s) => typeOf(s) === "news")].slice(0, max);
+}

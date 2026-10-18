@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addOnTop, assembleSources, orderSources, SourceType } from "./sourceOrder";
+import { addOnTop, assembleSources, orderSources, pickPagesToRead, SourceType } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -105,4 +105,18 @@ test("adds candidates on top in their own order, skipping any already listed, up
   assert.deepEqual(addOnTop(listed, candidates, 2, same), [{ url: "c" }, { url: "d" }]);
   assert.deepEqual(addOnTop(listed, candidates, 0, same), []);
   assert.deepEqual(listed, [{ url: "a" }, { url: "b" }]);
+});
+
+test("pages to read: sources about the claim, fact-checkers first, then news, up to the limit", () => {
+  type S = { url: string; type: SourceType; about: boolean };
+  const sources: S[] = [
+    { url: "news-1", type: "news", about: true },
+    { url: "other", type: "other", about: true },
+    { url: "fc-off-topic", type: "fact-checker", about: false },
+    { url: "news-2", type: "news", about: true },
+    { url: "fc-1", type: "fact-checker", about: true },
+  ];
+  const pick = (max: number) => pickPagesToRead(sources, (s) => s.type, (s) => s.about, max).map((s) => s.url);
+  assert.deepEqual(pick(2), ["fc-1", "news-1"]);
+  assert.deepEqual(pick(5), ["fc-1", "news-1", "news-2"]);
 });
