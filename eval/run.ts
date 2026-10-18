@@ -19,7 +19,10 @@ import fs from "fs";
 import path from "path";
 import { normalize } from "../server/relevance";
 
-const BASE_URL = "http://localhost:3000";
+// 127.0.0.1, not localhost: the server listens on IPv4 only (0.0.0.0), and localhost can
+// resolve to ::1 first, where another program on port 3000 would answer instead (one item of a
+// run once got a 404 that never reached this server)
+const BASE_URL = "http://127.0.0.1:3000";
 // When the server has an access password, the runner sends it from its own environment:
 //   ACCESS_USER=... ACCESS_PASSWORD=... npm run eval
 const ACCESS_USER = (process.env.ACCESS_USER ?? "").trim();
