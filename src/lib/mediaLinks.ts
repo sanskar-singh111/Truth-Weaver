@@ -12,3 +12,18 @@ export function isExpiredProxyLink(url?: string | null): boolean {
     return true;
   }
 }
+
+// The only host a video may be played from straight from its source (see "Play from X" in
+// ExpiredVideoPreview); the production Content-Security-Policy's media-src allows the same one
+export const DIRECT_VIDEO_HOST = "video.twimg.com";
+
+/** The URL when it is an https link on DIRECT_VIDEO_HOST (an X post's MP4), else null */
+export function directXVideoUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === DIRECT_VIDEO_HOST && !parsed.port ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}

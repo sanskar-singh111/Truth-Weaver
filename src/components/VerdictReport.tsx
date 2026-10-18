@@ -162,6 +162,7 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
             title="Ingested YouTube Video Stream"
             className="w-full h-full"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
             allowFullScreen
           />
         </div>
@@ -233,6 +234,7 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
               title="Ingested Twitter/X Video Post"
               className="w-full h-full min-h-[320px] max-h-[420px] border-0 bg-black"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              referrerPolicy="strict-origin-when-cross-origin"
               allowFullScreen
             />
           </div>
@@ -968,6 +970,7 @@ Takeaway: ${ov.takeaway}`;
                         reason="proxy_off"
                         poster={result.media_preview || social?.media_preview_url}
                         sourceUrl={social?.post_url || result.raw_video_url}
+                        directVideoUrl={result.raw_video_url || social?.raw_video_url}
                       />
                     );
                   }

@@ -262,6 +262,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             reason="proxy_off"
             poster={result.media_preview || result.social_context?.media_preview_url}
             sourceUrl={result.social_context?.post_url || rawVideoUrl}
+            directVideoUrl={rawVideoUrl}
           />
         </div>
       )}
@@ -276,6 +277,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                 title="Ingested YouTube Video"
                 className="w-full h-full max-h-[340px] rounded-lg"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                referrerPolicy="strict-origin-when-cross-origin"
                 allowFullScreen
               />
             ) : (
@@ -332,6 +334,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                     title="Ingested Twitter/X Video Post"
                     className="w-full h-full min-h-[300px] max-h-[340px] rounded-lg border-0 bg-black"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    referrerPolicy="strict-origin-when-cross-origin"
                     allowFullScreen
                   />
                 ) : previewExpired ? (

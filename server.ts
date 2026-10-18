@@ -5823,11 +5823,13 @@ const STREAM_PROXY_TIMEOUT_MS = envMs("STREAM_PROXY_TIMEOUT_MS", 120_000);
 const STREAM_PROXY_MAX_BYTES = envMs("STREAM_PROXY_MAX_BYTES", 200 * 1024 * 1024);
 // STREAM_PROXY_DISABLED turns the media proxy off, to save the host's outbound bandwidth: one
 // proxied X video can be tens of MB. Results then carry no proxy link, and the page shows the
-// video's thumbnail and a link to the post instead of a player.
+// video's thumbnail and a link to the post; for an X video also a "Play from X" button, which
+// plays the MP4 from video.twimg.com in the viewer's browser (see ExpiredVideoPreview).
 const STREAM_PROXY_DISABLED = /^(1|true|yes|on)$/i.test(String(process.env.STREAM_PROXY_DISABLED ?? "").trim());
 
-// The production build loads its own script and stylesheet, Google Fonts, remote images and
-// videos named by posts and pages, YouTube and X embeds, and calls this server's API only.
+// The production build loads its own script and stylesheet, Google Fonts, remote images named
+// by posts and pages, YouTube and X embeds, and calls this server's API only. Video plays from
+// this server (uploads, the media proxy) or, with "Play from X", from X's video host only.
 // Inline styles are allowed because React and the motion library set style attributes.
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -5835,7 +5837,7 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
-  "media-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https://video.twimg.com",
   "frame-src https://platform.twitter.com https://www.youtube.com https://www.youtube-nocookie.com",
   "connect-src 'self'",
   "worker-src 'self' blob:",
@@ -5867,7 +5869,7 @@ async function startServer() {
       }.`
   );
   if (STREAM_PROXY_DISABLED) {
-    console.log("[StreamProxy] The media proxy is off (STREAM_PROXY_DISABLED): X videos show their thumbnail and a link to the post.");
+    console.log("[StreamProxy] The media proxy is off (STREAM_PROXY_DISABLED): X videos show their thumbnail, a link to the post and a \"Play from X\" button that loads the video from X itself.");
   } else if (MEDIA_PROXY_SECRET.generated) {
     console.warn(
       `[StreamProxy] MEDIA_PROXY_SECRET is not set, so a random secret was made for this run: video links in results stop working when the server restarts (they also expire after ${MEDIA_LINK_TTL_MS / 3600_000} hours).`
@@ -5876,7 +5878,9 @@ async function startServer() {
 
   app.use((_req: Request, res: Response, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    // No referrer leaves the page: a video played from X, images and links carry none. The
+    // YouTube and X embeds keep sending the origin, set on each iframe, as their players need it.
+    res.setHeader("Referrer-Policy", "no-referrer");
     // Older browsers read X-Frame-Options; newer ones the CSP's frame-ancestors
     res.setHeader("X-Frame-Options", "DENY");
     // Vite's dev server injects inline scripts, so the full policy applies to the production build only

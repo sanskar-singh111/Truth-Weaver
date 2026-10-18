@@ -254,7 +254,13 @@ export default function PrivacyPolicy() {
             Images and previews in a result load from the sites that host them. A result for an X post or a YouTube
             video can show that platform&apos;s own player, which loads from X or YouTube under their terms and may set
             their cookies. When this server&apos;s media relay is on, X videos played directly in the page are relayed
-            through this server; when it is off, the page shows the video&apos;s thumbnail and a link to the post instead.
+            through this server; when it is off, the page shows the video&apos;s thumbnail, a link to the post and a
+            &ldquo;Play from X&rdquo; button.
+          </li>
+          <li>
+            Pressing &ldquo;Play from X&rdquo; loads the video from X&apos;s servers (video.twimg.com), not through this
+            server, so X receives your IP address and browser details, as it would if you watched the video on X.
+            Nothing is loaded from X until you press it, and the page sends X no referrer.
           </li>
         </ul>
       </LegalSection>
