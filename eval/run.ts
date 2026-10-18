@@ -8,6 +8,7 @@
 //   npm run eval -- --only=real   (a set name selects every item in that set; ids and sets can be mixed)
 //   npm run eval -- --limit=3
 //   npm run eval -- --compare=eval/results/2026-10-13_11-42.json   (also lists what changed since that run)
+//   npm run eval -- --compare=latest   (compares each item with its own most recent earlier result, from any file)
 //   npm run eval -- --sightengine   (allow a server that sends media to Sightengine)
 //
 // The server is expected to run with SIGHTENGINE_DISABLED=true, so an evaluation does not spend
@@ -153,7 +154,7 @@ function readArgs(argv: string[]) {
       continue;
     }
     const match = arg.match(/^--(only|limit|delay|compare)=(.+)$/);
-    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file> or --sightengine.`);
+    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest"> or --sightengine.`);
     const [, name, value] = match;
     if (name === "compare") {
       args.compare = value.trim();
@@ -196,6 +197,34 @@ interface EarlierItem {
   result: string | null;
   verdict_label: string | null;
   engine: string | null;
+  // The results file it came from
+  file: string;
+}
+
+// --compare=latest: each item's most recent earlier result, from whichever file in RESULTS_DIR
+// has it. Files are taken newest first by the time their run started.
+function loadLatestResults(): Map<string, EarlierItem> {
+  const runs: Array<{ file: string; startedAt: number; items: any[] }> = [];
+  for (const name of fs.existsSync(RESULTS_DIR) ? fs.readdirSync(RESULTS_DIR) : []) {
+    if (!name.endsWith(".json")) continue;
+    const file = path.join(RESULTS_DIR, name);
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      const startedAt = Date.parse(data?.started_at) || fs.statSync(file).mtimeMs;
+      if (Array.isArray(data?.items)) runs.push({ file, startedAt, items: data.items });
+    } catch {
+      console.log(`Note: ${file} could not be read, so it is not used for the comparison.`);
+    }
+  }
+  runs.sort((a, b) => b.startedAt - a.startedAt);
+  const byId = new Map<string, EarlierItem>();
+  for (const run of runs) {
+    for (const item of run.items) {
+      if (typeof item?.id !== "string" || byId.has(item.id)) continue;
+      byId.set(item.id, { result: textOrNull(item.result), verdict_label: textOrNull(item.verdict_label), engine: textOrNull(item.engine), file: run.file });
+    }
+  }
+  return byId;
 }
 
 function loadEarlierRun(file: string): Map<string, EarlierItem> {
@@ -209,7 +238,7 @@ function loadEarlierRun(file: string): Map<string, EarlierItem> {
   const byId = new Map<string, EarlierItem>();
   for (const item of items) {
     if (typeof item?.id !== "string") continue;
-    byId.set(item.id, { result: textOrNull(item.result), verdict_label: textOrNull(item.verdict_label), engine: textOrNull(item.engine) });
+    byId.set(item.id, { result: textOrNull(item.result), verdict_label: textOrNull(item.verdict_label), engine: textOrNull(item.engine), file });
   }
   return byId;
 }
@@ -246,17 +275,19 @@ function compareWithEarlier(results: ItemResult[], earlier: Map<string, EarlierI
 }
 
 function printComparison(comparison: ReturnType<typeof compareWithEarlier>, file: string) {
-  console.log(`\nChanged since ${file}\n`);
+  const latest = file === "latest";
+  console.log(latest ? "\nChanged since each item's most recent earlier result\n" : `\nChanged since ${file}\n`);
   const { changes, unchanged, notInEarlier } = comparison;
   if (changes.length === 0) {
     console.log("No item's result changed.");
   } else {
-    const header = ["id", "before", "after", "change", "engine now"];
+    const header = ["id", "before", "after", "change", ...(latest ? ["before, from"] : []), "engine now"];
     const rows = changes.map((c) => [
       c.id,
       `${c.before.verdict_label ?? "-"} (${c.before.result ?? "-"})`,
       `${c.after.verdict_label ?? "-"} (${c.after.result})`,
       c.direction,
+      ...(latest ? [path.basename(c.before.file)] : []),
       c.after.engine ?? "-",
     ]);
     const widths = header.map((h, col) => Math.max(h.length, ...rows.map((row) => row[col].length)));
@@ -268,7 +299,7 @@ function printComparison(comparison: ReturnType<typeof compareWithEarlier>, file
     console.log(`\n${count("better")} better, ${count("worse")} worse, ${count("changed")} changed without getting better or worse.`);
   }
   console.log(`Unchanged: ${unchanged.length > 0 ? `${unchanged.length} (${unchanged.join(", ")})` : "0"}`);
-  if (notInEarlier.length > 0) console.log(`Not in that file, so not compared: ${notInEarlier.join(", ")}`);
+  if (notInEarlier.length > 0) console.log(`${latest ? "No earlier result" : "Not in that file"}, so not compared: ${notInEarlier.join(", ")}`);
 }
 
 async function checkHealth(): Promise<Record<string, unknown>> {
@@ -691,7 +722,7 @@ async function main() {
   const args = readArgs(process.argv.slice(2));
   const items = loadItems(args.only, args.limit);
   // Read before anything is sent, so a wrong path stops the run before it uses any quota
-  const earlier = args.compare ? loadEarlierRun(args.compare) : null;
+  const earlier = args.compare === "latest" ? loadLatestResults() : args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
   const engine = await readEngineInfo();
   // Checked before anything is sent, like the rest above
