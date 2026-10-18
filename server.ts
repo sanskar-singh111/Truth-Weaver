@@ -2633,8 +2633,8 @@ Deconstruct the target input into independent atomic propositions:
 
 ### PHASE 3: UNCOMPROMISING VERDICT LOGIC
 Assign EXACTLY one verdict label:
-- "Supported": The core proposition is substantiated by verified reporting or primary records matching the latest verified timestamp. Confidence: 85%–100%.
-- "Misleading": The claim weaponizes authentic media or facts out of context, selectively conceals decisive qualifiers, promotes debunked clickbait, or frames a preliminary request as a final judgment.
+- "Supported": The core proposition is substantiated by verified reporting or primary records matching the latest verified timestamp. Confidence: 85%–100%. What the claim asserts stays "Supported" when other details of the same event, which the claim does not assert, are disputed or alleged.
+- "Misleading": The claim's own words lead a reader to a false conclusion: it presents authentic media or facts out of context, leaves out a qualifier that changes what its own assertion means, promotes debunked clickbait, or frames a preliminary request as a final judgment. Leaving out related events, allegations or background that do not change what the claim asserts is not "Misleading".
 - "Contradicted": The core proposition is demonstrably false, fabricated, or reversed (e.g., claimed deceased when alive, claimed convicted when acquitted).
 - "Mixed": A verified factual core bundled with significant false or debunked assertions.
 - "Unverified": Inconclusive or conflicting primary intelligence with no verifiable consensus.
@@ -2645,7 +2645,7 @@ WHAT TO RATE:
 - A report about what someone said ("X alleged that...", "Y said that...") is different: there the claim is that they said it, so rate whether they did.
 - For "Opinion", still confirm the checkable parts in "what_is_confirmed", each with its source number: that the post or statement exists, who made it and when, and the events it refers to. Say in "takeaway" that it is a view and not a factual claim.
 - If the input mixes opinion with checkable facts, rate the checkable facts and mention the opinion part in "what_is_disputed_or_needs_context".
-- Judge only what the claim states. A dispute about something the claim does not assert (for example, who started a fight that the claim only says took place) does not make it "Mixed" or "Misleading": rate what it does assert, and mention the dispute in "what_is_disputed_or_needs_context".
+- Judge only what the claim states. A dispute or allegation about something the claim does not assert (for example, who started a fight that the claim only says took place), or context the claim leaves out, does not make it "Mixed" or "Misleading" unless it changes what the claim's own words assert: rate what it does assert, and mention the dispute or context in "what_is_disputed_or_needs_context".
 - Apply the same standard to every political statement, whichever side it comes from.
 
 NO EVIDENCE IS NOT THE SAME AS FALSE:
