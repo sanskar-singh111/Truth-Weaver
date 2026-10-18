@@ -9,7 +9,8 @@ const SOCIAL_MEDIA_DOMAINS = [
   "t.me", "telegram.org", "whatsapp.com", "quora.com", "vk.com", "weibo.com", "bsky.app", "mastodon.social",
   "sharechat.com", "koo.in",
 ];
-const FACT_CHECK_DOMAINS = [
+// Exported for the caption search, which is limited to these sites (see server.ts)
+export const FACT_CHECK_DOMAINS = [
   "snopes.com", "factcheck.org", "politifact.com", "fullfact.org", "leadstories.com", "checkyourfact.com",
   "truthorfiction.com", "africacheck.org", "factcheck.afp.com", "quoteinvestigator.com", "hoax-slayer.net",
   "healthfeedback.org", "sciencefeedback.co", "climatefeedback.org", "factcheckni.org", "maldita.es", "newtral.es",

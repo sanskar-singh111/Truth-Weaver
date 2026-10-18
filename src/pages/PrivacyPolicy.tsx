@@ -101,7 +101,9 @@ const PROVIDERS: Provider[] = [
         claimed outcome or the date) as a news search with a date range around the day of the post, and the same
         in Hindi for a claim about India. When no result comes from a fact-checker, an official source or a news
         outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
-        the post or the claim, or the last 12 months.
+        the post or the claim, or the last 12 months. For a social post with an image or video, also the
+        post&apos;s own first 15 words (links, @handles and hashtags taken out) with &ldquo;fact check&rdquo;
+        added, as a search of fact-checkers&apos; sites only.
       </>
     ),
     terms: (
@@ -126,7 +128,13 @@ const PROVIDERS: Provider[] = [
   },
   {
     name: "Google Fact Check Tools API",
-    sent: <>The text of your claim, or the text read from your link, to look up published fact-checks.</>,
+    sent: (
+      <>
+        The text of your claim, or the text read from your link (or the search query made from it), to look up
+        published fact-checks. For a social post with an image or video, also the post&apos;s own first 15 words,
+        with links, @handles and hashtags taken out.
+      </>
+    ),
     terms: <>Google&apos;s API terms say Google may use information submitted to its APIs under its privacy policies.</>,
     links: [
       { label: "Google APIs Terms of Service", href: "https://developers.google.com/terms" },

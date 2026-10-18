@@ -25,7 +25,8 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { assembleSources, type SourceType } from "./server/sourceOrder";
-import { classifySourceType } from "./server/sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
+import { captionQueryText } from "./server/captionQuery";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -905,9 +906,14 @@ async function runTavilySearch(
   maxResults: number,
   deadlineAt: number,
   cancel: AbortSignal,
-  // Tavily's news search: its "news" topic, limited to articles published (or updated) in this window
-  news?: NewsWindow
+  options: {
+    // Tavily's news search: its "news" topic, limited to articles published (or updated) in this window
+    news?: NewsWindow;
+    // Only results from these sites (Tavily's include_domains)
+    includeDomains?: string[];
+  } = {}
 ): Promise<SearchOutcome> {
+  const { news, includeDomains } = options;
   if (!tavilyPool.hasKeys()) {
     return { results: [], error: "no key configured" };
   }
@@ -941,6 +947,7 @@ async function runTavilySearch(
           ...(news
             ? { topic: "news", ...("timeRange" in news ? { time_range: news.timeRange } : { start_date: news.startDate, end_date: news.endDate }) }
             : {}),
+          ...(includeDomains ? { include_domains: includeDomains } : {}),
         }),
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
       });
@@ -950,7 +957,7 @@ async function runTavilySearch(
         const results = data.results || [];
         tavilyRequestCount++;
         console.log(
-          `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : ""}request ${tavilyRequestCount} since the server started ` +
+          `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : includeDomains ? "fact-checker sites search " : ""}request ${tavilyRequestCount} since the server started ` +
             `returned ${results.length} result(s) for "${clipText(query, 80)}".`
         );
         const mapped = results.map((r: any, idx: number) => {
@@ -1205,13 +1212,39 @@ async function runLiveWebSearch(query: string, maxResults: number, timeoutMs: nu
 async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults: number, timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
   const startedAt = Date.now();
-  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, window);
+  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, { news: window });
   if (outcome.error && outcome.results.length === 0) {
     console.warn(`[Search] Tavily news search failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
     return [];
   }
   const kept = selectSearchSources(mergeSearchResults(outcome.results, [], outcome.results.length), maxResults);
   console.log(`[Search] Kept ${kept.length} of ${outcome.results.length} news result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`);
+  return kept;
+}
+
+// Results of the caption search kept at most, so that fact-checks of some other caption on the
+// same sites cannot take every slot
+const CAPTION_SEARCH_MAX_KEPT = 3;
+
+/**
+ * Tavily search limited to the fact-checkers' sites in server/sourceType.ts, for a post's own
+ * words (see server/captionQuery.ts). Tavily only; up to CAPTION_SEARCH_MAX_KEPT results,
+ * best first. An empty list when there is no Tavily key or the call fails.
+ */
+async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise<any[]> {
+  if (!tavilyPool.hasKeys()) return [];
+  const startedAt = Date.now();
+  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
+    includeDomains: FACT_CHECK_DOMAINS,
+  });
+  if (outcome.error && outcome.results.length === 0) {
+    console.warn(`[Search] Caption search failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+    return [];
+  }
+  const kept = mergeSearchResults(outcome.results, [], outcome.results.length).slice(0, CAPTION_SEARCH_MAX_KEPT);
+  console.log(
+    `[Search] Caption search kept ${kept.length} of ${outcome.results.length} fact-checker result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`
+  );
   return kept;
 }
 
@@ -1230,8 +1263,8 @@ function sourceTypeOf(source: { url?: unknown; news_search?: unknown }, fromFact
 }
 
 // A result of a search after the first one (news, Hindi or "fact check", mainstream fallback).
-// The first search, a second reading's search and the English search of a Devanagari claim
-// all run at the start, and count as the first search.
+// The first search, a second reading's search, the English search of a Devanagari claim and
+// the caption search all run at the start, and count as the first search.
 const isExtraSearchResult = (source: { id?: unknown }) => /-(n|b|m)$/.test(String(source.id ?? ""));
 // Results of the mainstream fallback added on top of what the other searches kept (see
 // assembleSources in server/sourceOrder.ts), so a model sees up to 6 + 2 sources
@@ -1342,13 +1375,43 @@ async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): 
       }
     }
 
-    console.log(`[FactCheck] ${items.length} published fact-check(s) returned.`);
+    console.log(`[FactCheck] ${items.length} published fact-check(s) returned for "${clipText(query, 80)}".`);
     return { status: items.length > 0 ? "found" : "none_found", query, error: null, items };
   } catch (err: any) {
     const detail = describeLlmError(err, timeoutMs);
     console.warn(`[FactCheck] Lookup failed: ${detail}`);
     return { status: "error", query, error: detail, items: [] };
   }
+}
+
+/**
+ * The Fact Check API asked with each query at the same time (the written query, and a post's
+ * own words), as one lookup: the lists alternate, first query leading, each review listed once,
+ * up to FACTCHECK_MAX_RESULTS. Found when any list has an entry; otherwise an error when any
+ * lookup failed (whether a fact-check exists is then not known); otherwise as the first lookup.
+ */
+async function lookupPublishedFactChecksFor(queries: string[], timeoutMs: number): Promise<FactCheckLookup> {
+  const distinct = queries.map((q) => q.trim()).filter((q, i, all) => q && all.findIndex((other) => other.toLowerCase() === q.toLowerCase()) === i);
+  const lookups = await Promise.all((distinct.length > 0 ? distinct : [""]).map((q) => lookupPublishedFactChecks(q, timeoutMs)));
+  if (lookups.length === 1) return lookups[0];
+  const items: PublishedFactCheck[] = [];
+  for (let i = 0; i < Math.max(...lookups.map((l) => l.items.length)); i++) {
+    for (const lookup of lookups) {
+      const item = lookup.items[i];
+      if (item && !items.some((kept) => urlKey(kept.url) === urlKey(item.url)) && items.length < FACTCHECK_MAX_RESULTS) items.push(item);
+    }
+  }
+  const asked = lookups.filter((l) => l.query);
+  const failed = lookups.filter((l) => l.status === "error");
+  const status: FactCheckLookup["status"] =
+    items.length > 0 ? "found" : failed.length > 0 ? "error" : lookups.some((l) => l.status === "none_found") ? "none_found" : lookups[0].status;
+  if (asked.length > 1) console.log(`[FactCheck] ${items.length} published fact-check(s) from ${asked.length} lookups.`);
+  return {
+    status,
+    query: asked.map((l) => l.query).join(" | ") || null,
+    error: failed.map((l) => l.error).filter(Boolean).join("; ") || null,
+    items,
+  };
 }
 
 // ==============================================================================
@@ -4580,7 +4643,17 @@ async function verifyClaimCascade(
   // other reading too, at the same time, and the two result lists are merged
   const secondReadingQuery = runSearch ? writtenQuery?.secondQuery ?? null : null;
   if (secondReadingQuery) searchQueries.push(secondReadingQuery);
-  const [mainSearchResults, secondReadingResults, englishSearchResults, factCheckLookup] = await Promise.all([
+  // A social post with an image or video is also looked up by its own words (see
+  // server/captionQuery.ts): a fact-check of a viral clip quotes its caption, which a query
+  // written about the event may not match. Those words go to the Fact Check API next to the
+  // query, and, with "fact check" added, to a Tavily search of fact-checkers' sites only.
+  // That search runs at the start with the first search, so its results count as the first
+  // search's when they are put in order.
+  const captionText =
+    hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
+  const captionQuery = captionText && runSearch && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
+  if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
+  const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup] = await Promise.all([
     hasEvidenceQuery
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
@@ -4590,8 +4663,11 @@ async function verifyClaimCascade(
         )
       : Promise.resolve([] as any[]),
     searchInEnglish(),
-    lookupPublishedFactChecks(
-      hasEvidenceQuery ? evidenceQuery.replace(/\s+fact check$/i, "") : "",
+    captionQuery
+      ? runTavilyCaptionSearch(captionQuery, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-c` })))
+      : Promise.resolve([] as any[]),
+    lookupPublishedFactChecksFor(
+      hasEvidenceQuery ? [evidenceQuery.replace(/\s+fact check$/i, ""), ...(captionText ? [captionText] : [])] : [],
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),
   ]);
@@ -4612,6 +4688,13 @@ async function verifyClaimCascade(
         `${firstSearchResults.filter((r) => String(r.id).endsWith("-r2")).length} from "${clipText(secondReadingQuery, 60)}".`
     );
   }
+  if (captionResults.length > 0) {
+    firstSearchResults = mergeSearches(firstSearchResults, captionResults);
+    console.log(
+      `[Search] Caption search merged into the first search: ${firstSearchResults.filter((r) => String(r.id).endsWith("-c")).length} of ${firstSearchResults.length} source(s) from it.`
+    );
+  }
+  const isCaptionResult = (r: any) => String(r.id ?? "").endsWith("-c");
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
@@ -4636,7 +4719,9 @@ async function verifyClaimCascade(
     // claim, else the first query plus "fact check". The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
-    const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
+    // A caption-search result counts only when it passes the relevance check: those sites
+    // have fact-checks of many other captions
+    const onTopic = (r: any) => isNotSocial(r) && (relevance ? isRelevantResult(r, relevance) : !isCaptionResult(r));
     let usable = firstSearchResults.filter(onTopic).length;
     const counted = relevance
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
@@ -4693,15 +4778,18 @@ async function verifyClaimCascade(
   // apart, and at most MAINSTREAM_FALLBACK_MAX_ADDED of them go on top of what the other
   // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
+  // As above, a caption-search result counts only when it passes the relevance check
+  const countsAsMainstream = (r: any) => mainstream(r) && (!isCaptionResult(r) || (relevance ? isRelevantResult(r, relevance) : false));
   let mainstreamResults: any[] = [];
-  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
+  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(countsAsMainstream)) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
     const window: NewsWindow =
       (isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null) ?? newsWindowForClaimDate(claimText) ?? { timeRange: "year" };
     if (newsQuery && deadline - Date.now() > 0) {
       console.log(
-        `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept). ` +
+        `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept` +
+          `${searchResults.some(isCaptionResult) ? "; caption-search results that fail the relevance check do not count" : ""}). ` +
           `Tavily news search (${describeNewsWindow(window)}) for: "${newsQuery}"`
       );
       searchQueries.push(`${newsQuery} [news, ${describeNewsWindow(window)}]`);
@@ -4745,7 +4833,7 @@ async function verifyClaimCascade(
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
-      return id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : "first search";
+      return id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
     };
     const describe = (r: any, i: number) =>
       `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${passesRelevance ? (passesRelevance(r) ? ", relevant" : "") : ""})`;
