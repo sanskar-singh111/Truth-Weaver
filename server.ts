@@ -3991,8 +3991,13 @@ const FORCE_TIER = [1, 2, 3].includes(Number(process.env.FORCE_TIER)) ? Number(p
 
 // Testing switch: LOG_MODEL_PROMPTS=true logs the user part of each answering prompt (the post,
 // the numbered sources with their snippets, the signals), so an evaluation run records exactly
-// what a model was shown. Off by default: the prompt carries what the user submitted.
-const LOG_MODEL_PROMPTS = /^(1|true|yes|on)$/i.test(String(process.env.LOG_MODEL_PROMPTS ?? "").trim());
+// what a model was shown. Off by default: the prompt carries what the user submitted. It is for
+// the local eval server only (whose log goes to the gitignored eval/results/), and is never on
+// when the server runs on Render, which sets RENDER in every service's environment.
+const LOG_MODEL_PROMPTS_ASKED = /^(1|true|yes|on)$/i.test(String(process.env.LOG_MODEL_PROMPTS ?? "").trim());
+const LOG_MODEL_PROMPTS = LOG_MODEL_PROMPTS_ASKED && !process.env.RENDER;
+if (LOG_MODEL_PROMPTS_ASKED && !LOG_MODEL_PROMPTS) console.warn("[Server] LOG_MODEL_PROMPTS is ignored on Render: prompts are never logged there.");
+else if (LOG_MODEL_PROMPTS) console.warn("[Server] LOG_MODEL_PROMPTS is on: each answering prompt is logged. For local evaluation only.");
 
 // The Gemini models whose answers are constrained to VERDICT_JSON_SCHEMA (see server/verdictSchema.ts)
 const GEMINI_JSON_SCHEMA_MODELS = geminiSchemaModels(process.env.GEMINI_JSON_SCHEMA_MODELS);
