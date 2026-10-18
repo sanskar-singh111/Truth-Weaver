@@ -21,6 +21,8 @@ test("the schema requires every top-level field the prompt's schema has, in its 
     "relevant_fact_checks",
     "media_tied_by",
     "video_claims",
+    "post_text_is_opinion",
+    "speaker_attribution",
     "sources",
   ]);
 });

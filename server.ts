@@ -13,7 +13,16 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
-import { atomicConsistency, canTieMedia, evidenceRuleBreach, mediaTieBreach, namesAccount, verdictFromVideoClaims } from "./server/evidenceRule";
+import {
+  atomicConsistency,
+  attributionTied,
+  canTieMedia,
+  evidenceRuleBreach,
+  mediaTieBreach,
+  namesAccount,
+  verdictFromVideoClaims,
+  verdictRestsOnVideoClaims,
+} from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
@@ -2776,13 +2785,15 @@ const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
 const CLAIM_PICKER_TIMEOUT_MS = 8_000;
 const CLAIM_PICKER_MAX_TOKENS = 1_500;
 const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
-{"claims": [{"segment": <line number>, "claim": "<the claim>", "query": "<search query>"}]}
+{"claims": [{"segment": <line number>, "claim": "<the claim>", "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
 
 The transcript is machine-made and may have errors. Each line starts with its number in brackets and the time it is said.
 - Pick at most ${VIDEO_CLAIMS_MAX} claims, the most check-worthy first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said.
 - Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the speaker's own feelings or plans.
 - "segment": the number of the line the claim is said in.
 - "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
+- "kind": "footage" when the claim says what the video, clip or footage shows ("this video shows..."); "attribution" when the claim is that a named person said these words (for example the speaker is said to be a named minister, or quotes a named person); otherwise "fact".
+- "speaker": for "attribution", the named person the words are said to be from; otherwise "".
 - "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted the video, unless the claim is about that person.
 - When the transcript has no check-worthy factual claim, "claims" is [].`;
 
@@ -2966,6 +2977,7 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
       source_number: null,
       says_claim: null,
       older_than_presented: null,
+      judgment_note: null,
     };
     if (headline.split(/\s+/).length < SHOWN_HEADLINE_MIN_WORDS) claim.shown_article.reason = "The headline read on screen is too short to search for.";
     else if (refused) claim.shown_article.reason = refused;
@@ -3300,9 +3312,12 @@ JSON SCHEMA:
       "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
       "reasoning": "<1 sentence with its source number>",
       "shown_article_says_claim": "yes" | "partly" | "no" | "unclear" | "not_found",
-      "shown_article_older": "yes" | "no" | "unclear" | "not_found"
+      "shown_article_older": "yes" | "no" | "unclear" | "not_found",
+      "tied_by": <integer: for a claim marked footage or attribution, the number of the source that ties it, as that section says; else 0>
     }
   ],
+  "post_text_is_opinion": <true when the post's own text, apart from its media, only states a view, a reaction or praise and asserts no checkable fact; else false>,
+  "speaker_attribution": { "speaker": "<the named person the post or a video claim says spoke the video's words, or empty>", "tied_by": <integer: the number of a source that ties those words to that person (a news report quoting them, or their original upload); 0 if none does or no one is named> },
   "sources": [
     { "n": <source number>, "stance": "supports" | "refutes" | "neutral" | "unclear" }
   ]
@@ -3311,6 +3326,8 @@ JSON SCHEMA:
 "atomic_claims": 1 to 3 entries. Include only sub-claims the input actually contains; do not add entries for categories that do not apply.
 
 "video_claims": an empty array, unless the user message lists CLAIMS MADE IN THE VIDEO; then one entry for each of them, as that section says.
+
+"speaker_attribution": when the post, or a claim in the video, says a named person spoke the words in its video, that they said it is its own part of the claim: the video could be edited or generated. Give the person's name, and in "tied_by" a numbered source that ties these words to that person (a news report quoting them, or the original upload). "speaker" is "" when no one is named.
 
 "sources": one entry for each numbered source you relied on, at most 6, giving its number and whether it supports or refutes the claim. Do not add sources that are not in the numbered lists.
 
@@ -3363,7 +3380,7 @@ interface ResponseExtras {
   searchQueries?: string[];
   // How much of the retrieved evidence was actually put into the answering model's prompt
   // (a tier with a small token limit may be given less than was retrieved)
-  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[] };
+  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[]; source_texts?: Record<number, string> };
 }
 
 // One numbered source as the answering model saw it
@@ -3688,25 +3705,74 @@ function formatVerificationResponse(
       claim.source_numbers = extras.answeredBy ? citations.filter((c) => c.video_claim === claim.id || c.shown_article_for === claim.id).map((c) => c.number) : [];
       if (claim.shown_article) claim.shown_article.source_number = extras.answeredBy ? citations.find((c) => c.shown_article_for === claim.id)?.number ?? null : null;
     }
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, speech.claims, citations) : [];
+    const texts = extras.evidenceGiven?.source_texts ?? {};
+    const sourceFor = (n: number) => {
+      const c = citations.find((x) => x.number === n);
+      return c ? { source_type: c.source_type, can_tie_media: c.can_tie_media, text: texts[n] ?? `${c.title ?? ""} ${c.publisher ?? ""}`, url: c.url } : null;
+    };
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, speech.claims, citations, sourceFor) : [];
     if (videoVerdicts.length > 0) console.log(`[Evidence] Video claims rated: ${speech.claims.map((c) => `${c.id} ${c.verdict ?? "not rated"}${c.verdict_note ? " (changed: no usable source cited)" : ""}`).join(", ")}.`);
   }
   delete data.video_claims;
 
   // A post whose text is only an opinion takes its overall verdict from its video's claims
-  // (see verdictFromVideoClaims), when the model rated any
-  if (extras.answeredBy && !breach && reportedVerdict.verdict_label === "Opinion") {
-    const fromVideo = verdictFromVideoClaims(videoVerdicts);
-    if (fromVideo) {
+  // (see verdictFromVideoClaims), when the model rated any. The model says whether the text is
+  // only an opinion ("post_text_is_opinion"), or rated the post "Opinion".
+  // A post text that says what its video shows presents the video as showing it, so it is never
+  // taken as only an opinion here (see verdictRestsOnVideoClaims)
+  const verdictFromVideo =
+    Boolean(extras.answeredBy) &&
+    !breach &&
+    verdictRestsOnVideoClaims({
+      postText: unfurled?.verbatimContent ?? extras.claimText ?? "",
+      modelSaysOpinion: data.post_text_is_opinion === true,
+      modelLabel: reportedVerdict.verdict_label,
+      videoVerdicts,
+    });
+  delete data.post_text_is_opinion;
+  if (verdictFromVideo) {
+    const fromVideo = verdictFromVideoClaims(videoVerdicts) as string;
+    const original = reportedVerdict.verdict_label;
+    if (original !== fromVideo) {
       verdictAdjustment = {
-        original_verdict: "Opinion",
+        original_verdict: original,
         reason: isMostlyDevanagari(extras.claimText ?? "")
           ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${videoVerdicts.join(", ")}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
           : `The post's text is an opinion, but its video makes factual claims, rated ${videoVerdicts.join(", ")}; the overall verdict follows them: ${fromVideo}.`,
       };
-      console.warn(`[Evidence] Verdict changed from Opinion to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${videoVerdicts.join(", ")}.`);
-      reportedVerdict.verdict_label = fromVideo;
+      console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${videoVerdicts.join(", ")}.`);
+    } else {
+      console.log(`[Evidence] The post's text is an opinion; the overall verdict ${fromVideo} follows its video's claims (${videoVerdicts.join(", ")}).`);
     }
+    reportedVerdict.verdict_label = fromVideo;
+  }
+
+  // Who the post, or a claim in its video, says spoke the video's words: that they said it is its
+  // own part, Supported only with a source that ties the words to them (see attributionTied)
+  let speakerAttribution: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null = null;
+  const sa = data.speaker_attribution;
+  delete data.speaker_attribution;
+  if (extras.answeredBy && !breach && extras.postPresentsMedia && typeof sa?.speaker === "string" && sa.speaker.trim()) {
+    const speakerName = sa.speaker.trim().slice(0, 80);
+    const n = Number(sa.tied_by);
+    const tiedBy = Number.isInteger(n) && n > 0 ? n : null;
+    const citation = tiedBy !== null ? (extras.evidenceGiven?.citations ?? []).find((c) => c.number === tiedBy) : undefined;
+    const tied = Boolean(
+      citation &&
+        attributionTied(
+          { source_type: citation.source_type, text: extras.evidenceGiven?.source_texts?.[citation.number] ?? `${citation.title ?? ""}`, url: citation.url },
+          speakerName
+        )
+    );
+    speakerAttribution = {
+      speaker: speakerName,
+      tied_by: tied ? tiedBy : null,
+      tied,
+      note: tied
+        ? `Source [${tiedBy}] ties the video's words to ${speakerName}.`
+        : `No cited source ties the video's words to ${speakerName} (a report quoting them, or the original upload), so "${speakerName} said it" is unverified: the video could be edited or generated.`,
+    };
+    console.log(`[Evidence] Speaker attribution to ${speakerName}: ${tied ? `tied by [${tiedBy}]` : `not tied${tiedBy !== null ? ` ([${tiedBy}] does not name them, or is social media that is not their own upload)` : ""}`}.`);
   }
 
   // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported,
@@ -3717,6 +3783,7 @@ function formatVerificationResponse(
       ? atomicConsistency(reportedVerdict.verdict_label, [
           ...(Array.isArray(data.atomic_claims) ? data.atomic_claims : []),
           ...videoVerdicts.map((verdict) => ({ verdict })),
+          ...(speakerAttribution ? [{ verdict: speakerAttribution.tied ? "Supported" : "Unverified" }] : []),
         ])
       : null;
   if (atomic) {
@@ -3735,8 +3802,16 @@ function formatVerificationResponse(
   // Media rule: a post's image or video is not shown to depict an event by reports that the
   // event happened. A "Supported" verdict needs a source that ties this media to the event
   // (see mediaTieBreach in server/evidenceRule.ts); without one it is shown as Unverified.
+  // Not applied when the verdict came from the video's claims of an opinion post: each of those
+  // carried the tie its kind needs (see videoClaimTieBreach), and a claim that states a fact does
+  // not depend on what the footage shows. The post's own claim stays under the rule.
+  if (verdictFromVideo && extras.postPresentsMedia && reportedVerdict.verdict_label === "Supported") {
+    console.log(
+      `[Evidence] Media rule not applied: the verdict rests on the video's claims (${speech?.claims.map((c) => `${c.id} ${c.kind}`).join(", ")}), each checked for the tie its kind needs.`
+    );
+  }
   const mediaBreach =
-    extras.answeredBy && !breach
+    extras.answeredBy && !breach && !verdictFromVideo
       ? mediaTieBreach(reportedVerdict.verdict_label, data, Boolean(extras.postPresentsMedia), (n) =>
           (extras.evidenceGiven?.citations ?? []).some((c) => c.number === n && c.source_type !== "social media" && c.can_tie_media)
         )
@@ -4152,6 +4227,9 @@ function formatVerificationResponse(
     visual_notes: extras.visualNotes ?? null,
     // What the video says and what is on screen while it says it; null when not checked
     video_speech: extras.videoSpeech ?? null,
+    // Who the post or its video's claims say spoke the video's words, and whether a source ties
+    // the words to them; null when no one is named
+    speaker_attribution: speakerAttribution,
     data,
     sources: taggedSources,
     backend_vid_data: backendVidData,
@@ -5864,6 +5942,13 @@ async function verifyClaimCascade(
       block +=
         `- ${claim.id}, said at ${formatClock(claim.start)}: "${clipText(claim.transcript_line, 300)}"\n` +
         `  Claim: "${claim.claim}"\n` +
+        `  Kind: ${
+          claim.kind === "footage"
+            ? "says what the footage shows; give in \"tied_by\" the number of a source that ties this video to it, or 0"
+            : claim.kind === "attribution"
+            ? `says ${claim.speaker} said these words; give in "tied_by" the number of a source that ties the words to ${claim.speaker} (a news report quoting them, or the original upload), or 0`
+            : "states a fact; \"tied_by\" is 0"
+        }\n` +
         `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
         `  Sources from this claim's own search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (no search of its own)")}\n` +
         `  Article shown on screen: ${
@@ -5871,7 +5956,8 @@ async function verifyClaimCascade(
             ? "none"
             : shown.status === "found" && shownNumber
             ? `found by search as [${shownNumber}], published ${shown.published_date ?? "on a date neither the search nor the page states"}` +
-              `${shown.days_before_post !== null ? ` (${shown.days_before_post} day(s) before the post, which was posted ${unfurled?.publishedDate ?? "on a date not known"})` : ""}`
+              `${shown.days_before_post !== null ? ` (${shown.days_before_post} day(s) before the post, which was posted ${unfurled?.publishedDate ?? "on a date not known"})` : ""}` +
+              `${shown.page_read ? "" : "; only its search snippet could be read"}. For this claim, "shown_article_says_claim" is yes, partly, no or unclear (unclear when [${shownNumber}] does not say enough), never "not_found", and so is "shown_article_older"`
             : shown.status === "not_searched"
             ? `"${shown.headline}" was shown but not searched for`
             : `"${shown.headline}" was shown; ${SHOWN_ARTICLE_NOT_FOUND}`
@@ -6099,6 +6185,11 @@ async function verifyClaimCascade(
       search_results: search.length,
       fact_checks: factChecks.length,
       snippet_chars: limits.snippetChars,
+      // Each numbered source's text, for the server's own checks; not sent in the response
+      source_texts: Object.fromEntries([
+        ...search.map((src, i) => [i + 1, `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`]),
+        ...factChecks.map((fc, i) => [firstFactCheckNumber + i, `${fc.title ?? ""} ${fc.claim_text ?? ""} ${fc.claimant ?? ""}`]),
+      ]) as Record<number, string>,
       // What each [n] in the model's answer refers to
       citations: [
         ...search.map((src, i) => ({

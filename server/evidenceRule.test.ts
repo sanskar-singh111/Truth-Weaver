@@ -2,7 +2,22 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atomicConsistency, canTieMedia, citedSourceNumbers, evidenceRuleBreach, mediaTieBreach, mentionsMedia, namesAccount, verdictFromVideoClaims } from "./evidenceRule";
+import {
+  atomicConsistency,
+  attributionTied,
+  canTieMedia,
+  citedSourceNumbers,
+  evidenceRuleBreach,
+  isOwnUpload,
+  mediaTieBreach,
+  mentionsMedia,
+  namesAccount,
+  namesSpeaker,
+  verdictFromVideoClaims,
+  verdictRestsOnVideoClaims,
+  videoClaimKind,
+  videoClaimTieBreach,
+} from "./evidenceRule";
 
 const citations = [
   { number: 1, source_type: "social media" },
@@ -126,4 +141,68 @@ test("an opinion post's verdict follows its video's claims", () => {
   assert.equal(verdictFromVideoClaims(["Supported", "Unverified"]), "Unverified");
   assert.equal(verdictFromVideoClaims(["Opinion"]), null);
   assert.equal(verdictFromVideoClaims([]), null);
+});
+
+// The names, places and sites in these tests are made up
+
+test("a video claim's kind: what the footage shows, what a named person said, or a fact", () => {
+  assert.equal(videoClaimKind("fact", "The dam was finished in 1998.", null), "fact");
+  assert.equal(videoClaimKind("footage", "Crowds gathered at the dam.", null), "footage");
+  // The wording decides it whatever the model said
+  assert.equal(videoClaimKind("fact", "This video shows the dam bursting last week.", null), "footage");
+  assert.equal(videoClaimKind(undefined, "Water is seen in the clip pouring over the wall.", null), "footage");
+  assert.equal(videoClaimKind("fact", "इस वीडियो में बांध टूटता दिख रहा है", null), "footage");
+  assert.equal(videoClaimKind("attribution", "Minister Rao said the dam is safe.", "Meera Rao"), "attribution");
+  // An attribution with no one named is checked as a fact claim
+  assert.equal(videoClaimKind("attribution", "Someone said the dam is safe.", ""), "fact");
+});
+
+const news = (text: string) => ({ source_type: "news", can_tie_media: false, text, url: "https://valleytimes.example/story" });
+
+test("exempt: a claim that states a fact needs no source tying the video to it", () => {
+  assert.equal(videoClaimTieBreach({ kind: "fact", speaker: null, verdict: "Supported" }, null), null);
+});
+
+test("not exempt (b): a claim that says what the footage shows needs a source that ties this video to it", () => {
+  const claim = { kind: "footage" as const, speaker: null, verdict: "Supported" };
+  assert.match(videoClaimTieBreach(claim, null) ?? "", /no cited source ties this video/);
+  assert.match(videoClaimTieBreach(claim, news("Dam bursts in the valley")) ?? "", /no cited source ties this video/);
+  assert.match(videoClaimTieBreach(claim, { ...news("x"), source_type: "social media", can_tie_media: true }) ?? "", /no cited source ties/);
+  assert.equal(videoClaimTieBreach(claim, { ...news("Fact check: viral clip of dam"), source_type: "fact-checker", can_tie_media: true }), null);
+  // Only a Supported rating needs the tie
+  assert.equal(videoClaimTieBreach({ ...claim, verdict: "Unverified" }, null), null);
+});
+
+test("not exempt (c): what a named person said needs a source tying the words to that person", () => {
+  const claim = { kind: "attribution" as const, speaker: "Meera Rao", verdict: "Supported" };
+  assert.match(videoClaimTieBreach(claim, null) ?? "", /no cited source ties the words to Meera Rao/);
+  // A report that does not name her ties nothing to her
+  assert.match(videoClaimTieBreach(claim, news("The dam is safe, officials say")) ?? "", /ties the words to Meera Rao/);
+  assert.equal(videoClaimTieBreach(claim, news("Rao says the dam is safe")), null);
+  // A social post ties the words only when it is her own upload
+  const post = { source_type: "social media", can_tie_media: false, text: "Meera Rao on the dam", url: "https://social.example/@SomeFan/status/1" };
+  assert.match(videoClaimTieBreach(claim, post) ?? "", /ties the words/);
+  assert.equal(videoClaimTieBreach(claim, { ...post, url: "https://social.example/@MeeraRaoOfficial/status/1" }), null);
+});
+
+test("namesSpeaker, isOwnUpload and attributionTied match the person, not someone else", () => {
+  assert.equal(namesSpeaker("Statement by Meera Rao", "Meera Rao"), true);
+  assert.equal(namesSpeaker("Rao addressed reporters", "Meera Rao"), true);
+  assert.equal(namesSpeaker("Meera addressed reporters", "Meera Rao"), false);
+  assert.equal(isOwnUpload("https://video.example/@meerarao/v/9", "Meera Rao"), true);
+  assert.equal(isOwnUpload("https://video.example/@valleynews/v/9", "Meera Rao"), false);
+  assert.equal(attributionTied(null, "Meera Rao"), false);
+  assert.equal(attributionTied(news("Rao: the dam is safe"), ""), false);
+});
+
+test("not exempt (a): a post whose own text presents the video as showing an event keeps the media rule", () => {
+  const verdicts = ["Supported", "Supported"];
+  // An opinion post: its verdict comes from the video's claims
+  assert.equal(verdictRestsOnVideoClaims({ postText: "Great explainer, well made.", modelSaysOpinion: true, modelLabel: "Supported", videoVerdicts: verdicts }), true);
+  assert.equal(verdictRestsOnVideoClaims({ postText: "Great explainer.", modelSaysOpinion: false, modelLabel: "Opinion", videoVerdicts: verdicts }), true);
+  // The text says what the video shows: the post presents it as showing that
+  assert.equal(verdictRestsOnVideoClaims({ postText: "Wow, this video shows the dam bursting!", modelSaysOpinion: true, modelLabel: "Opinion", videoVerdicts: verdicts }), false);
+  // A post that makes its own claim, or a video with no rated claim
+  assert.equal(verdictRestsOnVideoClaims({ postText: "The dam burst yesterday.", modelSaysOpinion: false, modelLabel: "Supported", videoVerdicts: verdicts }), false);
+  assert.equal(verdictRestsOnVideoClaims({ postText: "Great explainer.", modelSaysOpinion: true, modelLabel: "Opinion", videoVerdicts: [] }), false);
 });

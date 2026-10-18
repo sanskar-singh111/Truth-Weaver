@@ -58,8 +58,11 @@ export const VERDICT_JSON_SCHEMA = object({
       reasoning: text,
       shown_article_says_claim: { type: "string", enum: ["yes", "partly", "no", "unclear", "not_found"] },
       shown_article_older: { type: "string", enum: ["yes", "no", "unclear", "not_found"] },
+      tied_by: { type: "integer", minimum: 0 },
     }),
   },
+  post_text_is_opinion: { type: "boolean" },
+  speaker_attribution: object({ speaker: text, tied_by: { type: "integer", minimum: 0 } }),
   sources: {
     type: "array",
     maxItems: 6,

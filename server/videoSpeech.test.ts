@@ -155,7 +155,7 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
 // A picked claim with nothing checked yet, as readPickedClaims returns it
 function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
   return {
-    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`,
+    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, kind: "fact", speaker: null, tied_by: null,
     frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, source_numbers: [], verdict: null, reasoning: null, verdict_note: null,
     ...extra,
   };
@@ -186,6 +186,7 @@ test("applyVideoClaimAnswers keeps shown-article readings only for an article th
   const shown = (status: "found" | "not_found") => ({
     status, headline: "Dam opens to traffic", outlet: null, query: "q", reason: null, url: null, title: null, publisher: null,
     published_date: null, date_from: null, days_before_post: null, page_read: false, source_number: null, says_claim: null, older_than_presented: null,
+    judgment_note: null,
   });
   const found = claim("V1", { shown_article: shown("found") as any });
   const missing = claim("V2", { shown_article: shown("not_found") as any });
@@ -201,4 +202,61 @@ test("applyVideoClaimAnswers keeps shown-article readings only for an article th
   assert.equal(found.shown_article?.older_than_presented, "yes");
   assert.equal(missing.shown_article?.says_claim, null);
   assert.equal(missing.shown_article?.older_than_presented, null);
+});
+
+test("applyVideoClaimAnswers keeps a supported fact, and shows a footage or attribution claim without its tie as Unverified", () => {
+  const fact = claim("V1");
+  const footage = claim("V2", { kind: "footage" });
+  const said = claim("V3", { kind: "attribution", speaker: "Meera Rao" });
+  const sources: Record<number, { source_type: string; can_tie_media: boolean; text: string; url: string }> = {
+    1: { source_type: "news", can_tie_media: false, text: "The dam opened in 1998", url: "https://valleytimes.example/a" },
+    2: { source_type: "news", can_tie_media: false, text: "Officials said the dam is safe", url: "https://valleytimes.example/b" },
+  };
+  applyVideoClaimAnswers(
+    [
+      { claim_id: "V1", verdict: "Supported", reasoning: "Records show it [1].", tied_by: 0 },
+      { claim_id: "V2", verdict: "Supported", reasoning: "Reports describe it [1].", tied_by: 1 },
+      { claim_id: "V3", verdict: "Supported", reasoning: "Officials said so [2].", tied_by: 2 },
+    ],
+    [fact, footage, said],
+    [
+      { number: 1, source_type: "news" },
+      { number: 2, source_type: "news" },
+    ],
+    (n) => sources[n] ?? null
+  );
+  assert.equal(fact.verdict, "Supported");
+  assert.equal(footage.verdict, "Unverified");
+  assert.match(footage.verdict_note ?? "", /says what the video shows/);
+  assert.equal(said.verdict, "Unverified");
+  assert.match(said.verdict_note ?? "", /ties the words to Meera Rao/);
+});
+
+test("readPickedClaims reads each claim's kind and speaker, and the wording overrides a fact label", () => {
+  const claims = readPickedClaims(
+    {
+      claims: [
+        { segment: 1, claim: "The dam was finished in 1998.", kind: "fact", speaker: "", query: "dam finished 1998" },
+        { segment: 2, claim: "This video shows the dam on its opening day.", kind: "fact", query: "dam opening day" },
+        { segment: 3, claim: "Mayor Quill said the dam is safe.", kind: "attribution", speaker: " Mayor  Quill ", query: "Quill dam safe" },
+      ],
+    },
+    SEGMENTS
+  );
+  assert.deepEqual(claims.map((c) => [c.kind, c.speaker]), [["fact", null], ["footage", null], ["attribution", "Mayor Quill"]]);
+});
+
+test("applyVideoClaimAnswers notes why a found article was not judged", () => {
+  const found = claim("V1", {
+    shown_article: {
+      status: "found", headline: "Dam opens", outlet: "Valley Times", query: "q", reason: null, url: "https://valleytimes.example/a", title: null, publisher: null,
+      published_date: null, date_from: null, days_before_post: null, page_read: false, source_number: 1, says_claim: null, older_than_presented: null, judgment_note: null,
+    },
+  });
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Unverified", reasoning: "Not settled [1].", shown_article_says_claim: "not_found" }], [found], [{ number: 1, source_type: "news" }]);
+  assert.equal(found.shown_article?.says_claim, null);
+  assert.match(found.shown_article?.judgment_note ?? "", /gave "not_found".*gave nothing/);
+  const unrated = claim("V2", { shown_article: { ...found.shown_article!, judgment_note: null } });
+  applyVideoClaimAnswers([], [unrated], []);
+  assert.match(unrated.shown_article?.judgment_note ?? "", /no entry for this claim/);
 });

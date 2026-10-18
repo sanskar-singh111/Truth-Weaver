@@ -3,7 +3,7 @@
 // and which of its claims are checked. server.ts does the calls.
 
 import { cleanNoteText } from "./noteRedact";
-import { DECISIVE_VERDICTS } from "./evidenceRule";
+import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -191,6 +191,12 @@ export interface VideoClaim {
   claim: string;
   // The search query for it, with personal details removed (see cleanNoteText)
   query: string;
+  // A fact, what the footage shows, or what a named person said (see videoClaimKind), and
+  // that person for an attribution
+  kind: VideoClaimKind;
+  speaker: string | null;
+  // The source the answering model named as tying this video, or these words, to the claim; null when none
+  tied_by: number | null;
   // Where the frame shown with the claim was cut (the middle of its line); null when none was cut
   frame_seconds: number | null;
   // What the visual notes read on that frame; null when it was not read (see screen_note)
@@ -237,6 +243,8 @@ export interface ShownArticle {
   // The answering model's reading of the article against the claim; null when it gave none
   says_claim: "yes" | "partly" | "no" | "unclear" | null;
   older_than_presented: "yes" | "no" | "unclear" | null;
+  // Why a judgment above is missing for an article that was found; null when both were given
+  judgment_note: string | null;
 }
 
 export const SHOWN_ARTICLE_NOT_FOUND = "The article shown in the video was not found.";
@@ -282,6 +290,8 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
     if (claim.length < 8 || !query || query.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
     usedLines.add(index);
     const seg = segments[index];
+    const speaker = typeof entry?.speaker === "string" && entry.speaker.trim() ? entry.speaker.replace(/\s+/g, " ").trim().slice(0, 80) : null;
+    const kind = videoClaimKind(entry?.kind, claim, speaker);
     claims.push({
       id: `V${claims.length + 1}`,
       segment: index,
@@ -290,6 +300,9 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       transcript_line: seg.text,
       claim,
       query,
+      kind,
+      speaker: kind === "attribution" ? speaker : null,
+      tied_by: null,
       frame_seconds: null,
       screen: null,
       screen_note: null,
@@ -356,22 +369,32 @@ function citedIn(text: string): number[] {
  * Puts the answering model's "video_claims" on the claims, under the same evidence rule as the
  * overall verdict: a decisive rating must cite at least one numbered source that is not social
  * media, else it is shown as Unverified and says why. What is on screen is never a numbered
- * source, so a rating resting on the video alone fails here too. The shown-article readings
- * are kept only for an article that was found. A claim the model did not rate keeps a null
- * verdict. Returns the ratings now on the claims.
+ * source, so a rating resting on the video alone fails here too. Then the tie its kind needs
+ * (see videoClaimTieBreach): a "Supported" claim about what the footage shows, or about what a
+ * named person said, without the source that ties it, is shown as Unverified too. The
+ * shown-article readings are kept only for an article that was found, and a missing one is
+ * noted. A claim the model did not rate keeps a null verdict. Returns the ratings now on the
+ * claims. `source` gives a numbered source's type, media tie, text and URL.
  */
 export function applyVideoClaimAnswers(
   answer: unknown,
   claims: VideoClaim[],
-  citations: Array<{ number: number; source_type: string }>
+  citations: Array<{ number: number; source_type: string }>,
+  source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
     const entry = entries.find((e) => typeof e?.claim_id === "string" && e.claim_id.trim().toUpperCase() === claim.id);
-    if (!entry) continue;
+    const shown = claim.shown_article;
+    if (!entry) {
+      if (shown && shown.status === "found") shown.judgment_note = "The answering model gave no entry for this claim, so the article was not judged.";
+      continue;
+    }
     const verdict = (RATED as readonly string[]).includes(entry.verdict) ? (entry.verdict as VideoClaim["verdict"]) : "Unverified";
     claim.reasoning = typeof entry.reasoning === "string" && entry.reasoning.trim() ? entry.reasoning.trim().slice(0, 600) : null;
     claim.verdict = verdict;
+    const tied = Number(entry.tied_by);
+    claim.tied_by = Number.isInteger(tied) && tied > 0 ? tied : null;
     if (verdict && DECISIVE_VERDICTS.includes(verdict)) {
       const cited = citedIn(claim.reasoning ?? "");
       const usable = citations.filter((c) => cited.includes(c.number) && c.source_type !== "social media");
@@ -380,10 +403,19 @@ export function applyVideoClaimAnswers(
         claim.verdict = "Unverified";
       }
     }
-    const shown = claim.shown_article;
+    const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null);
+    if (tieBreach) {
+      claim.verdict_note = tieBreach;
+      claim.verdict = "Unverified";
+    }
     if (shown && shown.status === "found") {
       shown.says_claim = (SAYS as readonly string[]).includes(entry.shown_article_says_claim) ? entry.shown_article_says_claim : null;
       shown.older_than_presented = (OLDER as readonly string[]).includes(entry.shown_article_older) ? entry.shown_article_older : null;
+      const gave = (value: unknown) => (typeof value === "string" && value ? `"${value.slice(0, 20)}"` : "nothing");
+      shown.judgment_note =
+        shown.says_claim && shown.older_than_presented
+          ? null
+          : `The answering model did not judge the article: for whether it says the claim it gave ${gave(entry.shown_article_says_claim)}, and for whether it is older than presented it gave ${gave(entry.shown_article_older)}.`;
     }
   }
   return claims.map((c) => c.verdict).filter((v): v is NonNullable<VideoClaim["verdict"]> => Boolean(v));

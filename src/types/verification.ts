@@ -271,6 +271,7 @@ export interface VideoShownArticle {
   source_number: number | null;
   says_claim: "yes" | "partly" | "no" | "unclear" | null;
   older_than_presented: "yes" | "no" | "unclear" | null;
+  judgment_note?: string | null;
 }
 
 export interface VideoClaim {
@@ -281,6 +282,11 @@ export interface VideoClaim {
   transcript_line: string;
   claim: string;
   query: string;
+  // "fact": no tie needed; "footage": needs a source tying the video to it; "attribution":
+  // needs a source tying the words to `speaker`
+  kind?: "fact" | "footage" | "attribution";
+  speaker?: string | null;
+  tied_by?: number | null;
   frame_seconds: number | null;
   screen: VideoClaimScreen | null;
   screen_note: string | null;
@@ -389,6 +395,9 @@ export interface VerificationResult {
   visual_notes?: VisualNotes | null;
   // The speech and screen check of a linked video; null or absent when it was not asked for
   video_speech?: VideoSpeech | null;
+  // Who the post or its video's claims say spoke the video's words, and whether a source ties
+  // the words to them; null or absent when no one is named
+  speaker_attribution?: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null;
   is_video: boolean;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the

@@ -34,6 +34,13 @@ function VerdictBadge({ verdict }: { verdict: VideoClaim["verdict"] }) {
 
 const label = "text-[#7D756D] dark:text-neutral-400";
 
+// What each kind of claim needs beyond its sources (see videoClaimKind in server/evidenceRule.ts)
+const KIND_LABEL: Record<"fact" | "footage" | "attribution", (speaker: string) => string> = {
+  fact: () => "states a fact",
+  footage: () => "says what the footage shows: needs a source tying this video to it",
+  attribution: (speaker) => `says ${speaker || "a named person"} said it: needs a source tying the words to them`,
+};
+
 function ScreenText({ claim }: { claim: VideoClaim }) {
   const screen = claim.screen;
   const fields = screen
@@ -92,6 +99,7 @@ function ShownArticle({ claim }: { claim: VideoClaim }) {
             {shown.days_before_post !== null ? `, ${shown.days_before_post} day${Math.abs(shown.days_before_post) === 1 ? "" : "s"} before the post` : ""}
             {shown.page_read ? "" : ". The page itself could not be read"}.
           </p>
+          {shown.judgment_note && <p className={label}>{shown.judgment_note}</p>}
           <p className={label}>
             Says what the speaker claims: <span className="text-[#2D2A26] dark:text-[#EDE8E1]">{shown.says_claim ? SAYS_LABEL[shown.says_claim] : "Not judged"}</span>
             {" · "}
@@ -112,7 +120,7 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
         <div className="space-y-1 min-w-0">
           <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">
-            {claim.id} · said at {clock(claim.start)}
+            {claim.id} · said at {clock(claim.start)} · {KIND_LABEL[claim.kind ?? "fact"](claim.speaker ?? "")}
           </span>
           <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
         </div>
@@ -157,7 +165,11 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
  * with its transcript line and time, what was on screen, the article shown (found or not) and
  * its verdict, then the transcript itself, collapsed.
  */
-export const VideoClaimsSection: React.FC<{ speech: VideoSpeech; citations: SourceCitation[] }> = ({ speech, citations }) => {
+export const VideoClaimsSection: React.FC<{
+  speech: VideoSpeech;
+  citations: SourceCitation[];
+  speakerAttribution?: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null;
+}> = ({ speech, citations, speakerAttribution }) => {
   const transcript = speech.transcript;
   const limits = speech.groq_limits;
   return (
@@ -177,6 +189,12 @@ export const VideoClaimsSection: React.FC<{ speech: VideoSpeech; citations: Sour
           : "The video's speech was not transcribed."}
         {speech.reason ? ` ${speech.reason}` : ""}
       </p>
+
+      {speakerAttribution && (
+        <p className={`text-xs leading-relaxed ${speakerAttribution.tied ? "text-[#2D2A26] dark:text-[#EDE8E1]" : "text-amber-700 dark:text-amber-400"}`}>
+          Who is speaking: the post or the video says it is {speakerAttribution.speaker}. {speakerAttribution.note}
+        </p>
+      )}
 
       {speech.claims.length > 0 && (
         <div className="space-y-3">

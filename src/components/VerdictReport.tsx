@@ -1252,7 +1252,7 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* What the video says and what was on screen while it said it */}
-      {result.video_speech && !mediaCheck && <VideoClaimsSection speech={result.video_speech} citations={citations} />}
+      {result.video_speech && !mediaCheck && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
 
       {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
           as the API returned them. Those the answering model judged to review this claim come

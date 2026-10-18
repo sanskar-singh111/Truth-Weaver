@@ -153,3 +153,117 @@ export function verdictFromVideoClaims(verdicts: string[]): "Supported" | "Contr
   if (someFalse) return "Misleading";
   return "Unverified";
 }
+
+// ------------------------------------------------------------------------------
+// Claims a video's speaker makes: which tie each needs
+// ------------------------------------------------------------------------------
+//
+// A claim picked from a video's transcript is one of three kinds:
+//   fact         it states a fact about the world (a number, a date, a law, something that
+//                happened). Whether it is true does not depend on what the footage shows, so it
+//                needs no source tying the video to anything: the evidence rule is enough.
+//   footage      it says what the footage shows ("this video shows..."). Like a post that
+//                presents its video as showing an event, it needs a source that ties this video
+//                to that (see canTieMedia).
+//   attribution  it says a named person said these words. "They said it" is its own part and
+//                needs a source that ties the words to that person: a report quoting them, or the
+//                original upload. The video could be edited or generated.
+
+export type VideoClaimKind = "fact" | "footage" | "attribution";
+
+// Wording that says what a video, clip or footage shows, in English and Hindi
+const FOOTAGE_PATTERNS = [
+  /\b(this|the|that)\s+(video|clip|footage|recording)\s+(clearly\s+)?(shows?|showing|captures?|reveals?|proves?)\b/i,
+  /\b(seen|shown|visible|captured)\s+(in|on)\s+(this|the|that)\s+(video|clip|footage|recording)\b/i,
+  /\bfootage\s+(shows?|of)\b/i,
+  /(इस|यह|ये)\s+(वीडियो|क्लिप)\s+में/,
+  /वीडियो\s+में\s+(दिख|देख)/,
+];
+
+/** True when a text says what a video, clip or footage shows (see FOOTAGE_PATTERNS) */
+export function saysWhatFootageShows(text: string): boolean {
+  return FOOTAGE_PATTERNS.some((p) => p.test(text));
+}
+
+/**
+ * The kind of a video claim: "footage" when the picking model says so or its wording says what
+ * the footage shows, "attribution" when the model says a named person said it and names them,
+ * else "fact". A claim that could be either is not given the exemption a fact gets.
+ */
+export function videoClaimKind(modelKind: unknown, claimText: string, speaker: string | null): VideoClaimKind {
+  if (modelKind === "footage" || saysWhatFootageShows(claimText)) return "footage";
+  if (modelKind === "attribution" && speaker && speaker.trim()) return "attribution";
+  return "fact";
+}
+
+// A name's words of at least `min` letters
+function nameParts(name: string, min: number = 4): string[] {
+  return name
+    .normalize("NFKC")
+    .split(/[^\p{L}\p{M}]+/u)
+    .filter((w) => w.length >= min);
+}
+
+/** True when `text` names the speaker: the full name, or its last word (a surname) of three or more letters */
+export function namesSpeaker(text: string, speaker: string): boolean {
+  const name = speaker.trim();
+  if (!name) return false;
+  const parts = nameParts(name, 3);
+  return containsWord(text, name) || (parts.length > 1 && containsWord(text, parts[parts.length - 1]));
+}
+
+/**
+ * True when a social media URL is the speaker's own upload: its account (the first part of the
+ * path, without "@") contains a word of the speaker's name of four or more letters.
+ */
+export function isOwnUpload(url: string, speaker: string): boolean {
+  let account = "";
+  try {
+    account = new URL(url).pathname.split("/").filter(Boolean)[0] ?? "";
+  } catch {
+    return false;
+  }
+  const compact = account.replace(/^@/, "").toLowerCase();
+  return compact.length >= 4 && nameParts(speaker).some((part) => compact.includes(part.toLowerCase()));
+}
+
+/**
+ * Whether a numbered source ties a video's words to the person they are said to be from: it
+ * names that person, and it is not social media, or it is that person's own upload.
+ */
+export function attributionTied(source: { source_type: string; text: string; url: string } | null | undefined, speaker: string): boolean {
+  if (!source || !speaker.trim()) return false;
+  if (!namesSpeaker(source.text, speaker)) return false;
+  return source.source_type !== "social media" || isOwnUpload(source.url, speaker);
+}
+
+/**
+ * Why a video claim's "Supported" rating breaks the tie its kind needs, or null when it keeps
+ * it: a footage claim needs `tiedBy` to name a source that can tie this video to what it is said
+ * to show (see canTieMedia); an attribution claim needs `tiedBy` to name a source that ties the
+ * words to the speaker (see attributionTied). A fact claim needs neither.
+ */
+export function videoClaimTieBreach(
+  claim: { kind: VideoClaimKind; speaker: string | null; verdict: string | null },
+  tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string } | null
+): string | null {
+  if (claim.verdict !== "Supported" || claim.kind === "fact") return null;
+  if (claim.kind === "footage") {
+    if (tiedBy && tiedBy.source_type !== "social media" && tiedBy.can_tie_media) return null;
+    return "This claim says what the video shows, and no cited source ties this video to it, so it is shown as Unverified.";
+  }
+  const speaker = claim.speaker ?? "";
+  if (attributionTied(tiedBy, speaker)) return null;
+  return `This claim says ${speaker} said these words, and no cited source ties the words to ${speaker} (a report quoting them, or the original upload), so it is shown as Unverified.`;
+}
+
+/**
+ * Whether a post's overall verdict comes from its video's claims instead of the media rule:
+ * only when its own text is only an opinion (the model says so, or rated it "Opinion"), that
+ * text does not say what the video shows (then the post presents the video as showing it, and
+ * the media rule applies), and the model rated at least one of the video's claims.
+ */
+export function verdictRestsOnVideoClaims(input: { postText: string; modelSaysOpinion: boolean; modelLabel: string; videoVerdicts: string[] }): boolean {
+  const opinion = input.modelSaysOpinion || input.modelLabel === "Opinion";
+  return opinion && !saysWhatFootageShows(input.postText) && verdictFromVideoClaims(input.videoVerdicts) !== null;
+}
