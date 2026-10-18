@@ -40,6 +40,8 @@ import {
   describeGroqLimits,
   emptySpeech,
   readGroqLimits,
+  claimFrameSeconds,
+  readClaimScreens,
   readPickedClaims,
   readWhisperSegments,
   speechSkipReason,
@@ -47,6 +49,7 @@ import {
   VIDEO_CLAIMS_MAX,
   SPEECH_MAX_VIDEO_SECONDS,
   TRANSCRIBE_MODEL,
+  type ClaimScreen,
   type GroqLimits,
   type VideoSpeech,
 } from "./server/videoSpeech";
@@ -2552,6 +2555,8 @@ const SPEECH_STAGE_BUDGET_MS = envMs("SPEECH_STAGE_BUDGET_MS", 25_000);
 // directory, never held in memory; a larger one keeps the ranged frame reads and no speech check.
 const VIDEO_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024;
 const AUDIO_EXTRACT_TIMEOUT_MS = 15_000;
+// Longest wait for the download, so the frames the notes need are not held up long
+const VIDEO_DOWNLOAD_TIMEOUT_MS = Math.min(15_000, SPEECH_STAGE_BUDGET_MS);
 
 interface DownloadedVideo {
   path: string;
@@ -2776,6 +2781,31 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
 }
 
 /**
+ * Cuts one frame at each claim on `stage.result` (the middle of its line, see claimFrameSeconds)
+ * from the downloaded video, as many at once as VIDEO_FRAME_CONCURRENCY allows, and records
+ * where each was cut. A frame that cannot be cut is noted on its claim.
+ */
+async function cutClaimFrames(video: DownloadedVideo, stage: SpeechStage): Promise<ClaimFrame[]> {
+  const claims = stage.result.claims;
+  if (claims.length === 0) return [];
+  stage.step = "cutting the frames at the claims";
+  const startedAt = Date.now();
+  const cut = await mapLimited(claims, VIDEO_FRAME_CONCURRENCY, async (claim) => {
+    const seconds = claimFrameSeconds(claim, stage.result.video_seconds);
+    const buffer = stage.signal.aborted ? null : await extractFrameWithFfmpeg(video.path, seconds, video.dir, stage.signal);
+    if (!buffer || buffer.length <= 1000) {
+      claim.screen_note = "No frame could be cut at this claim.";
+      return null;
+    }
+    claim.frame_seconds = seconds;
+    return { id: claim.id, seconds, line: claim.transcript_line, buffer };
+  });
+  const frames = cut.filter((f): f is ClaimFrame => Boolean(f));
+  console.log(`[Speech] ${frames.length} of ${claims.length} claim frame(s) cut in ${secondsSince(startedAt)}s: ${frames.map((f) => `${f.id} at ${f.seconds.toFixed(1)}s`).join(", ") || "none"}.`);
+  return frames;
+}
+
+/**
  * The speech and screen check of a downloaded linked video, within SPEECH_STAGE_BUDGET_MS of
  * `startedAt`: the audio is cut out, then `request.run` does the rest. Never throws. When the
  * time runs out the running step is stopped, and the result keeps what was finished.
@@ -2820,7 +2850,7 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
       work.catch(() => {});
       console.warn(`[Speech] The ${SPEECH_STAGE_BUDGET_MS / 1000}s limit ran out while ${stage.step}; going on without the rest.`);
       return finish({
-        ...result,
+        ...structuredClone(result),
         status: "timed_out",
         reason: `The speech and screen check stopped at its ${SPEECH_STAGE_BUDGET_MS / 1000} s limit while ${stage.step}. The report goes on without what was not finished.`,
       });
@@ -2889,7 +2919,7 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
                 reportSpeech({ ...result, status: "skipped", reason: skip });
               } else {
                 const videoPath = path.join(dir, "linked-video.mp4");
-                const download = await downloadVideoToFile(source.url, videoPath, { maxBytes: VIDEO_DOWNLOAD_MAX_BYTES, timeoutMs: SPEECH_STAGE_BUDGET_MS });
+                const download = await downloadVideoToFile(source.url, videoPath, { maxBytes: VIDEO_DOWNLOAD_MAX_BYTES, timeoutMs: VIDEO_DOWNLOAD_TIMEOUT_MS });
                 if ("error" in download) {
                   console.warn(`[Speech] The video was not downloaded (${download.error}); its frames are read through the relay and its speech is not checked.`);
                   reportSpeech({ ...result, reason: `The video could not be downloaded for the speech check (${download.error}).`, seconds: Number(secondsSince(stageStartedAt)) });
@@ -4700,6 +4730,17 @@ Describe only what can be seen. Do not say what is happening or what happened, w
 Every text is copied exactly as written, in its own script and spelling: do not translate, correct or complete it, and leave out text you cannot read clearly. Each entry is at most ${VISUAL_NOTES_TEXT_MAX_CHARS} characters: do not copy long passages. In no field copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
 "objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.`;
 
+// Added to the instruction when frames cut at the video's claims are among the images
+const VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION = `
+
+Some images are labelled "Claim frame V1", "Claim frame V2" and so on: each was cut at the moment the video's speaker makes a claim, which its label quotes. Add one more field to your JSON object, "claim_frames", with one entry for each of those images, in this form:
+"claim_frames": [{"frame": "V1", "headline": "<headline>", "outlet": "<outlet>", "date": "<date>", "slide_text": "<slide text>"}]
+"headline": the headline or title of a news article, post or broadcast shown on screen in that image, "" when there is none. A slide's or chart's own title is not a headline: it goes in "slide_text".
+"outlet": the name of the news outlet, website or channel shown with it, as its logo, masthead or web address writes it, "" when there is none.
+"date": a date shown with it, exactly as written, "" when there is none.
+"slide_text": the main readable text of a slide, chart, map label or on-screen caption in that image, at most 200 characters, "" when there is none.
+Copy each text exactly as written, under the same rules as above. Read only what is in that image: the quoted claim says what to look for, not what the image shows.`;
+
 export interface VisualNotes {
   // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
   status: "made" | "failed";
@@ -4723,13 +4764,19 @@ export interface VisualNotes {
   error: string | null;
   // The model that wrote the search query with the notes; null when no query was written
   query_writer: string | null;
+  // What each frame cut at a video claim shows on screen (see VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION)
+  claim_frames: Array<{ id: string } & ClaimScreen>;
 }
 
 /**
  * Notes on what `images` show, from VISUAL_NOTES_MODEL. Never throws: a failed or late call,
  * or an answer without usable notes, comes back with status "failed".
  */
-async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; label: string }>, media: VisualNotes["media"]): Promise<VisualNotes> {
+async function writeVisualNotes(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[] = []
+): Promise<VisualNotes> {
   const notes: VisualNotes = {
     status: "failed",
     model: VISUAL_NOTES_MODEL,
@@ -4745,6 +4792,7 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     seconds: null,
     error: null,
     query_writer: null,
+    claim_frames: [],
   };
   const keyIdx = geminiPool.keys.findIndex((_key, i) => !activeCooldown("gemini", VISUAL_NOTES_MODEL, i));
   if (keyIdx === -1) {
@@ -4764,7 +4812,11 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     const response = await ai.models.generateContent({
       model: VISUAL_NOTES_MODEL,
       contents,
-      config: { systemInstruction: VISUAL_NOTES_INSTRUCTION, temperature: 0, responseMimeType: "application/json" },
+      config: {
+        systemInstruction: VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : ""),
+        temperature: 0,
+        responseMimeType: "application/json",
+      },
     });
     notes.seconds = Number(secondsSince(startedAt));
     const usage: any = response.usageMetadata ?? {};
@@ -4788,6 +4840,8 @@ async function writeVisualNotes(images: Array<{ buffer: Buffer; mime: string; la
     notes.dates = list(parsed.dates, 40, VISUAL_NOTES_MAX_DATES);
     notes.other_text = list(parsed.other_text, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_OTHER_TEXT);
     notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
+    // The text on each claim frame, through the same filter
+    notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
     notes.status = "made";
     return notes;
   } catch (err: any) {
@@ -4807,6 +4861,11 @@ function describeVisualNotes(notes: VisualNotes): string {
   return (
     `subject: ${notes.subject ? `"${notes.subject}"` : "none"} | names: ${quoted(notes.names)} | dates: ${quoted(notes.dates)} | ` +
     `place: ${notes.place ? `"${notes.place}"` : "none"} | other text: ${quoted(notes.other_text)} | objects: ${notes.objects.join(", ") || "none"} ` +
+    (notes.claim_frames.length > 0
+      ? `| claim frames: ${notes.claim_frames
+          .map((f) => `${f.id}: headline ${f.headline ? `"${f.headline}"` : "none"}, outlet ${f.outlet ? `"${f.outlet}"` : "none"}, date ${f.date ? `"${f.date}"` : "none"}, slide ${f.slide_text ? `"${clipText(f.slide_text, 80)}"` : "none"}`)
+          .join("; ")} `
+      : "") +
     `(${notes.seconds ?? "?"}s, ${tokens})`
   );
 }
@@ -4818,7 +4877,10 @@ function describeVisualNotes(notes: VisualNotes): string {
 async function visualNotesForPost(
   media: VisualNotes["media"],
   framesReady: Promise<SampledFrame[] | null>,
-  imageReady: Promise<ModelImage | { error: string } | null>
+  imageReady: Promise<ModelImage | { error: string } | null>,
+  // For a video whose speech is checked: the frames cut at its claims, ready when the speech
+  // and screen stage ends (which has its own hard limit)
+  claimFramesReady: Promise<ClaimFrame[]> | null = null
 ): Promise<VisualNotes> {
   const failed = (error: string): VisualNotes => ({
     status: "failed",
@@ -4835,18 +4897,34 @@ async function visualNotesForPost(
     seconds: null,
     error,
     query_writer: null,
+    claim_frames: [],
   });
+  // With the speech check on, the video is downloaded before its frames are cut, and the notes
+  // wait for the claim frames as well; both are bounded by the stage's own limit
+  const waitMs = claimFramesReady ? Math.max(VISUAL_NOTES_MEDIA_WAIT_MS, SPEECH_STAGE_BUDGET_MS + 2_000) : VISUAL_NOTES_MEDIA_WAIT_MS;
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), VISUAL_NOTES_MEDIA_WAIT_MS)));
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
+  let claimFrames: ClaimFrame[] = [];
   const what = media === "video_frames" ? "the video's frames" : "the post's image";
   let images: Array<{ buffer: Buffer; mime: string; label: string }>;
   try {
     if (media === "video_frames") {
       const frames = await Promise.race([framesReady, late]);
-      if (frames === "late") return logNotes(failed(`${what} were not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
+      if (frames === "late") return logNotes(failed(`${what} were not ready within ${waitMs / 1000}s`));
       const picked = spreadPick(frames ?? [], MODEL_VIDEO_FRAMES);
       if (picked.length === 0) return logNotes(failed("no frame could be cut from the video"));
       images = picked.map((f, i) => ({ buffer: f.buffer, mime: "image/jpeg", label: `Video frame ${i + 1} of ${picked.length}, at ${f.seconds.toFixed(1)}s:` }));
+      if (claimFramesReady) {
+        const ready = await Promise.race([claimFramesReady, late]);
+        claimFrames = ready === "late" ? [] : ready;
+        for (const frame of claimFrames) {
+          images.push({
+            buffer: frame.buffer,
+            mime: "image/jpeg",
+            label: `Claim frame ${frame.id}, at ${frame.seconds.toFixed(1)}s, cut when the speaker says: "${clipText(frame.line, 200)}"`,
+          });
+        }
+      }
     } else {
       const image = await Promise.race([imageReady, late]);
       if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
@@ -4857,7 +4935,15 @@ async function visualNotesForPost(
   } finally {
     clearTimeout(timer);
   }
-  return logNotes(await writeVisualNotes(images, media));
+  return logNotes(await writeVisualNotes(images, media, claimFrames.map((f) => f.id)));
+}
+
+// A frame cut at a video claim (see cutClaimFrames)
+interface ClaimFrame {
+  id: string;
+  seconds: number;
+  line: string;
+  buffer: Buffer;
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
@@ -4885,6 +4971,8 @@ export async function writeSearchQuery(input: {
   postedMonth?: string | null;
   // Notes on what the post's image or video frames show (see writeVisualNotes)
   visualNotes?: VisualNotes | null;
+  // The claims the video's speaker makes, picked from a machine transcript (see pickVideoClaims)
+  videoClaims?: string[];
 }): Promise<WrittenQuery | null> {
   const startedAt = Date.now();
   const notes = input.visualNotes?.status === "made" ? input.visualNotes : null;
@@ -4909,6 +4997,12 @@ export async function writeSearchQuery(input: {
         `Author's location: ${input.authorLocation || "not given"}`,
         `Posted: ${input.postedMonth ?? "not known"}`,
         ...notesLines,
+        ...(input.videoClaims && input.videoClaims.length > 0
+          ? [
+              "Claims the video's speaker makes (picked from a machine transcript that may have errors; clues to what the post is about, not facts):",
+              ...input.videoClaims.map((c) => `- "${clipText(c, 200)}"`),
+            ]
+          : []),
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
@@ -5074,12 +5168,16 @@ async function verifyClaimCascade(
   const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
   if (speechUnavailable) handOverSpeech(emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000));
   else if (!checkSpeech) handOverSpeech(null);
+  // The frames cut at the video's claims, for the visual notes; set while the stage runs
+  let claimFrames: ClaimFrame[] = [];
   const speechRequest: SpeechRequest | undefined = checkSpeech
     ? {
-        run: async (_video, audio, stage) => {
+        run: async (video, audio, stage) => {
           await transcribeAudio(audio, stage);
           if (stage.result.status === "failed") return;
           await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? "", postedMonth: postedMonthYear(unfurled?.publishedDate) });
+          const frames = await cutClaimFrames(video, stage);
+          if (!stage.signal.aborted) claimFrames = frames;
         },
         done: (speech) => handOverSpeech(speech),
       }
@@ -5113,8 +5211,32 @@ async function verifyClaimCascade(
   // video, when a query is to be written
   const notesMedia: VisualNotes["media"] | null =
     willWriteQuery && isSocialPost && !mediaBuffer ? (mediaSource?.kind === "url" && mediaSource.isVideo ? "video_frames" : postImageUrl ? "post_image" : null) : null;
-  const visualNotes = notesMedia ? await visualNotesForPost(notesMedia, videoFramesReady, postImageWork) : null;
+  const visualNotes = notesMedia
+    ? await visualNotesForPost(
+        notesMedia,
+        videoFramesReady,
+        postImageWork,
+        checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null
+      )
+    : null;
 
+  // The speech check's outcome is known once the notes are written (they wait for it). The
+  // text read on each claim frame goes onto its claim.
+  const speechForQuery = checkSpeech ? await videoSpeechReady : null;
+  if (speechForQuery) {
+    for (const claim of speechForQuery.claims) {
+      const screen = visualNotes?.claim_frames.find((f) => f.id === claim.id);
+      if (screen) {
+        claim.screen = { headline: screen.headline, outlet: screen.outlet, date: screen.date, slide_text: screen.slide_text };
+        if (!screen.headline && !screen.outlet && !screen.date && !screen.slide_text) claim.screen_note = "No headline, outlet, date or slide text could be read on this frame.";
+      } else if (claim.frame_seconds !== null) {
+        claim.screen_note =
+          visualNotes?.status === "made"
+            ? "The visual notes listed nothing for this frame."
+            : `The on-screen text was not read: no visual notes were made (${visualNotes?.error ?? "not asked for"}).`;
+      }
+    }
+  }
   const writtenQuery =
     willWriteQuery
       ? await writeSearchQuery(
@@ -5128,6 +5250,7 @@ async function verifyClaimCascade(
                 authorLocation: unfurled.authorLocation,
                 postedMonth: postedMonthYear(unfurled.publishedDate),
                 visualNotes,
+                videoClaims: speechForQuery?.claims.map((c) => c.claim) ?? [],
               }
             : { text: userText }
         )

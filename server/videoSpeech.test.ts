@@ -4,8 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   audioOutputFor,
+  claimFrameSeconds,
   describeGroqLimits,
   formatClock,
+  readClaimScreens,
   readGroqLimits,
   readPickedClaims,
   readWhisperSegments,
@@ -124,4 +126,26 @@ test("readPickedClaims takes at most three, and none from an answer without a us
   assert.deepEqual(readPickedClaims({ answer: "none" }, SEGMENTS), []);
   // A query left with only one word after redaction is not searched
   assert.deepEqual(readPickedClaims({ claims: [{ segment: 3, claim: "A phone number was read out.", query: "98765 43210" }] }, SEGMENTS), []);
+});
+
+test("a claim's frame is cut in the middle of its line, and never at or past the video's end", () => {
+  assert.equal(claimFrameSeconds({ start: 5, end: 11.5 }, 134), 8.3);
+  assert.equal(claimFrameSeconds({ start: 130, end: 140 }, 134), 133.5);
+  assert.equal(claimFrameSeconds({ start: 0, end: 0 }, null), 0);
+});
+
+test("readClaimScreens keeps entries for the claim frames shown, with personal details removed", () => {
+  const screens = readClaimScreens(
+    [
+      { frame: "v1", headline: "  Dam   opens to traffic ", outlet: "The Valley Times", date: "12/03/2019", slide_text: "Helpline 98765 43210 or write to desk@example.org" },
+      { frame: "V1", headline: "a second entry for the same frame is ignored" },
+      { frame: "V7", headline: "a frame that was not shown" },
+      { frame: "V2", headline: "", outlet: "", date: "", slide_text: "" },
+    ],
+    ["V1", "V2"]
+  );
+  assert.deepEqual(screens.get("V1"), { headline: "Dam opens to traffic", outlet: "The Valley Times", date: "12/03/2019", slide_text: "Helpline [removed] or write to [removed]" });
+  assert.deepEqual(screens.get("V2"), { headline: null, outlet: null, date: null, slide_text: null });
+  assert.equal(screens.has("V7"), false);
+  assert.equal(readClaimScreens("not a list", ["V1"]).size, 0);
 });

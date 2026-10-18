@@ -190,6 +190,20 @@ export interface VideoClaim {
   claim: string;
   // The search query for it, with personal details removed (see cleanNoteText)
   query: string;
+  // Where the frame shown with the claim was cut (the middle of its line); null when none was cut
+  frame_seconds: number | null;
+  // What the visual notes read on that frame; null when it was not read (see screen_note)
+  screen: ClaimScreen | null;
+  screen_note: string | null;
+}
+
+// The text on screen at a claim, as the visual notes read it, each field exactly as written
+export interface ClaimScreen {
+  headline: string | null;
+  // The news outlet, website or channel shown with it
+  outlet: string | null;
+  date: string | null;
+  slide_text: string | null;
 }
 
 /** The transcript as numbered, timed lines for a model: "[3] 0:12 text" */
@@ -224,7 +238,51 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
     if (claim.length < 8 || !query || query.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
     usedLines.add(index);
     const seg = segments[index];
-    claims.push({ id: `V${claims.length + 1}`, segment: index, start: seg.start, end: seg.end, transcript_line: seg.text, claim, query });
+    claims.push({
+      id: `V${claims.length + 1}`,
+      segment: index,
+      start: seg.start,
+      end: seg.end,
+      transcript_line: seg.text,
+      claim,
+      query,
+      frame_seconds: null,
+      screen: null,
+      screen_note: null,
+    });
   }
   return claims;
+}
+
+/**
+ * Where to cut the frame for a claim: the middle of its transcript line, kept inside the video
+ * (a frame cannot be cut at or past its end), to a tenth of a second.
+ */
+export function claimFrameSeconds(claim: { start: number; end: number }, videoSeconds: number | null): number {
+  const middle = (claim.start + claim.end) / 2;
+  const last = videoSeconds !== null ? Math.max(0, videoSeconds - 0.5) : middle;
+  return Number(Math.min(Math.max(0, middle), last).toFixed(1));
+}
+
+const SCREEN_TEXT_MAX_CHARS = 150;
+const SLIDE_TEXT_MAX_CHARS = 200;
+
+/**
+ * The "claim_frames" entries of the visual notes, by claim id, for the ids that were shown.
+ * Every text passes through the notes' redaction (see cleanNoteText); an entry with no text
+ * left is a frame on which nothing was readable.
+ */
+export function readClaimScreens(value: unknown, ids: string[]): Map<string, ClaimScreen> {
+  const screens = new Map<string, ClaimScreen>();
+  for (const entry of Array.isArray(value) ? value : []) {
+    const id = typeof entry?.frame === "string" ? entry.frame.trim().toUpperCase() : "";
+    if (!ids.includes(id) || screens.has(id)) continue;
+    screens.set(id, {
+      headline: cleanNoteText(entry.headline, SCREEN_TEXT_MAX_CHARS),
+      outlet: cleanNoteText(entry.outlet, 80),
+      date: cleanNoteText(entry.date, 40),
+      slide_text: cleanNoteText(entry.slide_text, SLIDE_TEXT_MAX_CHARS),
+    });
+  }
+  return screens;
 }
