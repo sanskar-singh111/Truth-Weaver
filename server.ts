@@ -2673,6 +2673,10 @@ NO EVIDENCE IS NOT THE SAME AS FALSE:
 - A source does address the core when a competent authority says that the kind of thing claimed cannot be done or has never been done.
 - A claim about an organisation's plans is also different: its own published plans, roadmap or statements address the core. If they rule the claim out, use "Contradicted".
 
+A FACT-CHECK OF A DIFFERENT CLAIM:
+- A fact-check's rating applies to the claim it checked, which may not be the claim under verification.
+- Read what it reports happened. If those facts confirm the claim under verification, they support it, even when the fact-check rated a different claim false (for example, it rates false that a photo shows one storm and reports that it shows an earlier storm: that supports a claim that the photo shows the earlier storm).
+
 ---
 
 ### PHASE 4: FINDINGS (MANDATORY)
@@ -4985,7 +4989,7 @@ async function verifyClaimCascade(
         ` | Title: ${clipText(fc.title ?? "not stated", 160)} | Review date: ${fc.review_date ?? "not stated"} | URL: ${fc.url}\n`;
     });
     block +=
-      "These articles were found by keyword search and may be about a different claim. Rely on one only if the claim it reviewed makes the same assertion as the claim under verification (in any language), and list the numbers of the matching entries in \"relevant_fact_checks\".\n";
+      "These articles were found by keyword search and may be about a different claim. An entry's rating applies only if the claim it reviewed makes the same assertion as the claim under verification (in any language); list the numbers of those entries in \"relevant_fact_checks\". What an entry reports happened can still support or refute the claim under verification (see A FACT-CHECK OF A DIFFERENT CLAIM).\n";
     return block;
   };
 
