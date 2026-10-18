@@ -45,6 +45,7 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./serv
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
+import { createSearchCache, searchCacheKey } from "./server/searchCache";
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
@@ -896,6 +897,9 @@ const onDroppedDomain = (rawUrl: unknown): boolean => {
 const TAVILY_RESULTS_REQUESTED = 10;
 // Successful Tavily requests since the server started: one credit each
 let tavilyRequestCount = 0;
+// Tavily and SerpAPI answers for 24 hours, by normalized query (see server/searchCache.ts). A
+// hit spends no credit and is not counted below.
+const searchCache = createSearchCache();
 // Successful Tavily requests this UTC month, saved next to the daily verification count. When it
 // reaches TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, a video's extra searches are skipped.
 const tavilyMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "tavily-usage.json"));
@@ -978,6 +982,12 @@ async function runTavilySearch(
   if (!tavilyPool.hasKeys()) {
     return { results: [], error: "no key configured" };
   }
+  const cacheKey = searchCacheKey("Tavily", query, { maxResults, news, includeDomains });
+  const cached = searchCache.get<any[]>(cacheKey);
+  if (cached) {
+    console.log(`[Search] Tavily ${news ? "news " : includeDomains ? "fact-checker sites " : ""}answer for "${clipText(query, 80)}" from the cache (${cached.length} result(s); no credit spent, not counted).`);
+    return { results: cached, error: null };
+  }
 
   let lastError = "no attempt was made";
   const maxAttempts = tavilyPool.count();
@@ -1043,6 +1053,7 @@ async function runTavilySearch(
             ...(news ? { news_search: true } : {}),
           };
         });
+        searchCache.set(cacheKey, mapped);
         return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
@@ -1070,6 +1081,12 @@ async function runSerpApiSearch(
 ): Promise<SearchOutcome> {
   if (!serpApiPool.hasKeys()) {
     return { results: [], error: "no key configured" };
+  }
+  const cacheKey = searchCacheKey("SerpAPI", query, { maxResults });
+  const cached = searchCache.get<any[]>(cacheKey);
+  if (cached) {
+    console.log(`[Search] SerpAPI answer for "${clipText(query, 80)}" from the cache (${cached.length} result(s); no search spent).`);
+    return { results: cached, error: null };
   }
 
   let lastError = "no attempt was made";
@@ -1116,6 +1133,7 @@ async function runSerpApiSearch(
             retrieved_via: "serpapi",
           };
         });
+        searchCache.set(cacheKey, mapped);
         return { results: mapped, error: null };
       } else if ([401, 403, 429, 500].includes(resp.status)) {
         lastError = `HTTP ${resp.status}`;
@@ -6981,6 +6999,8 @@ async function startServer() {
       // This server's Tavily searches this month, the limit for video searches, and what
       // Tavily's own usage endpoint reported at start (null when it was not read)
       tavily_month: { ...tavilyMonth.get(), video_search_limit: TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, tavily_reported: tavilyReportedUsage },
+      // Search answers kept for 24 hours (see server/searchCache.ts)
+      search_cache: { entries: searchCache.size(), bytes: searchCache.bytes(), ...searchCache.stats() },
     });
   });
 

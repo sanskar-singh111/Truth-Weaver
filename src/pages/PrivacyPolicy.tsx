@@ -301,6 +301,12 @@ export default function PrivacyPolicy() {
             file so a restart does not reset it.
           </li>
           <li>
+            <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Search results:</span> each search query
+            (which is made from your claim or post) and the results Tavily or SerpAPI returned for it are kept in the
+            server&apos;s memory for up to 24 hours, so the same search is not sent again. They are not written to disk
+            and are gone when the server restarts.
+          </li>
+          <li>
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Uploaded files:</span> held in memory
             while the request runs. Videos, and images that need converting, are written to a private temporary folder
             that is deleted when the request ends; anything left behind by a crash is deleted when the server next
