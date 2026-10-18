@@ -35,13 +35,18 @@ export interface VideoSpeech {
   // The one download of a linked video that the frames and the audio are read from
   download: { bytes: number; seconds: number } | null;
   audio: { codec: string | null; bytes: number; copied: boolean; seconds: number } | null;
+  // The machine transcript; null when none was made
+  transcript: Transcript | null;
+  // The rate limits Groq reported in the x-ratelimit headers of the transcription call; null
+  // when no call was answered
+  groq_limits: GroqLimits | null;
   // How long the stage took, and its limit
   seconds: number | null;
   budget_seconds: number;
 }
 
 export function emptySpeech(status: VideoSpeech["status"], reason: string | null, budgetSeconds: number): VideoSpeech {
-  return { status, reason, video_seconds: null, download: null, audio: null, seconds: null, budget_seconds: budgetSeconds };
+  return { status, reason, video_seconds: null, download: null, audio: null, transcript: null, groq_limits: null, seconds: null, budget_seconds: budgetSeconds };
 }
 
 export function formatClock(seconds: number): string {
@@ -60,4 +65,98 @@ export function speechSkipReason(video: { durationSeconds: number | null; hasAud
   }
   if (video.hasAudio === false) return "The video has no audio track, so there is no speech to check.";
   return null;
+}
+
+// ------------------------------------------------------------------------------
+// Transcript (Groq speech-to-text)
+// ------------------------------------------------------------------------------
+
+export const TRANSCRIBE_MODEL = "whisper-large-v3-turbo";
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Transcript {
+  model: string;
+  // The language the model detected, as it names it; null when it gave none
+  language: string | null;
+  segments: TranscriptSegment[];
+  // Segments left out because the model marked them as unlikely to be speech, or as text
+  // that repeats itself (see readWhisperSegments)
+  dropped_segments: number;
+  seconds: number;
+}
+
+// The rate-limit headers of a Groq answer, by name without "x-ratelimit-", as Groq sent them
+export interface GroqLimits {
+  headers: Record<string, string>;
+  retry_after: string | null;
+  // When they were read (ISO time)
+  read_at: string;
+}
+
+/** The x-ratelimit-* headers of a Groq answer (and Retry-After), or null when it sent none */
+export function readGroqLimits(headers: Headers, now: Date = new Date()): GroqLimits | null {
+  const found: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    const key = name.toLowerCase();
+    if (key.startsWith("x-ratelimit-")) found[key.slice("x-ratelimit-".length)] = value;
+  });
+  const retryAfter = headers.get("retry-after");
+  if (Object.keys(found).length === 0 && !retryAfter) return null;
+  return { headers: found, retry_after: retryAfter, read_at: now.toISOString() };
+}
+
+/** The limits as one line for the log and the report: "limit-requests 2000, remaining-requests 1999, ..." */
+export function describeGroqLimits(limits: GroqLimits | null): string {
+  if (!limits) return "none reported";
+  const parts = Object.keys(limits.headers)
+    .sort()
+    .map((name) => `${name} ${limits.headers[name]}`);
+  if (limits.retry_after) parts.push(`retry-after ${limits.retry_after}`);
+  return parts.join(", ") || "none reported";
+}
+
+// Whisper's own measures of a segment (verbose_json): a segment it thinks is not speech, or
+// whose text repeats itself, is the kind it makes up over music or silence. The thresholds are
+// the ones Whisper itself uses to judge a segment silent or a decoding failed.
+const NO_SPEECH_PROB_MAX = 0.6;
+const AVG_LOGPROB_MIN = -1;
+const COMPRESSION_RATIO_MAX = 2.4;
+const SEGMENT_MAX_CHARS = 400;
+const TRANSCRIPT_MAX_SEGMENTS = 200;
+
+/**
+ * The segments of a verbose_json transcription that are kept: text present, times in order,
+ * and not marked by the model as unlikely speech (no_speech_prob over 0.6 with avg_logprob under
+ * -1) or repeating itself (compression_ratio over 2.4).
+ */
+export function readWhisperSegments(body: any): { language: string | null; segments: TranscriptSegment[]; dropped: number } {
+  const raw: any[] = Array.isArray(body?.segments) ? body.segments : [];
+  const segments: TranscriptSegment[] = [];
+  let dropped = 0;
+  for (const seg of raw) {
+    const text = typeof seg?.text === "string" ? seg.text.replace(/\s+/g, " ").trim() : "";
+    const start = Number(seg?.start);
+    const end = Number(seg?.end);
+    const noSpeech = Number(seg?.no_speech_prob);
+    const logprob = Number(seg?.avg_logprob);
+    const compression = Number(seg?.compression_ratio);
+    const unlikelySpeech = noSpeech > NO_SPEECH_PROB_MAX && logprob < AVG_LOGPROB_MIN;
+    const repeats = compression > COMPRESSION_RATIO_MAX;
+    if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end < start || unlikelySpeech || repeats) {
+      dropped++;
+      continue;
+    }
+    if (segments.length >= TRANSCRIPT_MAX_SEGMENTS) {
+      dropped++;
+      continue;
+    }
+    segments.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), text: text.slice(0, SEGMENT_MAX_CHARS) });
+  }
+  const language = typeof body?.language === "string" && body.language.trim() ? body.language.trim() : null;
+  return { language, segments, dropped };
 }

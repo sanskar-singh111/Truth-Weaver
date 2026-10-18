@@ -35,7 +35,18 @@ import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./s
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
-import { audioOutputFor, emptySpeech, speechSkipReason, SPEECH_MAX_VIDEO_SECONDS, type VideoSpeech } from "./server/videoSpeech";
+import {
+  audioOutputFor,
+  describeGroqLimits,
+  emptySpeech,
+  readGroqLimits,
+  readWhisperSegments,
+  speechSkipReason,
+  SPEECH_MAX_VIDEO_SECONDS,
+  TRANSCRIBE_MODEL,
+  type GroqLimits,
+  type VideoSpeech,
+} from "./server/videoSpeech";
 
 const execFileAsync = promisify(execFile);
 
@@ -2600,6 +2611,99 @@ async function extractAudioTrack(
   }
 }
 
+// Longest wait for Groq's transcription; the stage's own limit may end it sooner
+const TRANSCRIBE_TIMEOUT_MS = 15_000;
+// Groq accepts files of up to 25 MB on its free tier
+const TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024;
+// The limits Groq reported on the first transcription since the server started, logged once
+let firstGroqAudioLimitsLogged = false;
+
+/**
+ * Why the speech cannot be transcribed on this request before anything is downloaded, or null
+ * when it can: no Groq key, or Groq's speech model is cooling down after a 429.
+ */
+function transcriptionUnavailableReason(): string | null {
+  if (!groqPool.hasKeys()) return "No Groq key is set on this server, so the video's speech was not transcribed.";
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", TRANSCRIBE_MODEL, i));
+  if (keyIdx === -1) {
+    const cooling = activeCooldown("groq", TRANSCRIBE_MODEL, 0);
+    return `Groq's speech model is resting after a rate limit${cooling ? ` (${cooling.secondsLeft}s left)` : ""}, so the video's speech was not transcribed.`;
+  }
+  return null;
+}
+
+/**
+ * Sends the audio to Groq's speech-to-text with segment timestamps and puts the transcript and
+ * the rate limits Groq reported on `stage.result`. A failure sets the result to "failed".
+ */
+async function transcribeAudio(audio: { path: string; bytes: number; mime: string }, stage: SpeechStage): Promise<void> {
+  const result = stage.result;
+  stage.step = "transcribing the speech";
+  if (audio.bytes > TRANSCRIBE_MAX_BYTES) {
+    result.status = "failed";
+    result.reason = `The audio is ${(audio.bytes / 1024 / 1024).toFixed(1)} MB, over Groq's 25 MB limit, so it was not transcribed.`;
+    return;
+  }
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", TRANSCRIBE_MODEL, i));
+  if (keyIdx === -1) {
+    result.status = "failed";
+    result.reason = transcriptionUnavailableReason();
+    return;
+  }
+  const startedAt = Date.now();
+  const form = new FormData();
+  form.append("file", new Blob([await fs.promises.readFile(audio.path)], { type: audio.mime }), path.basename(audio.path));
+  form.append("model", TRANSCRIBE_MODEL);
+  form.append("response_format", "verbose_json");
+  form.append("timestamp_granularities[]", "segment");
+  form.append("temperature", "0");
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}` },
+      body: form,
+      signal: AbortSignal.any([stage.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
+    });
+  } catch (err: any) {
+    if (stage.signal.aborted) throw err;
+    result.status = "failed";
+    result.reason = `Groq's speech-to-text did not answer (${describeLlmError(err, TRANSCRIBE_TIMEOUT_MS)}).`;
+    return;
+  }
+  const limits: GroqLimits | null = readGroqLimits(resp.headers);
+  result.groq_limits = limits;
+  if (!firstGroqAudioLimitsLogged && limits) {
+    firstGroqAudioLimitsLogged = true;
+    console.log(`[Speech] Groq limits reported by the first transcription since the server started (${TRANSCRIBE_MODEL}): ${describeGroqLimits(limits)}.`);
+  }
+  if (resp.status !== 200) {
+    const error = await describeLlmHttpError(resp);
+    if (resp.status === 429) setCooldown("groq", TRANSCRIBE_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429");
+    result.status = "failed";
+    result.reason = `Groq's speech-to-text refused the audio (${error}).`;
+    console.warn(`[Speech] Transcription failed after ${secondsSince(startedAt)}s: ${error}. Limits: ${describeGroqLimits(limits)}.`);
+    return;
+  }
+  const body = await resp.json();
+  const read = readWhisperSegments(body);
+  result.transcript = {
+    model: TRANSCRIBE_MODEL,
+    language: read.language,
+    segments: read.segments,
+    dropped_segments: read.dropped,
+    seconds: Number(secondsSince(startedAt)),
+  };
+  console.log(
+    `[Speech] Transcribed by Groq (${TRANSCRIBE_MODEL}) in ${result.transcript.seconds}s: ${read.segments.length} segment(s) kept, ` +
+      `${read.dropped} left out as unlikely speech, language ${read.language ?? "not given"}. Limits: ${describeGroqLimits(limits)}.`
+  );
+  if (read.segments.length === 0) {
+    result.status = "done";
+    result.reason = "No speech was found in the video's audio.";
+  }
+}
+
 /**
  * The speech and screen check of a downloaded linked video, within SPEECH_STAGE_BUDGET_MS of
  * `startedAt`: the audio is cut out, then `request.run` does the rest. Never throws. When the
@@ -4891,13 +4995,19 @@ async function verifyClaimCascade(
   const linkedIsVideo = isLikelyVideoUrl(targetForensicMediaUrl);
   // The speech and screen check (see runSpeechStage): for a social post's linked video, when
   // its visual notes are to be written. Its outcome arrives through videoSpeechReady.
-  const checkSpeech = willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl));
+  const speechApplies = willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl));
+  // Without a usable Groq key nothing is downloaded for it, and the report says why
+  const speechUnavailable = speechApplies ? transcriptionUnavailableReason() : null;
+  const checkSpeech = speechApplies && !speechUnavailable;
   let handOverSpeech: (speech: VideoSpeech | null) => void = () => {};
   const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
-  if (!checkSpeech) handOverSpeech(null);
+  if (speechUnavailable) handOverSpeech(emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000));
+  else if (!checkSpeech) handOverSpeech(null);
   const speechRequest: SpeechRequest | undefined = checkSpeech
     ? {
-        run: async () => {},
+        run: async (_video, audio, stage) => {
+          await transcribeAudio(audio, stage);
+        },
         done: (speech) => handOverSpeech(speech),
       }
     : undefined;

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { audioOutputFor, formatClock, speechSkipReason } from "./videoSpeech";
+import { audioOutputFor, describeGroqLimits, formatClock, readGroqLimits, readWhisperSegments, speechSkipReason } from "./videoSpeech";
 
 test("audio Groq accepts is copied in a fitting container; anything else becomes 16 kHz FLAC", () => {
   assert.deepEqual(audioOutputFor("aac"), { extension: "m4a", copy: true });
@@ -27,4 +27,48 @@ test("formatClock writes minutes and seconds", () => {
   assert.equal(formatClock(0), "0:00");
   assert.equal(formatClock(134.3), "2:14");
   assert.equal(formatClock(600), "10:00");
+});
+
+test("readWhisperSegments keeps spoken segments and drops ones Whisper marks as unlikely speech or repeating", () => {
+  const read = readWhisperSegments({
+    language: "English",
+    segments: [
+      { start: 0, end: 4.2, text: "  The bridge opened   last year. ", no_speech_prob: 0.01, avg_logprob: -0.2, compression_ratio: 1.3 },
+      { start: 4.2, end: 9, text: "Thank you for watching.", no_speech_prob: 0.9, avg_logprob: -1.4, compression_ratio: 1.1 },
+      { start: 9, end: 12, text: "la la la la la la la la la la la la", no_speech_prob: 0.1, avg_logprob: -0.5, compression_ratio: 3.1 },
+      { start: 12, end: 11, text: "times out of order", no_speech_prob: 0, avg_logprob: 0, compression_ratio: 1 },
+      { start: 13, end: 15, text: "", no_speech_prob: 0, avg_logprob: 0, compression_ratio: 1 },
+      // A high no-speech score alone, with a confident decoding, is still speech
+      { start: 15, end: 18, text: "It cost two crore.", no_speech_prob: 0.7, avg_logprob: -0.3, compression_ratio: 1.2 },
+    ],
+  });
+  assert.equal(read.language, "English");
+  assert.deepEqual(read.segments, [
+    { start: 0, end: 4.2, text: "The bridge opened last year." },
+    { start: 15, end: 18, text: "It cost two crore." },
+  ]);
+  assert.equal(read.dropped, 4);
+});
+
+test("readWhisperSegments copes with an answer without segments", () => {
+  assert.deepEqual(readWhisperSegments({ text: "hello" }), { language: null, segments: [], dropped: 0 });
+  assert.deepEqual(readWhisperSegments(null), { language: null, segments: [], dropped: 0 });
+});
+
+test("readGroqLimits keeps every x-ratelimit header and Retry-After, as sent", () => {
+  const headers = new Headers({
+    "x-ratelimit-limit-requests": "2000",
+    "x-ratelimit-remaining-requests": "1999",
+    "x-ratelimit-reset-requests": "43.2s",
+    "content-type": "application/json",
+  });
+  const limits = readGroqLimits(headers, new Date("2026-10-18T10:00:00Z"));
+  assert.deepEqual(limits, {
+    headers: { "limit-requests": "2000", "remaining-requests": "1999", "reset-requests": "43.2s" },
+    retry_after: null,
+    read_at: "2026-10-18T10:00:00.000Z",
+  });
+  assert.equal(describeGroqLimits(limits), "limit-requests 2000, remaining-requests 1999, reset-requests 43.2s");
+  assert.equal(readGroqLimits(new Headers({ "content-type": "text/plain" })), null);
+  assert.equal(describeGroqLimits(null), "none reported");
 });
