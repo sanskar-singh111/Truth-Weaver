@@ -1,0 +1,73 @@
+// The answering model's JSON as a JSON Schema, for Gemini's structured output
+// (`responseJsonSchema`). It follows the JSON SCHEMA section of FACT_CHECK_SYSTEM_PROMPT in
+// server.ts: change both together. With it, Gemini can only write JSON of this shape, so an
+// answer cannot be cut into two objects or carry a label outside the six.
+//
+// It is sent only to the models GEMINI_JSON_SCHEMA_MODELS names (see geminiSchemaModels), since
+// a model that refused the schema would refuse every request.
+
+const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
+
+const text = { type: "string" };
+const percent = { type: "integer", minimum: 0, maximum: 100 };
+const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties) });
+
+export const VERDICT_JSON_SCHEMA = object({
+  overall_verdict: object({
+    verdict_label: { type: "string", enum: VERDICT_LABELS },
+    scope: text,
+    what_is_confirmed: text,
+    what_is_disputed_or_needs_context: text,
+    what_remains_unknown: text,
+    takeaway: text,
+  }),
+  scores: object({
+    claim_support_percent: percent,
+    evidence_quality_percent: percent,
+    source_independence_percent: percent,
+    overall_confidence_percent: percent,
+    confidence_rationale: text,
+  }),
+  key_points: { type: "array", items: text, maxItems: 3 },
+  context_limitations_significance: object({ context: text, limitations: text, significance: text }),
+  atomic_claims: {
+    type: "array",
+    maxItems: 3,
+    items: object({
+      claim_id: text,
+      claim_text: text,
+      verdict: { type: "string", enum: ["Supported", "Contradicted", "Misleading", "Unverified", "Opinion"] },
+      reasoning: text,
+    }),
+  },
+  text_audit: object({
+    has_inaccuracies: { type: "boolean" },
+    incorrect_segments: {
+      type: "array",
+      items: object({ segment_text: text, issue: text, verdict: { type: "string", enum: ["Contradicted", "Misleading"] } }),
+    },
+  }),
+  relevant_fact_checks: { type: "array", items: { type: "integer" } },
+  sources: {
+    type: "array",
+    maxItems: 6,
+    items: object({ n: { type: "integer" }, stance: { type: "string", enum: ["supports", "refutes", "neutral", "unclear"] } }),
+  },
+});
+
+// The models the schema is sent to when GEMINI_JSON_SCHEMA_MODELS is not set: only those tested
+// with it. gemini-3.5-flash-lite answered a test request with it on 18 October 2026; the other
+// Gemini models were at their daily quota and could not be tested.
+export const DEFAULT_GEMINI_JSON_SCHEMA_MODELS = ["gemini-3.5-flash-lite"];
+
+/**
+ * The Gemini models the schema is sent to: GEMINI_JSON_SCHEMA_MODELS as a comma-separated list
+ * when it is set (empty turns the schema off for every model), else the default list.
+ */
+export function geminiSchemaModels(setting: string | undefined): string[] {
+  if (setting === undefined) return DEFAULT_GEMINI_JSON_SCHEMA_MODELS;
+  return setting
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+}

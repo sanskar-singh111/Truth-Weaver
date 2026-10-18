@@ -264,6 +264,8 @@ is logged at startup.
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
 | `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, ffmpeg uses one thread and HEIC images are not decoded, and the other two are not limited. `FFMPEG_THREADS=0` leaves the threads to ffmpeg and `HEIC_MAX_DECODE_MEGAPIXELS=any` lifts the HEIC limit, for a larger server. A value that cannot be read keeps the default and is reported in the log |
 | `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
+| `GEMINI_JSON_SCHEMA_MODELS` | Gemini models given the verdict JSON schema (comma-separated; empty for none) |
+| `LOG_MODEL_PROMPTS` | Testing switch: log each answering prompt, sources included |
 | `OPENROUTER_MAX_OUTPUT_TOKENS` | Output cap for OpenRouter (default 4000) |
 | `VERIFY_BUDGET_MS` | Time budget for one verification (default 120000) |
 | `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS` | How long a rate-limited or failing model is skipped |

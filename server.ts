@@ -29,6 +29,7 @@ import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { matchingExcerpt, sharesClaimTerms } from "./server/pageExcerpt";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
+import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -3960,6 +3961,14 @@ function groqReasoningParams(model: string): Record<string, string> {
 // exercised on demand. Unset (or 1) runs the normal cascade.
 const FORCE_TIER = [1, 2, 3].includes(Number(process.env.FORCE_TIER)) ? Number(process.env.FORCE_TIER) : 0;
 
+// Testing switch: LOG_MODEL_PROMPTS=true logs the user part of each answering prompt (the post,
+// the numbered sources with their snippets, the signals), so an evaluation run records exactly
+// what a model was shown. Off by default: the prompt carries what the user submitted.
+const LOG_MODEL_PROMPTS = /^(1|true|yes|on)$/i.test(String(process.env.LOG_MODEL_PROMPTS ?? "").trim());
+
+// The Gemini models whose answers are constrained to VERDICT_JSON_SCHEMA (see server/verdictSchema.ts)
+const GEMINI_JSON_SCHEMA_MODELS = geminiSchemaModels(process.env.GEMINI_JSON_SCHEMA_MODELS);
+
 // Models tried by each tier, in order
 const GEMINI_MODELS = [
   "gemini-3.8-flash",
@@ -5317,6 +5326,7 @@ async function verifyClaimCascade(
     const geminiMediaInput: ModelMediaInput =
       mediaBuffer && mediaMime ? "uploaded_file" : modelFrames.length > 0 ? "sampled_frame" : postImage ? "post_image" : "none";
     const geminiPrompt = buildUserPrompt(geminiMediaInput);
+    if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 1 Gemini (user part, ${geminiPrompt.length} chars): ${geminiPrompt.replace(/\s+/g, " ")}`);
     console.info(
       `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
     );
@@ -5363,6 +5373,7 @@ async function verifyClaimCascade(
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS },
       attempt: async (model, key, timeoutMs) => {
+        const withSchema = GEMINI_JSON_SCHEMA_MODELS.includes(model);
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
           const response = await ai.models.generateContent({
@@ -5372,6 +5383,7 @@ async function verifyClaimCascade(
               systemInstruction: FACT_CHECK_SYSTEM_PROMPT,
               temperature: 0.1,
               responseMimeType: "application/json",
+              ...(withSchema ? { responseJsonSchema: VERDICT_JSON_SCHEMA } : {}),
             },
           });
           const text = response.text || "";
@@ -5383,7 +5395,8 @@ async function verifyClaimCascade(
             typeof usage.promptTokenCount === "number"
               ? `(actual usage: ${usage.promptTokenCount} prompt + ${usage.candidatesTokenCount ?? "?"} output tokens` +
                 `${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""}` +
-                `${finishReason && finishReason !== "STOP" ? `, finish reason ${finishReason}` : ""})`
+                `${finishReason && finishReason !== "STOP" ? `, finish reason ${finishReason}` : ""}` +
+                `${withSchema ? ", response schema" : ""})`
               : undefined;
           if (read.ok) return { kind: "ok", parsed: read.parsed, note: [usageNote, read.repair && `(JSON repaired: ${read.repair})`].filter(Boolean).join(" ") || undefined };
           logRejectedAnswer("Tier 1 Gemini", model, text);
@@ -5451,6 +5464,7 @@ async function verifyClaimCascade(
       groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
       if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
     }
+    if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 2 Groq (user part, ${groqPrompt.length} chars): ${groqPrompt.replace(/\s+/g, " ")}`);
     // Same cap for every Groq model, including gpt-oss, whose reasoning tokens count as output
     const groqMaxCompletionTokens = GROQ_MAX_OUTPUT_TOKENS;
     const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_TPM_LIMIT;
