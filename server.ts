@@ -3479,8 +3479,11 @@ interface ResponseExtras {
   visualNotes?: VisualNotes | null;
   // The speech and screen check of a linked video; null when it was not asked for
   videoSpeech?: VideoSpeech | null;
-  // true for a social post with an image or video: the media rule applies (see mediaTieBreach)
+  // true for a social post with an image or video, or a video uploaded with a claim: the media
+  // rule applies (see mediaTieBreach)
   postPresentsMedia?: boolean;
+  // true for a social post's video or an uploaded video: who speaks in it is checked (see attributionTied)
+  mediaIsVideo?: boolean;
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
   isFallback?: boolean;
@@ -3881,7 +3884,7 @@ function formatVerificationResponse(
   let speakerAttribution: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null = null;
   const sa = data.speaker_attribution;
   delete data.speaker_attribution;
-  if (extras.answeredBy && !breach && extras.postPresentsMedia && typeof sa?.speaker === "string" && sa.speaker.trim()) {
+  if (extras.answeredBy && !breach && (extras.postPresentsMedia || extras.mediaIsVideo) && typeof sa?.speaker === "string" && sa.speaker.trim()) {
     const speakerName = sa.speaker.trim().slice(0, 80);
     const n = Number(sa.tied_by);
     const tiedBy = Number.isInteger(n) && n > 0 ? n : null;
@@ -6349,7 +6352,8 @@ async function verifyClaimCascade(
           : mediaInput !== "uploaded_file"
           ? `\nTask: Assess only the user's text claim (if any) against the search context. If there is no text claim that can be checked without the file, return the verdict "Unverified" and state that the uploaded media was not analyzed.`
           : hasEvidenceQuery
-          ? `\nTask: Analyze the attached visual media. 1) Transcribe all visible text/captions/signs. 2) Identify the people, locations, and events shown. 3) Assess signs of AI generation, digital manipulation, or out-of-context repurposing. 4) Evaluate factual accuracy based on live search corroboration.`
+          ? `\nTask: Analyze the attached visual media. 1) Transcribe all visible text/captions/signs. 2) Identify the people, locations, and events shown. 3) Assess signs of AI generation, digital manipulation, or out-of-context repurposing. 4) Evaluate factual accuracy based on live search corroboration.` +
+            (isVideo && rawInput ? ` The claim presents this video as showing what it says, as a post presents its media: the rule on tying a post's image or video to the event applies, with "media_tied_by".` : "")
           : `\nTask: No claim was submitted with this file, so there is nothing to verify. Answer in the same JSON schema as always, with "verdict_label" set to "Unverified" and "atomic_claims" empty, and use its text fields to describe the attached media: 1) Transcribe all visible text/captions/signs. 2) Say what it shows, only as far as the media itself makes clear. 3) Note any visible signs of AI generation or digital manipulation.`);
     } else {
       prompt += `TARGET ASSERTION / CLAIM UNDER VERIFICATION:\n"${cleanClaim}"\n`;
@@ -6407,7 +6411,10 @@ async function verifyClaimCascade(
     modelFrameTimes,
     visualNotes,
     videoSpeech,
-    postPresentsMedia: isSocialPost && postHasMedia,
+    // An uploaded video sent with a claim presents the video as the post's media does
+    postPresentsMedia: (isSocialPost && postHasMedia) || (isUploadedVideo && Boolean(userText)),
+    // Who speaks in a video is checked for linked and uploaded videos alike
+    mediaIsVideo: Boolean((isSocialPost && unfurled?.isVideo) || isUploadedVideo),
   };
   // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
   // its text (title, snippet and any read page), its type and the relevance check

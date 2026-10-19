@@ -213,3 +213,14 @@ test("a video uploaded with no text takes its verdict from its claims; with text
   assert.equal(verdictRestsOnVideoClaims({ postText: "", modelSaysOpinion: false, modelLabel: "Unverified", videoVerdicts: [] }), false);
   assert.equal(verdictRestsOnVideoClaims({ postText: "This video shows the dam bursting.", modelSaysOpinion: true, modelLabel: "Opinion", videoVerdicts: verdicts }), false);
 });
+
+test("an uploaded video sent with a claim keeps the media rule; its spoken facts are exempt, footage and attribution claims are not", () => {
+  // The typed claim says what the video shows: the overall verdict does not rest on the video's claims
+  assert.equal(verdictRestsOnVideoClaims({ postText: "This video shows the dam bursting.", modelSaysOpinion: false, modelLabel: "Supported", videoVerdicts: ["Supported"] }), false);
+  // and "Supported" then needs a source that ties the video to the event
+  assert.deepEqual(mediaTieBreach("Supported", { media_tied_by: 0 }, true, () => false), { kind: "media_not_tied", named: null });
+  // Within the video, a spoken fact needs no tie; a footage or attribution claim does
+  assert.equal(videoClaimTieBreach({ kind: "fact", speaker: null, verdict: "Supported" }, null), null);
+  assert.notEqual(videoClaimTieBreach({ kind: "footage", speaker: null, verdict: "Supported" }, null), null);
+  assert.notEqual(videoClaimTieBreach({ kind: "attribution", speaker: "Meera Rao", verdict: "Supported" }, null), null);
+});
