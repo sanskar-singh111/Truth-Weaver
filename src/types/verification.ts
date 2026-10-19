@@ -310,6 +310,10 @@ export interface VideoSpeech {
   transcript: {
     model: string;
     language: string | null;
+    // The language Whisper detected first, and the one it was asked for after detecting Urdu
+    detected_language?: string | null;
+    asked_language?: string | null;
+    script?: "Devanagari" | "Arabic" | "Latin" | "other" | null;
     segments: Array<{ start: number; end: number; text: string }>;
     dropped_segments: number;
     seconds: number;

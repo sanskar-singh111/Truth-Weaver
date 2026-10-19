@@ -215,11 +215,18 @@ export const VideoClaimsSection: React.FC<{
         <details className="group text-xs rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110]">
           <summary className="cursor-pointer select-none px-4 py-3 font-medium text-[#2D2A26] dark:text-[#EDE8E1]">
             Machine transcript ({transcript.segments.length} line{transcript.segments.length === 1 ? "" : "s"}
-            {transcript.language ? `, ${transcript.language}` : ""}): may contain errors
+            {transcript.language ? `, ${transcript.language}` : ""}
+            {transcript.script ? `, ${transcript.script} script` : ""}): may contain errors
           </summary>
           <div className="px-4 pb-4 space-y-1.5">
             <p className={`text-[11px] ${label}`}>
               Made by {transcript.model} on Groq. Words, names and numbers can be misheard.
+              {transcript.detected_language ? ` Language detected: ${transcript.detected_language}.` : ""}
+              {transcript.asked_language
+                ? transcript.language && transcript.language !== transcript.detected_language
+                  ? ` Transcribed again with the language set to Hindi, and that transcript is shown.`
+                  : ` Transcribed again with the language set to Hindi, but that did not give a Devanagari transcript, so the first one is shown.`
+                : ""}
               {transcript.dropped_segments > 0
                 ? ` ${transcript.dropped_segments} line${transcript.dropped_segments === 1 ? " was" : "s were"} left out because the model marked ${transcript.dropped_segments === 1 ? "it" : "them"} as unlikely speech.`
                 : ""}

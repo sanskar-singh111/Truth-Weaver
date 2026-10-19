@@ -12,6 +12,8 @@ import {
   readGroqLimits,
   readPickedClaims,
   readWhisperSegments,
+  scriptOf,
+  shouldRetranscribeAsHindi,
   speechSkipReason,
   transcriptForModel,
   type VideoClaim,
@@ -293,4 +295,21 @@ test("a claim whose numbers cannot be paired with its line becomes the line itse
   const claims = readPickedClaims({ claims: [{ segment: 0, claim: "About 5,00,000 people were affected.", query: "people affected flood" }] }, segments);
   assert.equal(claims[0].number_check.status, "line");
   assert.equal(claims[0].claim, segments[0].text);
+});
+
+test("Whisper's Urdu, in full or as a code, is transcribed again as Hindi; other languages are not", () => {
+  assert.equal(shouldRetranscribeAsHindi("Urdu"), true);
+  assert.equal(shouldRetranscribeAsHindi("ur"), true);
+  assert.equal(shouldRetranscribeAsHindi("Hindi"), false);
+  assert.equal(shouldRetranscribeAsHindi("English"), false);
+  assert.equal(shouldRetranscribeAsHindi(null), false);
+});
+
+test("scriptOf names the script most letters are in", () => {
+  const seg = (text: string) => [{ start: 0, end: 1, text }];
+  assert.equal(scriptOf(seg("बांध खुल गया")), "Devanagari");
+  assert.equal(scriptOf(seg("ڈیم کھل گیا")), "Arabic");
+  assert.equal(scriptOf(seg("the dam opened")), "Latin");
+  assert.equal(scriptOf(seg("बांध dam")), "Devanagari");
+  assert.equal(scriptOf(seg("123 ...")), null);
 });

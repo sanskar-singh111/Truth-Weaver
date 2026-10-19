@@ -90,8 +90,14 @@ export interface TranscriptSegment {
 
 export interface Transcript {
   model: string;
-  // The language the model detected, as it names it; null when it gave none
+  // The language of the transcript kept, as the model names it; null when it gave none
   language: string | null;
+  // The language Whisper detected first, and the one it was then asked for when it detected
+  // Urdu (see shouldRetranscribeAsHindi); null when it was asked once
+  detected_language?: string | null;
+  asked_language?: string | null;
+  // The script most of the kept transcript's letters are in (see scriptOf)
+  script?: "Devanagari" | "Arabic" | "Latin" | "other" | null;
   segments: TranscriptSegment[];
   // Segments left out because the model marked them as unlikely to be speech, or as text
   // that repeats itself (see readWhisperSegments)
@@ -429,4 +435,32 @@ export function applyVideoClaimAnswers(
     }
   }
   return claims.map((c) => c.verdict).filter((v): v is NonNullable<VideoClaim["verdict"]> => Boolean(v));
+}
+
+// ------------------------------------------------------------------------------
+// Hindi that Whisper hears as Urdu
+// ------------------------------------------------------------------------------
+
+/**
+ * Whether a transcript should be made again with the language set to Hindi: Whisper names the
+ * language it detected in full ("Urdu") or as a code ("ur"). Spoken Hindi and Urdu sound alike,
+ * and an Urdu-script transcript of Hindi speech is harder to search and to check.
+ */
+export function shouldRetranscribeAsHindi(language: string | null | undefined): boolean {
+  return /^(urdu|ur)$/i.test((language ?? "").trim());
+}
+
+/** The script most of the segments' letters are in, or null when there are none */
+export function scriptOf(segments: TranscriptSegment[]): "Devanagari" | "Arabic" | "Latin" | "other" | null {
+  const text = segments.map((s) => s.text).join(" ");
+  const count = (re: RegExp) => (text.match(re) ?? []).length;
+  const counts: Array<["Devanagari" | "Arabic" | "Latin" | "other", number]> = [
+    ["Devanagari", count(/[\u0900-\u097F]/g)],
+    ["Arabic", count(/[\u0600-\u06FF\u0750-\u077F]/g)],
+    ["Latin", count(/[A-Za-z]/g)],
+  ];
+  const letters = count(/\p{L}/gu);
+  if (letters === 0) return null;
+  const [name, n] = counts.sort((a, b) => b[1] - a[1])[0];
+  return n / letters >= 0.5 ? name : "other";
 }

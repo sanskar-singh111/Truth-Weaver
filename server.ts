@@ -69,6 +69,8 @@ import {
   readClaimScreens,
   readPickedClaims,
   readWhisperSegments,
+  scriptOf,
+  shouldRetranscribeAsHindi,
   speechSkipReason,
   transcriptForModel,
   VIDEO_CLAIMS_MAX,
@@ -2810,53 +2812,91 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
     return;
   }
   const startedAt = Date.now();
-  const form = new FormData();
-  form.append("file", new Blob([await fs.promises.readFile(audio.path)], { type: audio.mime }), path.basename(audio.path));
-  form.append("model", TRANSCRIBE_MODEL);
-  form.append("response_format", "verbose_json");
-  form.append("timestamp_granularities[]", "segment");
-  form.append("temperature", "0");
-  let resp: globalThis.Response;
-  try {
-    resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}` },
-      body: form,
-      signal: AbortSignal.any([stage.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
-    });
-  } catch (err: any) {
-    if (stage.signal.aborted) throw err;
+  const audioBytes = await fs.promises.readFile(audio.path);
+  // One Whisper call, with the language set when `language` is given (ISO-639-1, such as "hi")
+  const whisper = async (language?: string): Promise<{ body: any; seconds: number } | { error: string }> => {
+    const callStartedAt = Date.now();
+    const form = new FormData();
+    form.append("file", new Blob([audioBytes], { type: audio.mime }), path.basename(audio.path));
+    form.append("model", TRANSCRIBE_MODEL);
+    form.append("response_format", "verbose_json");
+    form.append("timestamp_granularities[]", "segment");
+    form.append("temperature", "0");
+    if (language) form.append("language", language);
+    let resp: globalThis.Response;
+    try {
+      resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}` },
+        body: form,
+        signal: AbortSignal.any([stage.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
+      });
+    } catch (err: any) {
+      if (stage.signal.aborted) throw err;
+      return { error: `Groq's speech-to-text did not answer (${describeLlmError(err, TRANSCRIBE_TIMEOUT_MS)}).` };
+    }
+    const limits: GroqLimits | null = readGroqLimits(resp.headers);
+    if (limits) result.groq_limits = limits;
+    if (!firstGroqAudioLimitsLogged && limits) {
+      firstGroqAudioLimitsLogged = true;
+      console.log(`[Speech] Groq limits reported by the first transcription since the server started (${TRANSCRIBE_MODEL}): ${describeGroqLimits(limits)}.`);
+    }
+    if (resp.status !== 200) {
+      const error = await describeLlmHttpError(resp);
+      if (resp.status === 429) setCooldown("groq", TRANSCRIBE_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429");
+      console.warn(`[Speech] Transcription${language ? ` (language ${language})` : ""} failed after ${secondsSince(callStartedAt)}s: ${error}. Limits: ${describeGroqLimits(limits)}.`);
+      return { error: `Groq's speech-to-text refused the audio (${error}).` };
+    }
+    return { body: await resp.json(), seconds: Number(secondsSince(callStartedAt)) };
+  };
+
+  const first = await whisper();
+  if ("error" in first) {
     result.status = "failed";
-    result.reason = `Groq's speech-to-text did not answer (${describeLlmError(err, TRANSCRIBE_TIMEOUT_MS)}).`;
+    result.reason = first.error;
     return;
   }
-  const limits: GroqLimits | null = readGroqLimits(resp.headers);
-  result.groq_limits = limits;
-  if (!firstGroqAudioLimitsLogged && limits) {
-    firstGroqAudioLimitsLogged = true;
-    console.log(`[Speech] Groq limits reported by the first transcription since the server started (${TRANSCRIBE_MODEL}): ${describeGroqLimits(limits)}.`);
+  let read = readWhisperSegments(first.body);
+  const detected = read.language;
+  let asked: string | null = null;
+  let keptHindi = false;
+  console.log(
+    `[Speech] Transcribed by Groq (${TRANSCRIBE_MODEL}) in ${first.seconds}s: ${read.segments.length} segment(s) kept, ` +
+      `${read.dropped} left out as unlikely speech, language ${detected ?? "not given"}, script ${scriptOf(read.segments) ?? "none"}. ` +
+      `Limits: ${describeGroqLimits(result.groq_limits)}.`
+  );
+  // Hindi that Whisper heard as Urdu is transcribed once more, as Hindi, and that transcript is
+  // kept when it comes back in Devanagari (one more call, of the same audio, at most)
+  if (shouldRetranscribeAsHindi(detected) && read.segments.length > 0) {
+    if (stage.deadlineAt - Date.now() < 5_000) {
+      console.warn("[Speech] Whisper detected Urdu, but too little of the stage's time is left to transcribe it again as Hindi.");
+    } else {
+      stage.step = "transcribing the speech again as Hindi";
+      asked = "hi";
+      const again = await whisper("hi");
+      const reread = "error" in again ? null : readWhisperSegments(again.body);
+      if (reread && reread.segments.length > 0 && scriptOf(reread.segments) === "Devanagari") {
+        console.log(`[Speech] Whisper detected Urdu; transcribed again as Hindi in ${"error" in again ? "?" : again.seconds}s: ${reread.segments.length} segment(s), in Devanagari. That transcript is kept.`);
+        read = reread;
+        keptHindi = true;
+      } else {
+        console.warn(
+          `[Speech] Whisper detected Urdu; transcribing it again as Hindi ${reread ? `gave ${reread.segments.length} segment(s) in ${scriptOf(reread.segments) ?? "no"} script` : `failed (${"error" in again ? again.error : ""})`}, so the first transcript is kept.`
+        );
+      }
+    }
   }
-  if (resp.status !== 200) {
-    const error = await describeLlmHttpError(resp);
-    if (resp.status === 429) setCooldown("groq", TRANSCRIBE_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429");
-    result.status = "failed";
-    result.reason = `Groq's speech-to-text refused the audio (${error}).`;
-    console.warn(`[Speech] Transcription failed after ${secondsSince(startedAt)}s: ${error}. Limits: ${describeGroqLimits(limits)}.`);
-    return;
-  }
-  const body = await resp.json();
-  const read = readWhisperSegments(body);
   result.transcript = {
     model: TRANSCRIBE_MODEL,
-    language: read.language,
+    // The kept transcript's language: the Hindi one when it replaced the Urdu one
+    language: keptHindi ? read.language ?? "Hindi" : detected,
+    detected_language: detected,
+    asked_language: asked,
+    script: scriptOf(read.segments),
     segments: read.segments,
     dropped_segments: read.dropped,
     seconds: Number(secondsSince(startedAt)),
   };
-  console.log(
-    `[Speech] Transcribed by Groq (${TRANSCRIBE_MODEL}) in ${result.transcript.seconds}s: ${read.segments.length} segment(s) kept, ` +
-      `${read.dropped} left out as unlikely speech, language ${read.language ?? "not given"}. Limits: ${describeGroqLimits(limits)}.`
-  );
   if (read.segments.length === 0) {
     result.status = "done";
     result.reason = "No speech was found in the video's audio.";
