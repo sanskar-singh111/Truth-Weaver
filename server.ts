@@ -82,6 +82,8 @@ import {
   VIDEO_CLAIM_SOURCES_MAX,
   applyVideoClaimAnswers,
   formatClock,
+  UNCLEAR_NUMBER,
+  unclearNumbers,
   type ClaimScreen,
   type ShownArticle,
   type VideoClaim,
@@ -2858,6 +2860,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
     return;
   }
   let read = readWhisperSegments(first.body);
+  const firstRead = read;
   const detected = read.language;
   let asked: string | null = null;
   let keptHindi = false;
@@ -2891,6 +2894,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
     model: TRANSCRIBE_MODEL,
     // The kept transcript's language: the Hindi one when it replaced the Urdu one
     language: keptHindi ? read.language ?? "Hindi" : detected,
+    first_pass: keptHindi ? { language: detected, segments: firstRead.segments } : null,
     detected_language: detected,
     asked_language: asked,
     script: scriptOf(read.segments),
@@ -2978,6 +2982,16 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     }
     // Never more claims than this month's search budget can search (see allocateVideoSearches)
     result.claims = readPickedClaims(parsed, segments, claimsTheBudgetCanSearch());
+    // A number the two transcripts heard differently is not guessed (see unclearNumbers)
+    const firstPass = result.transcript?.first_pass?.segments ?? null;
+    if (firstPass) {
+      for (const claim of result.claims) {
+        const unclear = unclearNumbers(claim, firstPass);
+        if (unclear.length === 0) continue;
+        claim.uncertain.push(`${UNCLEAR_NUMBER}: the two machine transcripts differ on ${unclear.join(", ")}.`);
+        console.warn(`[Speech] ${claim.id}: ${UNCLEAR_NUMBER}: the Hindi and the first transcript differ on ${unclear.join(", ")}.`);
+      }
+    }
     result.claim_picker = answer.who;
     for (const claim of result.claims) {
       if (claim.number_check.status === "ok") continue;
@@ -6290,6 +6304,7 @@ async function verifyClaimCascade(
             : "states a fact; \"tied_by\" is 0"
         }\n` +
         `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
+        (claim.uncertain.length > 0 ? `  Uncertain, found by a check in code (this claim cannot be rated Supported, Contradicted or Misleading): ${claim.uncertain.join(" ")}\n` : "") +
         `  Sources from this claim's own search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (no search of its own)")}\n` +
         `  Article shown on screen: ${
           !shown

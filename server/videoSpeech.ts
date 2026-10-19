@@ -4,7 +4,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
-import { checkClaimNumbers, compareNumbers, parseNumbers, queryWithNumbers, type NumberCheck } from "./indianNumbers";
+import { checkClaimNumbers, compareNumbers, parseNumbers, queryWithNumbers, sameNumber, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -98,6 +98,9 @@ export interface Transcript {
   asked_language?: string | null;
   // The script most of the kept transcript's letters are in (see scriptOf)
   script?: "Devanagari" | "Arabic" | "Latin" | "other" | null;
+  // When the Hindi transcript replaced the first one: the first, kept to compare numbers with
+  // (see unclearNumbers)
+  first_pass?: { language: string | null; segments: TranscriptSegment[] } | null;
   segments: TranscriptSegment[];
   // Segments left out because the model marked them as unlikely to be speech, or as text
   // that repeats itself (see readWhisperSegments)
@@ -207,6 +210,10 @@ export interface VideoClaim {
   query: string;
   // The claim's numbers checked against its transcript line in code (see checkClaimNumbers)
   number_check: NumberCheck;
+  // Why the claim cannot get a decisive verdict, each said in the report: a number the two
+  // transcripts disagree on (see unclearNumbers), a name no nearby line, screen or post text
+  // holds, or an "it" whose meaning is not clear (see checkClaimNames). Empty when none.
+  uncertain: string[];
   // A fact, what the footage shows, or what a named person said (see videoClaimKind), and
   // that person for an attribution
   kind: VideoClaimKind;
@@ -356,6 +363,7 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       claim,
       query,
       number_check: numberCheck,
+      uncertain: [],
       kind,
       speaker: kind === "attribution" ? speaker : null,
       tied_by: null,
@@ -464,6 +472,11 @@ export function applyVideoClaimAnswers(
       claim.verdict_note = tieBreach;
       claim.verdict = "Unverified";
     }
+    // A claim the code found uncertain (an unclear number, name or reference) is never decisive
+    if (claim.uncertain.length > 0 && claim.verdict && DECISIVE_VERDICTS.includes(claim.verdict)) {
+      claim.verdict_note = `The model rated this claim "${claim.verdict}", but ${claim.uncertain.join(" ")} So it is shown as Unverified.`;
+      claim.verdict = "Unverified";
+    }
     if (shown && shown.status === "found") {
       shown.says_claim = (SAYS as readonly string[]).includes(entry.shown_article_says_claim) ? entry.shown_article_says_claim : null;
       shown.older_than_presented = (OLDER as readonly string[]).includes(entry.shown_article_older) ? entry.shown_article_older : null;
@@ -521,4 +534,28 @@ export function allocateVideoSearches(claims: Array<{ id: string; hasArticle: bo
   const left = slots - claimSearches.length;
   const articleSearches = claims.filter((c) => c.hasArticle).slice(0, left).map((c) => c.id);
   return { claimSearches, articleSearches };
+}
+
+// ------------------------------------------------------------------------------
+// Numbers the two transcripts disagree on
+// ------------------------------------------------------------------------------
+
+export const UNCLEAR_NUMBER = "The spoken number is unclear in the audio";
+
+/**
+ * The numbers in a claim that the first transcript heard differently, when a second (Hindi)
+ * transcript replaced it: in the first transcript's lines that overlap the claim's time (with
+ * a second either side) there is a number, and none of them is the claim's. Which reading is
+ * right is not guessed. Nothing is reported when the first transcript has no number there: a
+ * reading that could not be parsed is not a different one.
+ */
+export function unclearNumbers(claim: { claim: string; start: number; end: number }, firstPass: TranscriptSegment[]): string[] {
+  const window = firstPass.filter((seg) => seg.end >= claim.start - 1 && seg.start <= claim.end + 1);
+  const other = parseNumbers(window.map((seg) => seg.text).join(" "));
+  if (other.length === 0) return [];
+  const mine = parseNumbers(claim.claim);
+  const othersOnly = other.filter((o) => !mine.some((c) => sameNumber(c, o)));
+  return mine
+    .filter((n) => !other.some((o) => sameNumber(n, o)))
+    .map((n) => `"${n.text}${n.percent ? "%" : ""}" (the other transcript has ${othersOnly.map((o) => `"${o.text}"`).join(", ") || "other numbers"})`);
 }

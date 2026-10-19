@@ -287,6 +287,8 @@ export interface VideoClaim {
   // The claim's numbers checked in code against its transcript line: "fixed" or "line" when the
   // picking model's number was not the one said
   number_check?: { status: "ok" | "fixed" | "line"; said: string[]; picked: string[] };
+  // Why the claim cannot get a decisive verdict (an unclear number, name or reference); empty when none
+  uncertain?: string[];
   kind?: "fact" | "footage" | "attribution";
   speaker?: string | null;
   tied_by?: number | null;

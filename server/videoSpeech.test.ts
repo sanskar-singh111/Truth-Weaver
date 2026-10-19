@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  UNCLEAR_NUMBER,
   allocateVideoSearches,
   anchorClaimLine,
   applyVideoClaimAnswers,
@@ -18,6 +19,7 @@ import {
   shouldRetranscribeAsHindi,
   speechSkipReason,
   transcriptForModel,
+  unclearNumbers,
   type VideoClaim,
 } from "./videoSpeech";
 
@@ -164,7 +166,7 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
 // A picked claim with nothing checked yet, as readPickedClaims returns it
 function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
   return {
-    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] },
+    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] }, uncertain: [],
     kind: "fact", speaker: null, tied_by: null,
     frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, source_numbers: [], verdict: null, reasoning: null, verdict_note: null,
     ...extra,
@@ -365,4 +367,25 @@ test("a claim given the wrong line is anchored to the line its quote, or its num
     segments
   );
   assert.deepEqual(claims.map((c) => [c.segment, c.number_check.status]), [[0, "ok"], [1, "ok"]]);
+});
+
+test("a number the two transcripts heard differently is unclear, and the claim is not decisive", () => {
+  // The first transcript, in Urdu script, heard "4 lakh crore"; the Hindi one "40 lakh crore"
+  const firstPass = [
+    { start: 30, end: 34, text: "ریاست کا بجٹ 4 لاکھ کروڑ ہے" },
+    { start: 34, end: 38, text: "لیکن خرچ کم ہے" },
+  ];
+  const said = { claim: "The state's budget is 40 lakh crore.", start: 33.5, end: 39 };
+  assert.deepEqual(unclearNumbers(said, firstPass), ['"40 lakh crore" (the other transcript has "4 لاکھ کروڑ")']);
+  // Both heard the same figure, in different scripts
+  assert.deepEqual(unclearNumbers({ ...said, claim: "The state's budget is 4 lakh crore." }, firstPass), []);
+  // The first transcript has no number there: nothing to compare, nothing reported
+  assert.deepEqual(unclearNumbers(said, [{ start: 30, end: 38, text: "بجٹ بہت بڑا ہے" }]), []);
+  // Lines outside the claim's time are not compared
+  assert.deepEqual(unclearNumbers(said, [{ start: 80, end: 84, text: "9 لاکھ کروڑ" }]), []);
+
+  const rated = claim("V1", { uncertain: [`${UNCLEAR_NUMBER}: the two machine transcripts differ.`] });
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Misleading", reasoning: "The budget is 4.38 lakh crore [1]." }], [rated], [{ number: 1, source_type: "news" }]);
+  assert.equal(rated.verdict, "Unverified");
+  assert.match(rated.verdict_note ?? "", /The spoken number is unclear in the audio/);
 });

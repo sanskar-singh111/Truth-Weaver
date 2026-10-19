@@ -126,6 +126,11 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
         </div>
         <VerdictBadge verdict={claim.verdict} />
       </div>
+      {(claim.uncertain ?? []).map((note, i) => (
+        <p key={i} className="text-amber-700 dark:text-amber-400 break-words">
+          {note}
+        </p>
+      ))}
       {claim.number_check && claim.number_check.status !== "ok" && (
         <p className="text-amber-700 dark:text-amber-400 break-words">
           The picked claim said {claim.number_check.picked.join(", ")}, which is not what the speaker said
