@@ -155,7 +155,9 @@ export function readWhisperSegments(body: any): { language: string | null; segme
     const compression = Number(seg?.compression_ratio);
     const unlikelySpeech = noSpeech > NO_SPEECH_PROB_MAX && logprob < AVG_LOGPROB_MIN;
     const repeats = compression > COMPRESSION_RATIO_MAX;
-    if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end < start || unlikelySpeech || repeats) {
+    // A line with no letter or digit (".", "...") is not speech
+    const saysNothing = !/[\p{L}\p{N}]/u.test(text);
+    if (!text || saysNothing || !Number.isFinite(start) || !Number.isFinite(end) || end < start || unlikelySpeech || repeats) {
       dropped++;
       continue;
     }

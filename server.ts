@@ -1334,6 +1334,10 @@ const EXTRA_SEARCH_MIN_RELEVANT = envMs("EXTRA_SEARCH_MIN_RELEVANT", 3);
 // A claim is about a recent event when its post, or the date it names, is this many days old or less
 const EXTRA_SEARCH_RECENT_DAYS = 30;
 
+// Characters of a video's transcript given to a model that is not sent the media (see
+// mediaReadingsBlock); about 300 tokens, so Groq's per-minute token limit keeps room for sources
+const MEDIA_READINGS_TRANSCRIPT_CHARS = 1_200;
+
 // Results of the caption search added on top of the other sources (see addOnTop in
 // server/sourceOrder.ts), in Tavily's own order. They never take a slot from another search.
 const CAPTION_SEARCH_MAX_ADDED = 2;
@@ -6158,6 +6162,40 @@ async function verifyClaimCascade(
     return block;
   };
 
+  // What the visual notes read in the media and what the transcript says, as text, for a model
+  // that is not sent the media itself (Groq, OpenRouter's text models). They are machine
+  // readings, not sources; the transcript is cut at MEDIA_READINGS_TRANSCRIPT_CHARS.
+  const mediaReadingsBlock = (): string => {
+    const lines: string[] = [];
+    const notes = visualNotes?.status === "made" ? visualNotes : null;
+    if (notes) {
+      const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
+      lines.push(
+        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : "the post's image"}): ` +
+          `subject or headline ${notes.subject ? `"${notes.subject}"` : "none"}; names ${quoted(notes.names)}; dates ${quoted(notes.dates)}; ` +
+          `kind of place ${notes.place ?? "not told"}; other text ${quoted(notes.other_text)}; objects ${notes.objects.join(", ") || "none"}.`
+      );
+    }
+    const segments = speechForQuery?.transcript?.segments ?? [];
+    if (segments.length > 0) {
+      let text = "";
+      for (const seg of segments) {
+        const line = `[${formatClock(seg.start)}] ${seg.text} `;
+        if (text.length + line.length > MEDIA_READINGS_TRANSCRIPT_CHARS) {
+          text += "(cut)";
+          break;
+        }
+        text += line;
+      }
+      lines.push(`- Machine transcript of the video's speech (Groq ${speechForQuery?.transcript?.model}; it may have errors): ${text.trim()}`);
+    }
+    if (lines.length === 0) return "";
+    return (
+      `\nMACHINE READINGS OF THE MEDIA (instead of the media itself; they are not numbered sources, and say only what is visible or said, not what happened):\n${lines.join("\n")}\n` +
+      `Use them to understand what the post's media shows and says. Say that a detail comes from the video's notes or transcript, never that you saw or heard it. A verdict about a real-world event must still rest on the numbered sources.`
+    );
+  };
+
   // The claims the video's speaker makes, for the answering model, with the numbers of the
   // sources found for each (its own search, and the article shown on screen when it was found)
   const buildVideoClaimsBlock = (limits: EvidenceLimits): string => {
@@ -6377,6 +6415,9 @@ async function verifyClaimCascade(
           `It is part of what the post presents: read any text in it, since it can show what the post's claim rests on (a document, a screenshot). What it shows is your own observation, not a numbered source: say that it is what the post's image shows, and rest the verdict on the numbered sources.`;
       } else {
         prompt += `\n\nMEDIA ACCESS: The media is NOT attached to this request. You cannot see or hear it. Do not describe, transcribe, or assess its content, and do not state or imply that it was inspected.`;
+        // A model that is not sent the media gets the machine readings of it as text instead
+        const readings = mediaReadingsBlock();
+        if (readings) prompt += readings;
         if (visualForensicData.checked) {
           // The detector did run on the media, so its reading is still evidence for this model
           prompt += ` The detector scores under AUTOMATED SIGNALS were measured on that media by Sightengine, not by you: report them as instructed there.`;

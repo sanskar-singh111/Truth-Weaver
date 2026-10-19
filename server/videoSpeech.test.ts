@@ -63,6 +63,11 @@ test("readWhisperSegments keeps spoken segments and drops ones Whisper marks as 
   assert.equal(read.dropped, 4);
 });
 
+test("readWhisperSegments drops a line with no letter or digit", () => {
+  const read = readWhisperSegments({ segments: [{ start: 0, end: 2, text: " . ", no_speech_prob: 0.1, avg_logprob: -0.3, compression_ratio: 1 }] });
+  assert.deepEqual(read, { language: null, segments: [], dropped: 1 });
+});
+
 test("readWhisperSegments copes with an answer without segments", () => {
   assert.deepEqual(readWhisperSegments({ text: "hello" }), { language: null, segments: [], dropped: 0 });
   assert.deepEqual(readWhisperSegments(null), { language: null, segments: [], dropped: 0 });
