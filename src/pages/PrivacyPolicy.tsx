@@ -24,7 +24,7 @@ const PROVIDERS: Provider[] = [
         objects) for the search step. That model is told not to copy phone numbers, email addresses, street
         addresses, ID or account numbers or number plates, and before the notes are logged, used, saved or shown
         the server removes email addresses and any run of six or more digits (phone numbers, PIN codes, ID numbers),
-        so these personal details are left out of the notes. For a linked video whose speech is checked (see Groq), that
+        so these personal details are left out of the notes. For a linked or uploaded video whose speech is checked (see Groq), that
         model is also sent up to three more frames, each cut at a moment the speaker makes a claim and labelled with
         that line of the machine transcript, to read the headline, outlet or site name, date and slide text shown
         on screen, under the same filter. The answering model is then sent those claims: their transcript lines,
@@ -54,7 +54,7 @@ const PROVIDERS: Provider[] = [
       <>
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
         readings, and a video&apos;s claims with their transcript lines and on-screen text). For a social post&apos;s
-        linked video of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
+        linked video, and for a video you upload, of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
         (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
         the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to three factual claims from it. No other
         file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
@@ -312,7 +312,7 @@ export default function PrivacyPolicy() {
             that is deleted when the request ends; anything left behind by a crash is deleted when the server next
             starts, once it is more than an hour old. Frames cut from linked videos, and a linked post&apos;s image while
             it is scaled down, are handled the same way, and so is a linked video downloaded for its speech check, with
-            the audio cut out of it: both are deleted when the request ends, also when it fails.
+            the audio cut out of it, and the audio cut out of an uploaded video: all are deleted when the request ends, also when it fails.
           </li>
         </ul>
       </LegalSection>
