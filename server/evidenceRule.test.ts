@@ -206,3 +206,10 @@ test("not exempt (a): a post whose own text presents the video as showing an eve
   assert.equal(verdictRestsOnVideoClaims({ postText: "The dam burst yesterday.", modelSaysOpinion: false, modelLabel: "Supported", videoVerdicts: verdicts }), false);
   assert.equal(verdictRestsOnVideoClaims({ postText: "Great explainer.", modelSaysOpinion: true, modelLabel: "Opinion", videoVerdicts: [] }), false);
 });
+
+test("a video uploaded with no text takes its verdict from its claims; with text that says what it shows, it does not", () => {
+  const verdicts = ["Supported"];
+  assert.equal(verdictRestsOnVideoClaims({ postText: "  ", modelSaysOpinion: false, modelLabel: "Supported", videoVerdicts: verdicts }), true);
+  assert.equal(verdictRestsOnVideoClaims({ postText: "", modelSaysOpinion: false, modelLabel: "Unverified", videoVerdicts: [] }), false);
+  assert.equal(verdictRestsOnVideoClaims({ postText: "This video shows the dam bursting.", modelSaysOpinion: true, modelLabel: "Opinion", videoVerdicts: verdicts }), false);
+});

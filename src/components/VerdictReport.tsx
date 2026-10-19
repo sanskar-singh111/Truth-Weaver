@@ -647,7 +647,7 @@ Takeaway: ${ov.takeaway}`;
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
                 : result.verdict_basis === "video_claims"
-                ? `${VIDEO_CLAIMS_BASIS_NOTE}. The post's own text is an opinion and is not rated.`
+                ? `${VIDEO_CLAIMS_BASIS_NOTE}. ${result.verdict_basis_reason === "no_text" ? "No text was sent with the video." : "The post's own text is an opinion and is not rated."}`
                 : adjustment
                 ? `Shown as ${ov.verdict_label} by the server's checks. See the notice below.`
                 : isOpinion

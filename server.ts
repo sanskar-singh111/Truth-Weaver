@@ -2332,7 +2332,8 @@ async function sightengineCheckImage(
 
 // Media to check: a file the user uploaded, or media a post or link points to
 type MediaSource =
-  | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean }
+  // speech: for an uploaded video whose speech is to be checked (see runSpeechStage)
+  | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean; speech?: SpeechRequest }
   // download: the linked image's download, when it was already started for another use
   | {
       kind: "url";
@@ -3144,17 +3145,47 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
       analysis = await checkImageBytes(source.buffer, source.mime, deadlineAt, usage);
     } else if (source.kind === "upload") {
       // The upload is written to a temp file because ffprobe and ffmpeg read from disk. The file
-      // and every frame cut from it live in one directory that is removed when this returns.
-      analysis = await withTempDir(async (dir) => {
-        const extension = source.fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i)?.[0].toLowerCase() ?? ".bin";
-        const videoPath = path.join(dir, `upload${extension}`);
-        await fs.promises.writeFile(videoPath, source.buffer);
-        const probe = await probeVideoFile(videoPath);
-        const sampled = await sampleVideoFrames(videoPath, probe?.duration_seconds ?? null, dir);
-        if (!Array.isArray(sampled)) return { visual: sampled, probe, imageMetadata: null };
-        onFrames?.(sampled);
-        return { visual: await checkVideoFrames(sampled, deadlineAt, usage), probe, imageMetadata: null, videoFrames: sampled };
-      });
+      // and every frame cut from it live in one directory that is removed when this returns. When
+      // its speech is to be checked, the stage reads the same file (see runSpeechStage), and the
+      // directory is kept until the stage ends.
+      const speech = source.speech;
+      let speechReported = false;
+      const reportSpeech = (result: VideoSpeech) => {
+        if (speechReported) return;
+        speechReported = true;
+        speech?.done(result);
+      };
+      try {
+        analysis = await withTempDir(async (dir) => {
+          const extension = source.fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i)?.[0].toLowerCase() ?? ".bin";
+          const videoPath = path.join(dir, `upload${extension}`);
+          await fs.promises.writeFile(videoPath, source.buffer);
+          const probe = await probeVideoFile(videoPath);
+          // The stage checks the length and the audio track itself, and says why when it skips
+          const speechWork = speech
+            ? runSpeechStage(
+                speech,
+                { path: videoPath, dir, durationSeconds: probe?.duration_seconds ?? 0 },
+                Date.now(),
+                emptySpeech("done", null, SPEECH_STAGE_BUDGET_MS / 1000)
+              ).then((done) => {
+                reportSpeech(done);
+                return done;
+              })
+            : null;
+          const sampled = await sampleVideoFrames(videoPath, probe?.duration_seconds ?? null, dir);
+          if (!Array.isArray(sampled)) {
+            await speechWork;
+            return { visual: sampled, probe, imageMetadata: null };
+          }
+          onFrames?.(sampled);
+          const visual = await checkVideoFrames(sampled, deadlineAt, usage);
+          await speechWork;
+          return { visual, probe, imageMetadata: null, videoFrames: sampled };
+        });
+      } finally {
+        reportSpeech(emptySpeech("failed", "The speech and screen check did not run to the end.", SPEECH_STAGE_BUDGET_MS / 1000));
+      }
     } else if (source.isVideo) {
       // ffprobe and ffmpeg read the linked video through the media relay, which fetches it
       // with the same private-address checks as every other user-supplied URL. When its speech
@@ -3430,6 +3461,8 @@ type ModelMediaInput = "uploaded_file" | "sampled_frame" | "post_image" | "none"
 interface ResponseExtras {
   // The claim as submitted, used for the scope line when the model gives none
   claimText?: string;
+  // The post's own text or what the user typed, without stand-ins; "" for a file with no text
+  ownText?: string;
   // false when the request carried no claim text or post text (a bare file or media link)
   hasClaimText?: boolean;
   // ffprobe metadata of an uploaded video (null when ffprobe is missing or failed)
@@ -3816,7 +3849,7 @@ function formatVerificationResponse(
     Boolean(extras.answeredBy) &&
     !breach &&
     verdictRestsOnVideoClaims({
-      postText: unfurled?.verbatimContent ?? extras.claimText ?? "",
+      postText: extras.ownText ?? unfurled?.verbatimContent ?? extras.claimText ?? "",
       modelSaysOpinion: data.post_text_is_opinion === true,
       modelLabel: reportedVerdict.verdict_label,
       videoVerdicts,
@@ -3825,11 +3858,15 @@ function formatVerificationResponse(
   if (verdictFromVideo) {
     const fromVideo = verdictFromVideoClaims(videoVerdicts) as string;
     const original = reportedVerdict.verdict_label;
+    // A video sent with no text at all has no text of its own to be an opinion
+    const noText = !(extras.ownText ?? "").trim();
     if (original !== fromVideo) {
       verdictAdjustment = {
         original_verdict: original,
         reason: isMostlyDevanagari(extras.claimText ?? "")
           ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${videoVerdicts.join(", ")}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
+          : noText
+          ? `No text was sent with this video, so its own claims were rated (${videoVerdicts.join(", ")}); the overall verdict follows them: ${fromVideo}.`
           : `The post's text is an opinion, but its video makes factual claims, rated ${videoVerdicts.join(", ")}; the overall verdict follows them: ${fromVideo}.`,
       };
       console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${videoVerdicts.join(", ")}.`);
@@ -4325,6 +4362,8 @@ function formatVerificationResponse(
     // "video_claims" when the post's text is only an opinion and the overall verdict rates the
     // claims made in its video; "post" otherwise
     verdict_basis: verdictFromVideo ? "video_claims" : "post",
+    // Why: the post's text is only an opinion, or no text was sent with the video
+    verdict_basis_reason: verdictFromVideo ? ((extras.ownText ?? "").trim() ? "opinion" : "no_text") : null,
     data,
     sources: taggedSources,
     backend_vid_data: backendVidData,
@@ -5622,8 +5661,11 @@ async function verifyClaimCascade(
   const postImageDownload = postImageUrl ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : null;
   const linkedIsVideo = isLikelyVideoUrl(targetForensicMediaUrl);
   // The speech and screen check (see runSpeechStage): for a social post's linked video, when
-  // its visual notes are to be written. Its outcome arrives through videoSpeechReady.
-  const speechApplies = willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl));
+  // its visual notes are to be written, and for an uploaded video. Its outcome arrives through
+  // videoSpeechReady.
+  const speechApplies =
+    (willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl))) ||
+    isUploadedVideo;
   // Without a usable Groq key nothing is downloaded for it, and the report says why
   const speechUnavailable = speechApplies ? transcriptionUnavailableReason() : null;
   const checkSpeech = speechApplies && !speechUnavailable;
@@ -5638,7 +5680,7 @@ async function verifyClaimCascade(
         run: async (video, audio, stage) => {
           await transcribeAudio(audio, stage);
           if (stage.result.status === "failed") return;
-          await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? "", postedMonth: postedMonthYear(unfurled?.publishedDate) });
+          await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? userText, postedMonth: postedMonthYear(unfurled?.publishedDate) });
           const frames = await cutClaimFrames(video, stage);
           if (!stage.signal.aborted) claimFrames = frames;
         },
@@ -5646,7 +5688,7 @@ async function verifyClaimCascade(
       }
     : undefined;
   const mediaSource: MediaSource | null = mediaBuffer
-    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo }
+    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo, speech: speechRequest }
     : targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl)
     ? {
         kind: "url",
@@ -5672,8 +5714,17 @@ async function verifyClaimCascade(
 
   // Visual notes, for the query writer only: for a social post with an image or a linked
   // video, when a query is to be written
+  // For an uploaded video whose speech is checked, the notes read the screen at its claims
   const notesMedia: VisualNotes["media"] | null =
-    willWriteQuery && isSocialPost && !mediaBuffer ? (mediaSource?.kind === "url" && mediaSource.isVideo ? "video_frames" : postImageUrl ? "post_image" : null) : null;
+    willWriteQuery && isSocialPost && !mediaBuffer
+      ? mediaSource?.kind === "url" && mediaSource.isVideo
+        ? "video_frames"
+        : postImageUrl
+        ? "post_image"
+        : null
+      : isUploadedVideo && checkSpeech
+      ? "video_frames"
+      : null;
   const visualNotes = notesMedia
     ? await visualNotesForPost(
         notesMedia,
@@ -5686,6 +5737,9 @@ async function verifyClaimCascade(
   // The speech check's outcome is known once the notes are written (they wait for it). The
   // text read on each claim frame goes onto its claim.
   const speechForQuery = checkSpeech ? await videoSpeechReady : null;
+  // The claims to check: the text's, or (for an upload with no text) the ones its video makes
+  const videoClaimCount = speechForQuery?.claims.length ?? 0;
+  const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
   if (speechForQuery) {
     for (const claim of speechForQuery.claims) {
       const screen = visualNotes?.claim_frames.find((f) => f.id === claim.id);
@@ -5783,7 +5837,7 @@ async function verifyClaimCascade(
   // The searches the video's claims add run next to the main ones (see runVideoSearches)
   const postDay = isoDay(unfurled?.publishedDate);
   const videoSearchWork: Promise<any[]> =
-    speechForQuery && searchNow ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
+    speechForQuery && searchConfigured && !opinionNotSearched ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
       return [];
     }) : Promise.resolve([]);
@@ -6042,7 +6096,7 @@ async function verifyClaimCascade(
   // A shown article's page was read by its own search, so it does not take one of these reads
   const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, (r) => !r.shown_article_for && isAboutClaim(r), deadline);
 
-  const searchStatus: WebSearchStatus = !hasEvidenceQuery
+  const searchStatus: WebSearchStatus = !hasClaimsToCheck
     ? "skipped_no_claim_text"
     : opinionNotSearched
     ? "skipped_opinion"
@@ -6290,7 +6344,9 @@ async function verifyClaimCascade(
         `- File Name: ${fileName || "Uploaded Evidence"}\n` +
         `- Size: ${mediaBuffer ? Math.round(mediaBuffer.length / 1024) : 0} KB\n` +
         (rawInput ? `- User Inquiry / Claim: "${rawInput}"\n` : "") +
-        (mediaInput !== "uploaded_file"
+        (!hasEvidenceQuery && videoClaimCount > 0
+          ? `\nTask: No claim text was submitted with this file. Rate the claims made in the video, listed under CLAIMS MADE IN THE VIDEO, and give the overall verdict from them. ${mediaInput === "uploaded_file" ? "Describe the attached video only as far as it shows something itself." : "The file itself is not attached: do not describe it beyond the transcript lines and the on-screen text given."}`
+          : mediaInput !== "uploaded_file"
           ? `\nTask: Assess only the user's text claim (if any) against the search context. If there is no text claim that can be checked without the file, return the verdict "Unverified" and state that the uploaded media was not analyzed.`
           : hasEvidenceQuery
           ? `\nTask: Analyze the attached visual media. 1) Transcribe all visible text/captions/signs. 2) Identify the people, locations, and events shown. 3) Assess signs of AI generation, digital manipulation, or out-of-context repurposing. 4) Evaluate factual accuracy based on live search corroboration.`
@@ -6339,7 +6395,9 @@ async function verifyClaimCascade(
   // What every response for this request reports, whichever tier answers
   const requestExtras = {
     claimText: cleanClaim,
-    hasClaimText: hasEvidenceQuery,
+    hasClaimText: hasClaimsToCheck,
+    // The post's own text, or what the user typed; "" for a file sent with no text
+    ownText: unfurled?.verbatimContent ?? userText,
     mediaProbe,
     imageMetadata,
     factCheckLookup,
@@ -6514,7 +6572,7 @@ async function verifyClaimCascade(
 
   // An uploaded file with no claim text: only a model that is sent the file can add anything.
   // Groq never is, and OpenRouter only sends images, to its vision models.
-  const mediaOnly = Boolean(mediaBuffer) && !hasEvidenceQuery;
+  const mediaOnly = Boolean(mediaBuffer) && !hasClaimsToCheck;
   const openrouterVisionModels =
     mediaOnly && openrouterPool.hasKeys() && mediaMime?.startsWith("image/") ? OPENROUTER_MODELS.filter((m) => m.vision) : [];
 

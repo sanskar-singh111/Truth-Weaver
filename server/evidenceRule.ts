@@ -259,11 +259,13 @@ export function videoClaimTieBreach(
 
 /**
  * Whether a post's overall verdict comes from its video's claims instead of the media rule:
- * only when its own text is only an opinion (the model says so, or rated it "Opinion"), that
+ * only when its own text is only an opinion (the model says so, or rated it "Opinion") or there
+ * is no text at all (a video uploaded with none), that
  * text does not say what the video shows (then the post presents the video as showing it, and
  * the media rule applies), and the model rated at least one of the video's claims.
  */
 export function verdictRestsOnVideoClaims(input: { postText: string; modelSaysOpinion: boolean; modelLabel: string; videoVerdicts: string[] }): boolean {
-  const opinion = input.modelSaysOpinion || input.modelLabel === "Opinion";
+  // No text at all (a video uploaded on its own) has nothing of its own to rate either
+  const opinion = !input.postText.trim() || input.modelSaysOpinion || input.modelLabel === "Opinion";
   return opinion && !saysWhatFootageShows(input.postText) && verdictFromVideoClaims(input.videoVerdicts) !== null;
 }

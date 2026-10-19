@@ -344,7 +344,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       <div class="title">Truth Weaver Verification Report</div>
       <div style="font-size: 12px; color: #555; margin-top: 4px;">Output of one automated verification request. Not a certificate.</div>
       <div class="badge badge-${isFallback || mediaCheck ? "unverified" : esc(ov.verdict_label.toLowerCase())}">VERDICT: ${esc(verdictText)} (${esc(confidenceText)})</div>
-      ${result.verdict_basis === "video_claims" && !mediaCheck && !isFallback ? `<p>${esc(VIDEO_CLAIMS_BASIS_NOTE)}. The post's own text is an opinion and is not rated.</p>` : ""}
+      ${result.verdict_basis === "video_claims" && !mediaCheck && !isFallback ? `<p>${esc(VIDEO_CLAIMS_BASIS_NOTE)}. ${result.verdict_basis_reason === "no_text" ? "No text was sent with the video." : "The post's own text is an opinion and is not rated."}</p>` : ""}
     </div>
     <div style="text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
       <div><strong>REQUEST ID:</strong> ${esc(result.fingerprint)}</div>

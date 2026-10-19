@@ -403,6 +403,8 @@ export interface VerificationResult {
   // "video_claims": the post's text is only an opinion, and the verdict rates the claims made in
   // its video, not the post; absent in results saved before this field existed
   verdict_basis?: "post" | "video_claims";
+  // With "video_claims": the post's text is only an opinion, or no text was sent with the video
+  verdict_basis_reason?: "opinion" | "no_text" | null;
   is_video: boolean;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the
