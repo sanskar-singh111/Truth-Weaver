@@ -2918,12 +2918,13 @@ const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
 const CLAIM_PICKER_TIMEOUT_MS = 8_000;
 const CLAIM_PICKER_MAX_TOKENS = 1_500;
 const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
-{"claims": [{"segment": <line number>, "claim": "<the claim>", "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
+{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
 
 The transcript is machine-made and may have errors. Each line starts with its number in brackets and the time it is said.
 - Pick at most ${VIDEO_CLAIMS_MAX} claims, the most check-worthy first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said.
 - Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the speaker's own feelings or plans.
-- "segment": the number of the line the claim is said in.
+- "segment": the number in brackets at the start of the line the claim is said in (the first line is [0]).
+- "quote": the words of that line the claim comes from, copied exactly as the transcript writes them, in its own script, at most 20 words.
 - "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
 - Keep every number exactly as it is said, in the speaker's own units: "nau lakh crore" stays "9 lakh crore", "sattrah hazaar crore" stays "17 hazaar crore". Never convert a number to other units, never round it, and never work one out.
 - "kind": "footage" when the claim says what the video, clip or footage shows ("this video shows..."); "attribution" when the claim is that a named person said these words (for example the speaker is said to be a named minister, or quotes a named person); otherwise "fact".

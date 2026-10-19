@@ -4,7 +4,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
-import { checkClaimNumbers, parseNumbers, queryWithNumbers, type NumberCheck } from "./indianNumbers";
+import { checkClaimNumbers, compareNumbers, parseNumbers, queryWithNumbers, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -291,15 +291,53 @@ export function transcriptForModel(segments: TranscriptSegment[], maxChars: numb
  * model's order. The query passes through the notes' redaction (no phone numbers, email
  * addresses or long digit runs go to a search engine).
  */
+const quoteWords = (text: string) => text.normalize("NFC").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length > 1);
+
+// Share of a quote's words found in a line
+function quoteScore(quote: string, line: string): number {
+  const wanted = quoteWords(quote);
+  if (wanted.length === 0) return 0;
+  const have = new Set(quoteWords(line));
+  return wanted.filter((w) => have.has(w)).length / wanted.length;
+}
+
+/**
+ * The transcript line a picked claim is in. A model can be off by a line, so the line it gave is
+ * kept only when the words it quotes from it are there; else the line holding most of them
+ * (at least 60%) is used. Then, when the claim's numbers are not in that line but all are in the
+ * line before or after it, that one is used.
+ */
+export function anchorClaimLine(index: number, quote: string, claim: string, segments: TranscriptSegment[]): number {
+  let best = index;
+  if (quote.trim()) {
+    const here = quoteScore(quote, segments[index].text);
+    let top = { i: index, score: here };
+    segments.forEach((seg, i) => {
+      const score = quoteScore(quote, seg.text);
+      if (score > top.score) top = { i, score };
+    });
+    if (top.i !== index && top.score >= 0.6 && top.score > here + 0.2) best = top.i;
+  }
+  if (compareNumbers(claim, segments[best].text).unsaid.length > 0) {
+    for (const near of [best - 1, best + 1]) {
+      if (near >= 0 && near < segments.length && parseNumbers(claim).length > 0 && compareNumbers(claim, segments[near].text).unsaid.length === 0) return near;
+    }
+  }
+  return best;
+}
+
 export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max: number = VIDEO_CLAIMS_MAX): VideoClaim[] {
   const raw: any[] = Array.isArray(parsed?.claims) ? parsed.claims : [];
   const claims: VideoClaim[] = [];
   const usedLines = new Set<number>();
   for (const entry of raw) {
     if (claims.length >= max) break;
-    const index = Number(entry?.segment);
-    if (!Number.isInteger(index) || index < 0 || index >= segments.length || usedLines.has(index)) continue;
+    const given = Number(entry?.segment);
+    if (!Number.isInteger(given) || given < 0 || given >= segments.length) continue;
     const picked = typeof entry?.claim === "string" ? entry.claim.replace(/\s+/g, " ").trim().slice(0, CLAIM_MAX_CHARS) : "";
+    // The line the claim is really in (see anchorClaimLine)
+    const index = anchorClaimLine(given, typeof entry?.quote === "string" ? entry.quote : "", picked, segments);
+    if (usedLines.has(index)) continue;
     const pickedQuery = cleanNoteText(typeof entry?.query === "string" ? entry.query.replace(/["#@]/g, " ") : null, CLAIM_QUERY_MAX_CHARS);
     if (picked.length < 8 || !pickedQuery || pickedQuery.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
     usedLines.add(index);

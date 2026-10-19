@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   allocateVideoSearches,
+  anchorClaimLine,
   applyVideoClaimAnswers,
   audioOutputFor,
   claimFrameSeconds,
@@ -338,4 +339,30 @@ test("readPickedClaims never keeps more claims than the budget can search", () =
   assert.equal(readPickedClaims(many, segs, 3).length, 3);
   assert.equal(readPickedClaims(many, segs, 1).length, 1);
   assert.equal(readPickedClaims(many, segs, 0).length, 0);
+});
+
+test("a claim given the wrong line is anchored to the line its quote, or its numbers, are in", () => {
+  const segments = [
+    { start: 0, end: 5, text: "the chief minister asked a big company for help" },
+    { start: 5, end: 10, text: "since 2019 the state got only sattrah hazaar crore" },
+    { start: 10, end: 15, text: "in the same period its neighbour got nau lakh crore" },
+  ];
+  // Off by one, with a quote: the quote decides
+  assert.equal(anchorClaimLine(1, "the chief minister asked a big company for help", "The chief minister asked a company for help.", segments), 0);
+  // Off by one, no quote, numbers in the next line
+  assert.equal(anchorClaimLine(1, "", "The neighbour got 9 lakh crore.", segments), 2);
+  // The right line stays
+  assert.equal(anchorClaimLine(2, "its neighbour got nau lakh crore", "The neighbour got 9 lakh crore.", segments), 2);
+  // A quote found nowhere keeps the given line
+  assert.equal(anchorClaimLine(0, "words that are not there", "A claim.", segments), 0);
+  const claims = readPickedClaims(
+    {
+      claims: [
+        { segment: 1, quote: "the chief minister asked a big company for help", claim: "The chief minister asked a company for help.", query: "chief minister company help" },
+        { segment: 2, quote: "since 2019 the state got only sattrah hazaar crore", claim: "The state got 17,000 crore since 2019.", query: "state investment 17,000 crore" },
+      ],
+    },
+    segments
+  );
+  assert.deepEqual(claims.map((c) => [c.segment, c.number_check.status]), [[0, "ok"], [1, "ok"]]);
 });
