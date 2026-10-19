@@ -289,6 +289,8 @@ export interface VideoClaim {
   number_check?: { status: "ok" | "fixed" | "line"; said: string[]; picked: string[] };
   // Why the claim cannot get a decisive verdict (an unclear number, name or reference); empty when none
   uncertain?: string[];
+  // Where each name in the claim was found; null or absent when not checked
+  names?: Array<{ name: string; from: "line" | "context" | "screen" | "post" | null }> | null;
   kind?: "fact" | "footage" | "attribution";
   speaker?: string | null;
   tied_by?: number | null;

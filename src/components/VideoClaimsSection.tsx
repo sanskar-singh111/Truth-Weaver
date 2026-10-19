@@ -126,6 +126,17 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
         </div>
         <VerdictBadge verdict={claim.verdict} />
       </div>
+      {claim.names && claim.names.length > 0 && (
+        <p className={`${label} break-words`}>
+          Names:{" "}
+          {claim.names
+            .map(
+              (n) =>
+                `${n.name} (${n.from === "line" ? "said in this line" : n.from === "context" ? "from the lines before" : n.from === "screen" ? "on screen" : n.from === "post" ? "in the post's text" : "not said nearby"})`
+            )
+            .join(", ")}
+        </p>
+      )}
       {(claim.uncertain ?? []).map((note, i) => (
         <p key={i} className="text-amber-700 dark:text-amber-400 break-words">
           {note}

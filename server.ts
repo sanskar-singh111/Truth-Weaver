@@ -83,6 +83,7 @@ import {
   applyVideoClaimAnswers,
   formatClock,
   UNCLEAR_NUMBER,
+  checkClaimNames,
   unclearNumbers,
   type ClaimScreen,
   type ShownArticle,
@@ -2922,7 +2923,7 @@ const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
 const CLAIM_PICKER_TIMEOUT_MS = 8_000;
 const CLAIM_PICKER_MAX_TOKENS = 1_500;
 const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
-{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
+{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "names": [{"name": "<a name in the claim>", "written": "<as the transcript or post text writes it>"}], "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
 
 The transcript is machine-made and may have errors. Each line starts with its number in brackets and the time it is said.
 - Pick at most ${VIDEO_CLAIMS_MAX} claims, the most check-worthy first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said.
@@ -2931,6 +2932,7 @@ The transcript is machine-made and may have errors. Each line starts with its nu
 - "quote": the words of that line the claim comes from, copied exactly as the transcript writes them, in its own script, at most 20 words.
 - "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
 - Keep every number exactly as it is said, in the speaker's own units: "nau lakh crore" stays "9 lakh crore", "sattrah hazaar crore" stays "17 hazaar crore". Never convert a number to other units, never round it, and never work one out.
+- "names": every place, person and organisation the claim names, each with "written": that name copied exactly as the transcript (or the post text) writes it, in its own script. Name only what the claim's line says, or what the lines just before it make plain it is about; when a line speaks of "states" or "they" in general, do not put a particular name in its place. Write no "it", "its", "they" or "he" in a claim: say who or what is meant, or leave the claim out.
 - "kind": "footage" when the claim says what the video, clip or footage shows ("this video shows..."); "attribution" when the claim is that a named person said these words (for example the speaker is said to be a named minister, or quotes a named person); otherwise "fact".
 - "speaker": for "attribution", the named person the words are said to be from; otherwise "".
 - "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted the video, unless the claim is about that person.
@@ -5829,6 +5831,7 @@ async function verifyClaimCascade(
   const videoClaimCount = speechForQuery?.claims.length ?? 0;
   const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
   if (speechForQuery) {
+    const segments = speechForQuery.transcript?.segments ?? [];
     for (const claim of speechForQuery.claims) {
       const screen = visualNotes?.claim_frames.find((f) => f.id === claim.id);
       if (screen) {
@@ -5839,6 +5842,25 @@ async function verifyClaimCascade(
           visualNotes?.status === "made"
             ? "The visual notes listed nothing for this frame."
             : `The on-screen text was not read: no visual notes were made (${visualNotes?.error ?? "not asked for"}).`;
+      }
+      // Every name in the claim must have been said nearby, shown on screen or be in the post
+      // (see checkClaimNames)
+      const named = checkClaimNames({
+        claim: claim.claim,
+        named: claim.named,
+        line: claim.transcript_line,
+        before: segments.slice(Math.max(0, claim.segment - 3), claim.segment).map((x) => x.text),
+        screen: claim.screen ? [claim.screen.headline, claim.screen.outlet, claim.screen.slide_text].filter(Boolean).join(" ") : "",
+        post: unfurled?.verbatimContent ?? userText,
+      });
+      claim.claim = named.claim;
+      claim.names = named.names;
+      claim.uncertain.push(...named.uncertain);
+      if (named.names.length > 0 || named.uncertain.length > 0) {
+        console.log(
+          `[Speech] ${claim.id} names: ${named.names.map((n) => `${n.name} (${n.from ?? "said nowhere nearby"})`).join(", ") || "none"}` +
+            `${named.uncertain.length > 0 ? `; uncertain: ${named.uncertain.join(" ")}` : ""}.`
+        );
       }
     }
   }
@@ -6304,6 +6326,11 @@ async function verifyClaimCascade(
             : "states a fact; \"tied_by\" is 0"
         }\n` +
         `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
+        (claim.names && claim.names.length > 0
+          ? `  Names, and where the speaker said them: ${claim.names
+              .map((n) => `${n.name} (${n.from === "line" ? "in this line" : n.from === "context" ? "only in the 3 lines before: rate what this line itself says" : n.from === "screen" ? "on screen" : n.from === "post" ? "in the post's text" : "nowhere nearby"})`)
+              .join("; ")}\n`
+          : "") +
         (claim.uncertain.length > 0 ? `  Uncertain, found by a check in code (this claim cannot be rated Supported, Contradicted or Misleading): ${claim.uncertain.join(" ")}\n` : "") +
         `  Sources from this claim's own search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (no search of its own)")}\n` +
         `  Article shown on screen: ${
