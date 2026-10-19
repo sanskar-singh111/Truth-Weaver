@@ -160,7 +160,8 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
 // A picked claim with nothing checked yet, as readPickedClaims returns it
 function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
   return {
-    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, kind: "fact", speaker: null, tied_by: null,
+    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] },
+    kind: "fact", speaker: null, tied_by: null,
     frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, source_numbers: [], verdict: null, reasoning: null, verdict_note: null,
     ...extra,
   };
@@ -264,4 +265,32 @@ test("applyVideoClaimAnswers notes why a found article was not judged", () => {
   const unrated = claim("V2", { shown_article: { ...found.shown_article!, judgment_note: null } });
   applyVideoClaimAnswers([], [unrated], []);
   assert.match(unrated.shown_article?.judgment_note ?? "", /no entry for this claim/);
+});
+
+test("a picked claim with a number the speaker did not say takes the spoken one, and its query both forms", () => {
+  const segments = [
+    { start: 0, end: 4, text: "2019 se ab tak is rajya mein sattrah hazaar crore aaya" },
+    { start: 4, end: 9, text: "isi samay padosi rajya ne nau lakh crore attract kiya" },
+  ];
+  const claims = readPickedClaims(
+    {
+      claims: [
+        { segment: 0, claim: "The state attracted 17,000 crore rupees since 2019.", query: "state investment 17,000 crore 2019" },
+        { segment: 1, claim: "The neighbouring state attracted 90,000 crore rupees in the same period.", query: "neighbouring state investment 90,000 crore 2019" },
+      ],
+    },
+    segments
+  );
+  assert.equal(claims[0].number_check.status, "ok");
+  assert.equal(claims[0].claim, "The state attracted 17,000 crore rupees since 2019.");
+  assert.equal(claims[1].number_check.status, "fixed");
+  assert.equal(claims[1].claim, 'The neighbouring state attracted "nau lakh crore" (9 lakh crore = 9,00,000 crore) rupees in the same period.');
+  assert.equal(claims[1].query, "neighbouring state investment 2019 9 lakh crore 9,00,000 crore");
+});
+
+test("a claim whose numbers cannot be paired with its line becomes the line itself", () => {
+  const segments = [{ start: 0, end: 4, text: "teen lakh log aur das hazaar ghar" }];
+  const claims = readPickedClaims({ claims: [{ segment: 0, claim: "About 5,00,000 people were affected.", query: "people affected flood" }] }, segments);
+  assert.equal(claims[0].number_check.status, "line");
+  assert.equal(claims[0].claim, segments[0].text);
 });

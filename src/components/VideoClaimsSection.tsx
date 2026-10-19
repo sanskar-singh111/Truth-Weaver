@@ -126,6 +126,13 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
         </div>
         <VerdictBadge verdict={claim.verdict} />
       </div>
+      {claim.number_check && claim.number_check.status !== "ok" && (
+        <p className="text-amber-700 dark:text-amber-400 break-words">
+          The picked claim said {claim.number_check.picked.join(", ")}, which is not what the speaker said
+          {claim.number_check.said.length > 0 ? ` (${claim.number_check.said.join(", ")})` : ""}, so{" "}
+          {claim.number_check.status === "fixed" ? "it now uses the spoken number." : "the claim is the transcript line itself."}
+        </p>
+      )}
       <div className="space-y-1">
         <span className={`${label} font-medium block`}>Transcript line</span>
         <p className="italic text-[#5C554E] dark:text-[#D6CEC3] break-words">&ldquo;{claim.transcript_line}&rdquo;</p>

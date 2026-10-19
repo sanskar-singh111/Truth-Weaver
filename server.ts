@@ -2877,6 +2877,7 @@ The transcript is machine-made and may have errors. Each line starts with its nu
 - Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the speaker's own feelings or plans.
 - "segment": the number of the line the claim is said in.
 - "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
+- Keep every number exactly as it is said, in the speaker's own units: "nau lakh crore" stays "9 lakh crore", "sattrah hazaar crore" stays "17 hazaar crore". Never convert a number to other units, never round it, and never work one out.
 - "kind": "footage" when the claim says what the video, clip or footage shows ("this video shows..."); "attribution" when the claim is that a named person said these words (for example the speaker is said to be a named minister, or quotes a named person); otherwise "fact".
 - "speaker": for "attribution", the named person the words are said to be from; otherwise "".
 - "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted the video, unless the claim is about that person.
@@ -2923,6 +2924,14 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     }
     result.claims = readPickedClaims(parsed, segments);
     result.claim_picker = answer.who;
+    for (const claim of result.claims) {
+      if (claim.number_check.status === "ok") continue;
+      console.warn(
+        `[Speech] ${claim.id}: the picked claim's number(s) ${claim.number_check.picked.join(", ")} were not said in its line, which says ` +
+          `${claim.number_check.said.join(", ") || "no matching number"}; ` +
+          (claim.number_check.status === "fixed" ? `the claim now uses the spoken number: "${clipText(claim.claim, 160)}".` : "the claim is now the transcript line itself.")
+      );
+    }
     console.log(
       `[Speech] Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
         (result.claims.map((c) => `${c.id} at ${c.start.toFixed(1)}s "${clipText(c.claim, 90)}" -> query "${c.query}"`).join(" | ") || "none")

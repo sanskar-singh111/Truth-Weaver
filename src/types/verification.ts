@@ -284,6 +284,9 @@ export interface VideoClaim {
   query: string;
   // "fact": no tie needed; "footage": needs a source tying the video to it; "attribution":
   // needs a source tying the words to `speaker`
+  // The claim's numbers checked in code against its transcript line: "fixed" or "line" when the
+  // picking model's number was not the one said
+  number_check?: { status: "ok" | "fixed" | "line"; said: string[]; picked: string[] };
   kind?: "fact" | "footage" | "attribution";
   speaker?: string | null;
   tied_by?: number | null;

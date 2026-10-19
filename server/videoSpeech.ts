@@ -4,6 +4,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
+import { checkClaimNumbers, parseNumbers, queryWithNumbers, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -191,8 +192,11 @@ export interface VideoClaim {
   transcript_line: string;
   // The claim as one sentence, in the picking model's words
   claim: string;
-  // The search query for it, with personal details removed (see cleanNoteText)
+  // The search query for it, with personal details removed (see cleanNoteText) and its amounts
+  // written both ways (see queryWithNumbers)
   query: string;
+  // The claim's numbers checked against its transcript line in code (see checkClaimNumbers)
+  number_check: NumberCheck;
   // A fact, what the footage shows, or what a named person said (see videoClaimKind), and
   // that person for an attribution
   kind: VideoClaimKind;
@@ -287,11 +291,14 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
     if (claims.length >= max) break;
     const index = Number(entry?.segment);
     if (!Number.isInteger(index) || index < 0 || index >= segments.length || usedLines.has(index)) continue;
-    const claim = typeof entry?.claim === "string" ? entry.claim.replace(/\s+/g, " ").trim().slice(0, CLAIM_MAX_CHARS) : "";
-    const query = cleanNoteText(typeof entry?.query === "string" ? entry.query.replace(/["#@]/g, " ") : null, CLAIM_QUERY_MAX_CHARS);
-    if (claim.length < 8 || !query || query.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
+    const picked = typeof entry?.claim === "string" ? entry.claim.replace(/\s+/g, " ").trim().slice(0, CLAIM_MAX_CHARS) : "";
+    const pickedQuery = cleanNoteText(typeof entry?.query === "string" ? entry.query.replace(/["#@]/g, " ") : null, CLAIM_QUERY_MAX_CHARS);
+    if (picked.length < 8 || !pickedQuery || pickedQuery.replace(/\[removed\]/g, "").trim().split(/\s+/).length < 2) continue;
     usedLines.add(index);
     const seg = segments[index];
+    // The numbers are the speaker's, checked in code, not the model's reading of them
+    const { claim, check: numberCheck } = checkClaimNumbers(picked, seg.text, segments.map((x) => x.text).join(" "));
+    const query = queryWithNumbers(pickedQuery, seg.text, parseNumbers(seg.text), CLAIM_QUERY_MAX_CHARS);
     const speaker = typeof entry?.speaker === "string" && entry.speaker.trim() ? entry.speaker.replace(/\s+/g, " ").trim().slice(0, 80) : null;
     const kind = videoClaimKind(entry?.kind, claim, speaker);
     claims.push({
@@ -302,6 +309,7 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       transcript_line: seg.text,
       claim,
       query,
+      number_check: numberCheck,
       kind,
       speaker: kind === "attribution" ? speaker : null,
       tied_by: null,
