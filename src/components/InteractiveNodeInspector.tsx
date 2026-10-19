@@ -216,6 +216,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
           ? "NOT CONFIGURED"
           : searchStatus === "limit_reached"
           ? "LIMIT USED UP"
+          : searchStatus === "skipped_opinion"
+          ? "NOT SEARCHED"
           : "NOTHING RETRIEVED",
       statusColor: searchResultCount > 0 ? BLUE_BADGE : NEUTRAL_BADGE,
       description:
@@ -229,6 +231,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
           ? "The web search ran but returned nothing (or failed)."
           : searchStatus === "limit_reached"
           ? "Search limit is used up this month: Tavily and SerpAPI have no searches left, so nothing was searched."
+          : searchStatus === "skipped_opinion"
+          ? "No web search ran: the post's text is only an opinion, and it has no video claims to check."
           : "No search results were retrieved for this request.",
       telemetry: [
         { label: "Results retrieved", value: String(searchResultCount) },

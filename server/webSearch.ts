@@ -203,3 +203,12 @@ export function verdictUnderSearchLimit(label: string, searchStatus: string | un
     reason: `${SEARCH_LIMIT_USED_UP}, so the claim was not checked against web search results; this result is shown as Unverified.`,
   };
 }
+
+/**
+ * Whether a request skips its web searches because there is nothing to look up: a social post
+ * whose text the query writer judged to be only an opinion, which does not say what its media
+ * shows (`saysWhatMediaShows`), and whose video has no claims to check.
+ */
+export function skipSearchForOpinion(input: { isSocialPost: boolean; opinionOnly: boolean; saysWhatMediaShows: boolean; videoClaims: number }): boolean {
+  return input.isSocialPost && input.opinionOnly && !input.saysWhatMediaShows && input.videoClaims === 0;
+}

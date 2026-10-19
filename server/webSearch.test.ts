@@ -3,7 +3,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSearchQuota, hedgedSearch, isQuotaError, SEARCH_LIMIT_USED_UP, verdictUnderSearchLimit, type SearchOutcome, type SearchProviderName } from "./webSearch";
+import {
+  createSearchQuota,
+  hedgedSearch,
+  isQuotaError,
+  SEARCH_LIMIT_USED_UP,
+  skipSearchForOpinion,
+  verdictUnderSearchLimit,
+  type SearchOutcome,
+  type SearchProviderName,
+} from "./webSearch";
 
 // A fake provider that answers `answers` in turn (the last one again once they run out) and counts its calls
 function fake(name: SearchProviderName, answers: Array<SearchOutcome<string>>, configured = true) {
@@ -110,4 +119,14 @@ test("with the search limit used up the verdict cannot be decisive", () => {
   assert.equal(verdictUnderSearchLimit("Unverified", "limit_reached"), null);
   assert.equal(verdictUnderSearchLimit("Opinion", "limit_reached"), null);
   assert.equal(verdictUnderSearchLimit("Supported", "ok"), null);
+});
+
+test("an opinion post with no video claims is not searched; anything else is", () => {
+  const opinion = { isSocialPost: true, opinionOnly: true, saysWhatMediaShows: false, videoClaims: 0 };
+  assert.equal(skipSearchForOpinion(opinion), true);
+  assert.equal(skipSearchForOpinion({ ...opinion, videoClaims: 2 }), false);
+  assert.equal(skipSearchForOpinion({ ...opinion, saysWhatMediaShows: true }), false);
+  assert.equal(skipSearchForOpinion({ ...opinion, opinionOnly: false }), false);
+  // A typed claim is always searched
+  assert.equal(skipSearchForOpinion({ ...opinion, isSocialPost: false }), false);
 });

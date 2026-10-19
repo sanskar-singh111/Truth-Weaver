@@ -322,7 +322,8 @@ export interface VideoSpeech {
 export interface SearchGrounding {
   // ok: results came back. no_results: the search ran and returned nothing (or failed).
   // limit_reached: nothing was searched because every provider's monthly quota is used up.
-  status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached" | null;
+  // skipped_opinion: not searched because the post's text is only an opinion with no video claims to check.
+  status?: "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached" | "skipped_opinion" | null;
   // Every query the search was run with: one, or two when a second search was needed
   queries?: string[];
   retrieved_count: number;

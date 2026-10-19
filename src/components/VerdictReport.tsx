@@ -1326,6 +1326,17 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* 11. Sources: each one labelled as found by search in this request or added by the model */}
+      {/* Why no web search ran, when it was skipped on purpose or the month's limit is used up */}
+      {sources.length === 0 && (result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached") && (
+        <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
+          <p className="text-xs leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">
+            {result.grounding.status === "skipped_opinion"
+              ? "No web search ran: the post's text is only an opinion, and it has no video claims to check, so there was nothing to look up."
+              : "Search limit is used up this month, so no web search ran."}
+          </p>
+        </Section>
+      )}
+
       {sources.length > 0 && (
         <div id="section-sources">
           <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>

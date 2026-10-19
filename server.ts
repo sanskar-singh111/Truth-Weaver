@@ -20,6 +20,7 @@ import {
   evidenceRuleBreach,
   mediaTieBreach,
   namesAccount,
+  saysWhatFootageShows,
   verdictFromVideoClaims,
   verdictRestsOnVideoClaims,
 } from "./server/evidenceRule";
@@ -46,7 +47,7 @@ import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memoryS
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, searchCacheKey } from "./server/searchCache";
-import { createSearchQuota, hedgedSearch, isQuotaError, SEARCH_LIMIT_USED_UP, verdictUnderSearchLimit } from "./server/webSearch";
+import { createSearchQuota, hedgedSearch, isQuotaError, SEARCH_LIMIT_USED_UP, skipSearchForOpinion, verdictUnderSearchLimit } from "./server/webSearch";
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
@@ -3421,7 +3422,8 @@ function sourcesByNumber(modelSources: unknown, citations: Citation[]): unknown 
 
 // ok: results came back. no_results: the search ran and returned nothing (or failed).
 // "limit_reached": nothing came back because every configured provider has used up its quota this month
-type WebSearchStatus = "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached";
+// "skipped_opinion": not searched because the post's text is only an opinion with no video claims to check
+type WebSearchStatus = "ok" | "no_results" | "not_configured" | "skipped_no_claim_text" | "limit_reached" | "skipped_opinion";
 
 // A 0-100 score only when one was actually supplied; never a stand-in number
 function percentOrNull(value: unknown): number | null {
@@ -4912,12 +4914,14 @@ export interface WrittenQuery {
   // use them. null when none came back.
   neutralQuery: string | null;
   neutralQueryHindi: string | null;
+  // true when the model says the text only states a view and asserts nothing checkable
+  opinionOnly: boolean;
 }
 
 const WRITTEN_QUERY_MAX_CHARS = 200;
 const QUERY_WRITER_INPUT_MAX_CHARS = 1500;
 const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find news reporting on the event a social media post or a claim is about. Reply with one JSON object and nothing else, in this form:
-{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>", "about_author": <true or false>}
+{"query": "<search query>", "anchors": [{"en": "<name>", "hi": "<name in Hindi news>", "ambiguous": <true or false>}], "event_words": ["<word>", "<word>"], "india_related": <true or false>, "hindi_keywords": "<Hindi keywords>", "second_query": "<search query, or empty>", "neutral_query": "<English>", "neutral_query_hi": "<Hindi>", "about_author": <true or false>, "opinion_only": <true or false>}
 
 "query": in English, at most 14 words, made of:
 - the people and organisations the text names, spelled correctly. Hashtags show the intended spelling: #NeerajChopra means "Neeraj Chopra", even where the text misspells the name.
@@ -4925,6 +4929,7 @@ const QUERY_WRITER_INSTRUCTION = `You write the web search query that will find 
 - the month and year given under "Posted", when one is given.
 Leave out alert words such as BREAKING or JUST IN, emoji, hashtag signs, @handles, and the display name and handle of the account that posted it, in "query" and in every other field: a display name is often a common first name, and a search with it finds other people of that name. One exception: when the claim is about the author themself (what the author did, announced, was given or went through, as in "I was appointed..."), include the author's full name and set "about_author" to true; otherwise "about_author" is false.
 When the text states a view or a slogan rather than reporting an event, the query is the gist of what is said and the month and year. "query" is never empty.
+"opinion_only": true when the text only states a view, a reaction, praise, a joke or a slogan, and asserts nothing that could be checked: no event, no number or date, nothing anyone did or said. Text that says what its image or video shows ("this video shows...") is not opinion only. When unsure, false.
 
 Ambiguous names: when a name in the text could mean different well-known places, people or organisations (for example "Georgia" can be the US state or the country), use the post's other clues to pick one: the other words in the text, the author's name, bio and location, and the language. Write the chosen meaning in full in "query".
 "second_query": when the clues still leave two readings open, a query for the other reading, built the same way. Both searches are run. When the clues settle it, or no name is ambiguous, "second_query" is "".
@@ -5418,6 +5423,7 @@ export async function writeSearchQuery(input: {
     indiaRelated,
     hindiKeywords: hindi.keywords,
     secondQuery,
+    opinionOnly: parsed.opinion_only === true,
   };
   console.log(
     `[Search] Query written by ${reply.who} in ${secondsSince(startedAt)}s: "${written.query}"` +
@@ -5427,6 +5433,7 @@ export async function writeSearchQuery(input: {
       ` | India-related: ${indiaRelated ? "yes" : "no"} | Hindi keywords: ${written.hindiKeywords ? `"${written.hindiKeywords}"` : "none"}` +
       `${hindi.removed.length > 0 ? ` (removed: ${hindi.removed.join(", ")})` : ""}` +
       ` | second reading: ${written.secondQuery ? `"${written.secondQuery}"` : "none"}` +
+      ` | opinion only: ${written.opinionOnly ? "yes" : "no"}` +
       ` | neutral: ${written.neutralQuery ? `"${written.neutralQuery}"` : "none"} / ${written.neutralQueryHindi ? `"${written.neutralQueryHindi}"` : "none"}` +
       `${[...neutral.removed, ...neutralHindi.removed].length > 0 ? ` (removed: ${[...neutral.removed, ...neutralHindi.removed].join(", ")})` : ""}`
   );
@@ -5619,6 +5626,23 @@ async function verifyClaimCascade(
   // A claim in Devanagari is searched in Hindi first, any other claim in English
   const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query;
 
+  // A social post whose text is only an opinion, with no claims in its video to check, is not
+  // searched: there is nothing to look up. The Fact Check API is still asked (it is free), and
+  // the model still rates the post, which is how an opinion gets its "Opinion" label.
+  const opinionNotSearched =
+    runSearch &&
+    skipSearchForOpinion({
+      isSocialPost,
+      opinionOnly: writtenQuery?.opinionOnly === true,
+      saysWhatMediaShows: saysWhatFootageShows(unfurled?.verbatimContent ?? ""),
+      videoClaims: speechForQuery?.claims.length ?? 0,
+    });
+  if (opinionNotSearched) {
+    console.log(
+      `[Search] No web search: the post's text is only an opinion (the query writer says so) and ${checkSpeech ? "its video has no claims to check" : "it has no video claims to check"}.`
+    );
+  }
+  const searchNow = runSearch && !opinionNotSearched;
   if (hasEvidenceQuery) {
     console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
   } else {
@@ -5630,11 +5654,11 @@ async function verifyClaimCascade(
   // English (reporting and official pages in English are then within reach). The English
   // query is the written one, or else a translation; the English search waits only for its
   // own translation, never for the Hindi search.
-  const searchQueries = runSearch ? [evidenceQuery] : [];
+  const searchQueries = searchNow ? [evidenceQuery] : [];
   // The English query a Devanagari claim was searched with, when there was one
   let englishQuery: string | null = null;
   const searchInEnglish = async (): Promise<any[]> => {
-    if (!hindiClaim) return [];
+    if (!hindiClaim || !searchNow) return [];
     const english = writtenQuery?.query ?? (await translateClaimToEnglish(evidenceQuery));
     englishQuery = english;
     if (!english) {
@@ -5647,7 +5671,7 @@ async function verifyClaimCascade(
   };
   // A name the query writer could not pin down (see writeSearchQuery) is searched under its
   // other reading too, at the same time, and the two result lists are merged
-  const secondReadingQuery = runSearch ? writtenQuery?.secondQuery ?? null : null;
+  const secondReadingQuery = searchNow ? writtenQuery?.secondQuery ?? null : null;
   if (secondReadingQuery) searchQueries.push(secondReadingQuery);
   // A social post with an image or video is also looked up by its own words (see
   // server/captionQuery.ts): a fact-check of a viral clip quotes its caption, which a query
@@ -5657,17 +5681,17 @@ async function verifyClaimCascade(
   // the mainstream fallback's are: they never take a slot from another search.
   const captionText =
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
-  const captionQuery = captionText && runSearch && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
+  const captionQuery = captionText && searchNow && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
   // The searches the video's claims add run next to the main ones (see runVideoSearches)
   const postDay = isoDay(unfurled?.publishedDate);
   const videoSearchWork: Promise<any[]> =
-    speechForQuery && runSearch ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
+    speechForQuery && searchNow ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
       return [];
     }) : Promise.resolve([]);
   const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup] = await Promise.all([
-    hasEvidenceQuery
+    searchNow
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
     secondReadingQuery
@@ -5726,7 +5750,7 @@ async function verifyClaimCascade(
           `${searchResults.filter((r) => String(r.id).endsWith("-en")).length} from the English one.`
       );
     }
-  } else if (runSearch) {
+  } else if (searchNow) {
     // Any other claim: one more search when the first found fewer than SEARCH_MIN_NON_SOCIAL
     // sources that are not social media and, when a model wrote the query, pass the relevance
     // check (four sources about something else are not evidence). For a social post that
@@ -5794,7 +5818,7 @@ async function verifyClaimCascade(
   // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
   let mainstreamResults: any[] = [];
-  if (runSearch && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
+  if (searchNow && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
     const window: NewsWindow =
@@ -5895,6 +5919,8 @@ async function verifyClaimCascade(
 
   const searchStatus: WebSearchStatus = !hasEvidenceQuery
     ? "skipped_no_claim_text"
+    : opinionNotSearched
+    ? "skipped_opinion"
     : !searchConfigured
     ? "not_configured"
     : searchResults.length > 0 || liveSources.length > 0
@@ -6175,7 +6201,11 @@ async function verifyClaimCascade(
 
     const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + buildVideoClaimsBlock(limits);
     // Said outright, so a model with nothing to cite does not fall back on its memory
-    const noSources = evidence ? "" : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
+    const noSources = evidence
+      ? ""
+      : opinionNotSearched
+      ? "\n\nSOURCES: No web search was run: the post's text was judged to be only an opinion, with no claims in its media to check, so there is nothing to cite. If the text is only a view, rate it \"Opinion\" and say in \"takeaway\" that it is a view, not a factual claim. If it does assert a checkable fact, rate it \"Unverified\" and say that no search was run."
+      : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
     return (
       prompt + evidence + noSources + automatedSignalsBlock + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
     );
@@ -6263,13 +6293,15 @@ async function verifyClaimCascade(
   // Evidence rule: a text claim with no retrieved source and no published fact-check is not
   // sent to a model at all, because the only thing a model could answer from is its memory.
   // A request with an uploaded file is exempt: the model may still be shown the file.
-  if (!mediaBuffer && liveSources.length === 0 && factCheckLookup.items.length === 0) {
+  // An opinion post that was not searched on purpose still goes to the model, which rates it
+  if (!mediaBuffer && liveSources.length === 0 && factCheckLookup.items.length === 0 && !opinionNotSearched) {
     const describeSearch: Record<WebSearchStatus, string> = {
       ok: "returned results",
       no_results: "ran and returned nothing",
       not_configured: "is not configured (no Tavily or SerpAPI key)",
       skipped_no_claim_text: "was not run because the request had no claim text or post text",
       limit_reached: `was not run: ${SEARCH_LIMIT_USED_UP} (Tavily and SerpAPI)`,
+      skipped_opinion: "was not run because the post's text is only an opinion and has no video claims to check",
     };
     const describeFactCheck: Record<FactCheckLookup["status"], string> = {
       found: "found entries",
@@ -6290,6 +6322,7 @@ async function verifyClaimCascade(
       not_configured: "वेब खोज सेट नहीं है (Tavily या SerpAPI की कोई API key नहीं है)।",
       skipped_no_claim_text: "वेब खोज नहीं की गई, क्योंकि अनुरोध में दावे या पोस्ट का कोई पाठ नहीं था।",
       limit_reached: `वेब खोज नहीं की गई: इस महीने की खोज सीमा पूरी हो चुकी है (${SEARCH_LIMIT_USED_UP})।`,
+      skipped_opinion: "वेब खोज नहीं की गई, क्योंकि पोस्ट का पाठ केवल एक राय है और उसके वीडियो में जाँचने लायक कोई दावा नहीं है।",
     };
     const factCheckInHindi: Record<FactCheckLookup["status"], string> = {
       found: "Fact Check API में प्रविष्टियाँ मिलीं।",
