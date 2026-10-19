@@ -113,9 +113,9 @@ const PROVIDERS: Provider[] = [
         outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
         the post or the claim, or the last 12 months. For a social post with an image or video, also the
         post&apos;s own first 15 words (links, @handles and hashtags taken out) with &ldquo;fact check&rdquo;
-        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, a query for each
-        of up to two claims picked from its machine transcript, and the headline and outlet of an article shown on
-        screen, as read from a frame; email addresses and runs of six or more digits are taken out of these
+        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, up to three more
+        searches: a query for each claim picked from its machine transcript, then, with any search left, the
+        headline and outlet of an article shown on screen, as read from a frame; email addresses and runs of six or more digits are taken out of these
         queries first. The name and handle of the account that posted something are left out of queries unless the
         claim is about that person.
       </>

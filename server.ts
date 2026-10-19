@@ -77,7 +77,8 @@ import {
   SPEECH_MAX_VIDEO_SECONDS,
   SHOWN_ARTICLE_NOT_FOUND,
   TRANSCRIBE_MODEL,
-  VIDEO_CLAIM_SEARCHES_MAX,
+  VIDEO_EXTRA_SEARCH_BUDGET,
+  allocateVideoSearches,
   VIDEO_CLAIM_SOURCES_MAX,
   applyVideoClaimAnswers,
   formatClock,
@@ -2903,6 +2904,13 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   }
 }
 
+// How many claims a video may have picked: as many as its search budget can search, none when
+// this month's Tavily limit for video searches is reached or no search provider is configured
+function claimsTheBudgetCanSearch(): number {
+  if (videoSearchesRefused() || (!tavilyPool.hasKeys() && !serpApiPool.hasKeys())) return 0;
+  return Math.min(VIDEO_CLAIMS_MAX, VIDEO_EXTRA_SEARCH_BUDGET);
+}
+
 // Claims are picked by Groq's gpt-oss-20b, so the call does not draw on gpt-oss-120b's
 // per-minute token limit, which the query writer and the Groq answering tier share. When it
 // fails or gives no usable answer, Gemini's lite model is asked once.
@@ -2932,6 +2940,11 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   const result = stage.result;
   const segments = result.transcript?.segments ?? [];
   if (segments.length === 0) return;
+  if (claimsTheBudgetCanSearch() === 0) {
+    result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused() ?? "No search provider is configured."}`;
+    console.warn(`[Speech] ${result.reason}`);
+    return;
+  }
   stage.step = "picking the claims";
   const startedAt = Date.now();
   const input =
@@ -2962,7 +2975,8 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    result.claims = readPickedClaims(parsed, segments);
+    // Never more claims than this month's search budget can search (see allocateVideoSearches)
+    result.claims = readPickedClaims(parsed, segments, claimsTheBudgetCanSearch());
     result.claim_picker = answer.who;
     for (const claim of result.claims) {
       if (claim.number_check.status === "ok") continue;
@@ -3073,32 +3087,24 @@ async function searchVideoClaim(claim: VideoClaim, deadlineAt: number): Promise<
 }
 
 /**
- * The searches a video's claims add, at most VIDEO_CLAIM_SEARCHES_MAX + 1 and all at once: one
- * for each of the first claims (see searchVideoClaim), and one for the first article shown on
- * screen (see searchShownArticle). A headline counts as an article shown on screen only when an
- * outlet or site name was read with it: a headline alone is as likely a slide's title. Every
- * claim says what was done for it. Returns the sources
- * found, each tagged with its claim. Skipped, with the reason on each claim, when this month's
- * Tavily searches have reached their limit.
+ * The searches a video's claims add, all at once, within its VIDEO_EXTRA_SEARCH_BUDGET (see
+ * allocateVideoSearches): one for each claim, in order of importance, then one for each article
+ * shown on screen (see searchShownArticle) while the budget lasts. A headline counts as an
+ * article shown on screen only when an outlet or site name was read with it: a headline alone
+ * is as likely a slide's title. Every claim says what was done for it. Skipped, with the reason
+ * on each claim, when this month's Tavily searches have reached their limit.
  */
 async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<any[]> {
   const refused = videoSearchesRefused();
   if (refused) console.warn(`[Speech] ${refused}`);
-  const work: Array<Promise<any[]>> = [];
-  speech.claims.forEach((claim, i) => {
-    if (refused) claim.search = { status: "skipped", query: claim.query, reason: refused, results: 0, added: 0 };
-    else if (i >= VIDEO_CLAIM_SEARCHES_MAX) {
-      claim.search = { status: "skipped", query: claim.query, reason: `Only the first ${VIDEO_CLAIM_SEARCHES_MAX} claims get a search of their own; this one is rated on the other sources.`, results: 0, added: 0 };
-    } else work.push(searchVideoClaim(claim, deadlineAt));
-  });
-  let articleSearched = false;
+  // Each claim with an article on screen that can be searched for
   for (const claim of speech.claims) {
     const headline = claim.screen?.headline ?? null;
     if (!headline || !claim.screen?.outlet) continue;
     claim.shown_article = {
       status: "not_searched",
       headline,
-      outlet: claim.screen?.outlet ?? null,
+      outlet: claim.screen.outlet,
       query: null,
       reason: null,
       url: null,
@@ -3114,12 +3120,23 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
       judgment_note: null,
     };
     if (headline.split(/\s+/).length < SHOWN_HEADLINE_MIN_WORDS) claim.shown_article.reason = "The headline read on screen is too short to search for.";
-    else if (refused) claim.shown_article.reason = refused;
-    else if (articleSearched) claim.shown_article.reason = "Only one shown article is searched for per video.";
-    else {
-      articleSearched = true;
-      work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
-    }
+  }
+  const plan = allocateVideoSearches(
+    speech.claims.map((c) => ({ id: c.id, hasArticle: Boolean(c.shown_article && !c.shown_article.reason) })),
+    refused ? 0 : VIDEO_EXTRA_SEARCH_BUDGET
+  );
+  console.log(
+    `[Speech] Search budget of ${refused ? 0 : VIDEO_EXTRA_SEARCH_BUDGET}: claims ${plan.claimSearches.join(", ") || "none"}; ` +
+      `shown articles ${plan.articleSearches.join(", ") || "none"}.`
+  );
+  const work: Array<Promise<any[]>> = [];
+  for (const claim of speech.claims) {
+    if (plan.claimSearches.includes(claim.id)) work.push(searchVideoClaim(claim, deadlineAt));
+    else claim.search = { status: "skipped", query: claim.query, reason: refused ?? "The video's search budget was used by its other claims.", results: 0, added: 0 };
+    const shown = claim.shown_article;
+    if (!shown || shown.reason) continue;
+    if (plan.articleSearches.includes(claim.id)) work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
+    else shown.reason = refused ?? `The video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to its claims first, so this article was not searched for.`;
   }
   return (await Promise.all(work)).flat();
 }

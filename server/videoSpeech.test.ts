@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  allocateVideoSearches,
   applyVideoClaimAnswers,
   audioOutputFor,
   claimFrameSeconds,
@@ -312,4 +313,29 @@ test("scriptOf names the script most letters are in", () => {
   assert.equal(scriptOf(seg("the dam opened")), "Latin");
   assert.equal(scriptOf(seg("बांध dam")), "Devanagari");
   assert.equal(scriptOf(seg("123 ...")), null);
+});
+
+test("one search budget: claims first in order, then shown articles with what is left", () => {
+  const c = (id: string, hasArticle = false) => ({ id, hasArticle });
+  // Three claims use the whole budget; the article waits
+  assert.deepEqual(allocateVideoSearches([c("V1", true), c("V2"), c("V3")], 3), { claimSearches: ["V1", "V2", "V3"], articleSearches: [] });
+  // Two claims leave one slot, which goes to the first article
+  assert.deepEqual(allocateVideoSearches([c("V1"), c("V2", true)], 3), { claimSearches: ["V1", "V2"], articleSearches: ["V2"] });
+  // Two claims with articles: the one slot left goes to the more important claim's article
+  assert.deepEqual(allocateVideoSearches([c("V1", true), c("V2", true)], 3), { claimSearches: ["V1", "V2"], articleSearches: ["V1"] });
+  // One claim with an article leaves two slots; it needs only one
+  assert.deepEqual(allocateVideoSearches([c("V1", true)], 3), { claimSearches: ["V1"], articleSearches: ["V1"] });
+  // No budget (the monthly limit is reached): nothing is searched
+  assert.deepEqual(allocateVideoSearches([c("V1", true)], 0), { claimSearches: [], articleSearches: [] });
+  // Never more searches than the budget, whatever is asked
+  const many = allocateVideoSearches([c("V1", true), c("V2", true), c("V3", true), c("V4", true)], 3);
+  assert.equal(many.claimSearches.length + many.articleSearches.length, 3);
+});
+
+test("readPickedClaims never keeps more claims than the budget can search", () => {
+  const segs = [0, 1, 2, 3].map((i) => ({ start: i * 5, end: i * 5 + 4, text: `Line ${i} about the dam.` }));
+  const many = { claims: segs.map((_, i) => ({ segment: i, claim: `Claim ${i} about the dam opening.`, query: `dam claim ${i}` })) };
+  assert.equal(readPickedClaims(many, segs, 3).length, 3);
+  assert.equal(readPickedClaims(many, segs, 1).length, 1);
+  assert.equal(readPickedClaims(many, segs, 0).length, 0);
 });

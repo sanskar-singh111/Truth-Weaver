@@ -182,7 +182,11 @@ export function readWhisperSegments(body: any): { language: string | null; segme
 // Claims picked from the transcript
 // ------------------------------------------------------------------------------
 
-export const VIDEO_CLAIMS_MAX = 3;
+// The extra searches a video may make: its claims' own searches and its shown articles' share
+// one budget (see allocateVideoSearches)
+export const VIDEO_EXTRA_SEARCH_BUDGET = 3;
+// Never more claims than the budget can search
+export const VIDEO_CLAIMS_MAX = VIDEO_EXTRA_SEARCH_BUDGET;
 const CLAIM_MAX_CHARS = 300;
 const CLAIM_QUERY_MAX_CHARS = 160;
 // The transcript a model is given is cut at this many characters
@@ -216,7 +220,7 @@ export interface VideoClaim {
   screen_note: string | null;
   // The article shown on screen at the claim; null when no headline was read there
   shown_article: ShownArticle | null;
-  // This claim's own search (at most VIDEO_CLAIM_SEARCHES_MAX claims get one)
+  // This claim's own search (see allocateVideoSearches)
   search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number } | null;
   // The numbered sources found for this claim (its own search and its shown article)
   source_numbers: number[];
@@ -227,8 +231,6 @@ export interface VideoClaim {
   verdict_note: string | null;
 }
 
-// Claims that get a search of their own; with the one shown article, at most 3 extra searches a video
-export const VIDEO_CLAIM_SEARCHES_MAX = 2;
 // Results a claim's search adds to the sources, at most
 export const VIDEO_CLAIM_SOURCES_MAX = 2;
 
@@ -463,4 +465,22 @@ export function scriptOf(segments: TranscriptSegment[]): "Devanagari" | "Arabic"
   if (letters === 0) return null;
   const [name, n] = counts.sort((a, b) => b[1] - a[1])[0];
   return n / letters >= 0.5 ? name : "other";
+}
+
+// ------------------------------------------------------------------------------
+// One search budget for a video
+// ------------------------------------------------------------------------------
+
+/**
+ * Which of a video's claims and shown articles get one of its `budget` extra searches: the
+ * claims first, in the order they were picked (most check-worthy first), then the shown
+ * articles, in the same order, with whatever is left. A slot an article does not need goes to a
+ * claim; there are never more claims than the budget, so every claim is searched.
+ */
+export function allocateVideoSearches(claims: Array<{ id: string; hasArticle: boolean }>, budget: number): { claimSearches: string[]; articleSearches: string[] } {
+  const slots = Math.max(0, Math.floor(budget));
+  const claimSearches = claims.slice(0, slots).map((c) => c.id);
+  const left = slots - claimSearches.length;
+  const articleSearches = claims.filter((c) => c.hasArticle).slice(0, left).map((c) => c.id);
+  return { claimSearches, articleSearches };
 }
