@@ -47,7 +47,16 @@ import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memoryS
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, searchCacheKey } from "./server/searchCache";
-import { createSearchQuota, hedgedSearch, isQuotaError, SEARCH_LIMIT_USED_UP, skipSearchForOpinion, verdictUnderSearchLimit } from "./server/webSearch";
+import {
+  createSearchQuota,
+  extraSearchesAllowed,
+  hedgedSearch,
+  isQuotaError,
+  isRecentClaim,
+  SEARCH_LIMIT_USED_UP,
+  skipSearchForOpinion,
+  verdictUnderSearchLimit,
+} from "./server/webSearch";
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import {
@@ -1288,6 +1297,14 @@ async function runTavilyNewsSearch(query: string, window: NewsWindow, maxResults
   console.log(`[Search] Kept ${kept.length} of ${outcome.results.length} news result(s) for "${clipText(query, 80)}": ${kept.map((r) => r.url).join(" | ") || "none"}`);
   return kept;
 }
+
+// The extra searches (news, Hindi or "fact check" second search, mainstream fallback) run only
+// when the first search, the caption search and the Fact Check API found fewer relevant sources
+// that are not social media than this, or no fact-checker source for a recent claim (see
+// extraSearchesAllowed in server/webSearch.ts)
+const EXTRA_SEARCH_MIN_RELEVANT = envMs("EXTRA_SEARCH_MIN_RELEVANT", 3);
+// A claim is about a recent event when its post, or the date it names, is this many days old or less
+const EXTRA_SEARCH_RECENT_DAYS = 30;
 
 // Results of the caption search added on top of the other sources (see addOnTop in
 // server/sourceOrder.ts), in Tavily's own order. They never take a slot from another search.
@@ -5741,6 +5758,29 @@ async function verifyClaimCascade(
   let newsSearchRan = false;
   // The anchors and event words that judge whether a result is about the event; null without them
   const relevance = writtenQuery?.relevance ?? null;
+
+  // Whether the extra searches may run (see extraSearchesAllowed): from what the first search
+  // (with its second reading or English search), the caption search and the Fact Check API found
+  const aboutEvent = (r: any) => (relevance ? isRelevantResult(r, relevance) : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
+  const foundSoFar = [...mergeSearches(firstSearchResults, englishSearchResults), ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r))];
+  const relevantFactChecks = factCheckLookup.items.filter((fc) => aboutEvent({ title: fc.title ?? "", snippet: `${fc.claim_text ?? ""}` }));
+  const relevantNonSocial = foundSoFar.filter((r) => classifySourceType(r.url) !== "social media" && aboutEvent(r)).length + relevantFactChecks.length;
+  const hasFactCheckerSource = relevantFactChecks.length > 0 || foundSoFar.some((r) => sourceTypeOf(r) === "fact-checker" && (quotesPost(r) || aboutEvent(r)));
+  const claimWindow = newsWindowForClaimDate(isSocialPost && unfurled ? unfurled.verbatimContent : userText);
+  const recentClaim = isRecentClaim({
+    postedDay: isSocialPost && unfurled ? isoDay(unfurled.publishedDate) : null,
+    claimWindowEnd: claimWindow && "endDate" in claimWindow ? claimWindow.endDate : null,
+    now: new Date(),
+    recentDays: EXTRA_SEARCH_RECENT_DAYS,
+  });
+  const extraGate = searchNow
+    ? extraSearchesAllowed({ relevantNonSocial, threshold: EXTRA_SEARCH_MIN_RELEVANT, hasFactChecker: hasFactCheckerSource, recent: recentClaim })
+    : { run: false, reason: "no search for this request" };
+  if (searchNow) {
+    console.log(`[Search] Extra searches ${extraGate.run ? "may run" : "are skipped"}: ${extraGate.reason}${extraGate.run ? "" : " (news search, second search and mainstream fallback left out)"}.`);
+  }
+  // Logs an extra search that its own condition asked for but the gate left out
+  const skippedExtra = (which: string) => console.log(`[Search] Skipped the ${which}: ${extraGate.reason}.`);
   if (hindiClaim) {
     if (englishSearchResults.length > 0) {
       searchResults = mergeSearches(firstSearchResults, englishSearchResults);
@@ -5766,7 +5806,9 @@ async function verifyClaimCascade(
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`
       : "that are not social media";
     const newsWindow = isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null;
-    const runNewsSearch = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
+    const newsSearchWanted = usable < SEARCH_MIN_NON_SOCIAL && Boolean(newsWindow) && tavilyPool.hasKeys();
+    if (newsSearchWanted && !extraGate.run) skippedExtra("news search");
+    const runNewsSearch = newsSearchWanted && extraGate.run;
     if (runNewsSearch && newsWindow) {
       const newsQuery = writtenQuery?.neutralQuery ?? evidenceQuery;
       console.log(
@@ -5787,7 +5829,8 @@ async function verifyClaimCascade(
           `${searchResults.filter((r) => String(r.id).endsWith("-n")).length} of ${searchResults.length} from the news search.`
       );
     }
-    if (usable < SEARCH_MIN_NON_SOCIAL) {
+    if (usable < SEARCH_MIN_NON_SOCIAL && !extraGate.run) skippedExtra('second search (Hindi or "fact check")');
+    if (usable < SEARCH_MIN_NON_SOCIAL && extraGate.run) {
       const hindiQuery = writtenQuery?.neutralQueryHindi ?? writtenQuery?.hindiKeywords ?? null;
       const secondQuery = writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
       console.log(
@@ -5818,7 +5861,9 @@ async function verifyClaimCascade(
   // searches kept (see assembleSources). They never take a slot from another search.
   const mainstream = (r: any) => ["fact-checker", "official", "news"].includes(sourceTypeOf(r));
   let mainstreamResults: any[] = [];
-  if (searchNow && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream)) {
+  const mainstreamWanted = searchNow && !newsSearchRan && tavilyPool.hasKeys() && !searchResults.some(mainstream);
+  if (mainstreamWanted && !extraGate.run) skippedExtra("mainstream fallback news search");
+  if (mainstreamWanted && extraGate.run) {
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
     const window: NewsWindow =

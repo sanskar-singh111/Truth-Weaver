@@ -271,6 +271,7 @@ is logged at startup.
 | `SPEECH_STAGE_BUDGET_MS` | Hard limit for the speech and screen check of a linked video (default 25000); when it runs out the verification goes on without it |
 | `TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT` | A video's extra Tavily searches are skipped once this month's Tavily searches reach this number (default 800) |
 | `TAVILY_PLAN_MONTHLY_CREDITS` | Tavily searches the plan allows a month (unset: what Tavily's usage endpoint reports, else 1000); at it, searches go to SerpAPI |
+| `EXTRA_SEARCH_MIN_RELEVANT` | The news, second and mainstream-fallback searches run only below this many relevant non-social sources, or for a recent claim with no fact-checker source (default 3) |
 | `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS` | How long a rate-limited or failing model is skipped |
 | `GROQ_TPM_LIMIT`, `GROQ_MAX_OUTPUT_TOKENS` | Groq prompt and answer sizing for your plan |
 | `SEARCH_SNIPPET_MAX_CHARS` | Longest snippet put into a prompt (default 500) |

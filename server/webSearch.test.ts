@@ -5,8 +5,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createSearchQuota,
+  extraSearchesAllowed,
   hedgedSearch,
   isQuotaError,
+  isRecentClaim,
   SEARCH_LIMIT_USED_UP,
   skipSearchForOpinion,
   verdictUnderSearchLimit,
@@ -129,4 +131,26 @@ test("an opinion post with no video claims is not searched; anything else is", (
   assert.equal(skipSearchForOpinion({ ...opinion, opinionOnly: false }), false);
   // A typed claim is always searched
   assert.equal(skipSearchForOpinion({ ...opinion, isSocialPost: false }), false);
+});
+
+test("a claim is recent when its post or its named date is within the window, or it has no date at all", () => {
+  const now = new Date("2026-10-19T12:00:00Z");
+  assert.equal(isRecentClaim({ postedDay: "2026-10-10", claimWindowEnd: null, now, recentDays: 30 }), true);
+  assert.equal(isRecentClaim({ postedDay: "2026-08-01", claimWindowEnd: null, now, recentDays: 30 }), false);
+  // The post's date decides over a date the text names
+  assert.equal(isRecentClaim({ postedDay: "2026-08-01", claimWindowEnd: "2026-10-18", now, recentDays: 30 }), false);
+  assert.equal(isRecentClaim({ postedDay: null, claimWindowEnd: "2019-03-19", now, recentDays: 30 }), false);
+  assert.equal(isRecentClaim({ postedDay: null, claimWindowEnd: null, now, recentDays: 30 }), true);
+});
+
+test("the extra searches run when sources are thin, or a recent claim has no fact-checker source", () => {
+  const base = { threshold: 3, hasFactChecker: false, recent: false };
+  assert.equal(extraSearchesAllowed({ ...base, relevantNonSocial: 2 }).run, true);
+  assert.equal(extraSearchesAllowed({ ...base, relevantNonSocial: 3, recent: true }).run, true);
+  const skipped = extraSearchesAllowed({ ...base, relevantNonSocial: 3, recent: true, hasFactChecker: true });
+  assert.equal(skipped.run, false);
+  assert.match(skipped.reason, /at least 3\) and a fact-checker source/);
+  assert.equal(extraSearchesAllowed({ ...base, relevantNonSocial: 5 }).run, false);
+  // The threshold is a setting
+  assert.equal(extraSearchesAllowed({ ...base, relevantNonSocial: 3, threshold: 4 }).run, true);
 });

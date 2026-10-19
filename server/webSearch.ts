@@ -212,3 +212,42 @@ export function verdictUnderSearchLimit(label: string, searchStatus: string | un
 export function skipSearchForOpinion(input: { isSocialPost: boolean; opinionOnly: boolean; saysWhatMediaShows: boolean; videoClaims: number }): boolean {
   return input.isSocialPost && input.opinionOnly && !input.saysWhatMediaShows && input.videoClaims === 0;
 }
+
+// ------------------------------------------------------------------------------
+// When the extra searches run
+// ------------------------------------------------------------------------------
+//
+// The first search, the caption search and the Fact Check API always run. The extra searches
+// (the news search, the Hindi or "fact check" second search and the mainstream fallback) run
+// only when what those found is thin: fewer than a threshold of relevant sources that are not
+// social media, or no fact-checker source for a claim about a recent event. Each extra search
+// also keeps its own condition, so this can only leave out searches, never add them.
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Whether a claim is about a recent event: its post was published within `recentDays` of
+ * `now`, or (with no post date) the date its text names ends within that time. With no date at
+ * all it counts as recent, so a missing date never costs a search that may be needed.
+ */
+export function isRecentClaim(input: { postedDay: string | null; claimWindowEnd: string | null; now: Date; recentDays: number }): boolean {
+  const day = input.postedDay ?? input.claimWindowEnd;
+  if (!day) return true;
+  const ms = Date.parse(`${day.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return true;
+  return input.now.getTime() - ms <= input.recentDays * DAY_MS;
+}
+
+/** Whether the extra searches may run, and why, after the first search, caption search and Fact Check API */
+export function extraSearchesAllowed(input: { relevantNonSocial: number; threshold: number; hasFactChecker: boolean; recent: boolean }): { run: boolean; reason: string } {
+  if (input.relevantNonSocial < input.threshold) {
+    return { run: true, reason: `${input.relevantNonSocial} relevant source(s) that are not social media, fewer than ${input.threshold}` };
+  }
+  if (!input.hasFactChecker && input.recent) {
+    return { run: true, reason: `${input.relevantNonSocial} relevant source(s), but no fact-checker source for a claim about a recent event` };
+  }
+  return {
+    run: false,
+    reason: `${input.relevantNonSocial} relevant source(s) that are not social media (at least ${input.threshold})${input.hasFactChecker ? " and a fact-checker source" : ", and the claim is not about a recent event"}`,
+  };
+}
