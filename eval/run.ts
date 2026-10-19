@@ -10,6 +10,15 @@
 //   npm run eval -- --compare=eval/results/2026-10-13_11-42.json   (also lists what changed since that run)
 //   npm run eval -- --compare=latest   (compares each item with its own most recent earlier result, from any file)
 //   npm run eval -- --sightengine   (allow a server that sends media to Sightengine)
+//   npm run eval -- --only=real --record   (also saves each item's raw search, fact-check and page-read
+//                                           answers to eval/results/tapes/<run>/<id>.json)
+//   npm run eval -- --replay=eval/results/2026-10-19_10-00.json   (runs the items of that recorded run
+//                                           again on their saved answers: no search, fact-check or page-read call)
+//
+// Use --replay to test a prompt or rule change. It needs the server started with
+// EVAL_TAPES_ENABLED=true, and so does --record. A replay still reads the post and asks the
+// query writer and the models live: when the query writer writes a different query, that search
+// is not on the tape and comes back empty, and the run lists it under "not on the tape".
 //
 // The server is expected to run with SIGHTENGINE_DISABLED=true, so an evaluation does not spend
 // the Sightengine allowance the live site shares. Unless --sightengine is given, the run stops
@@ -54,7 +63,11 @@ const MAX_PROVIDER_FAILURES = 3;
 // on purpose: declining to rate a claim with no retrieved evidence is how the app answers.
 const FAILED_FALLBACKS = ["all_providers_failed", "no_providers_configured", "server_error", "vision_models_unavailable"];
 // Server log lines worth keeping with an item (search query, providers used, model attempts)
-const LOG_LINE = /^\[(Cascade|Search|FactCheck|Evidence|Unfurl|Tier [^\]]*)\]/;
+const LOG_LINE = /^\[(Cascade|Search|FactCheck|Evidence|Unfurl|Speech|Tape|Tier [^\]]*)\]/;
+// A real Tavily call, and a real SerpAPI call, as the server logs them (a cache hit or a replay is neither)
+const TAVILY_CALL_IN_LOG = /^\[Search\] Tavily .*request \d+ since the server started/;
+const SERPAPI_CALL_IN_LOG = /^\[Search\] SerpAPI request (returned|failed|cancelled)/;
+const TAPE_DIR = path.join("eval", "results", "tapes");
 
 interface ClaimItem {
   id: string;
@@ -147,6 +160,13 @@ interface ItemResult {
   image_sent_to_model: boolean | null;
   // How many video frames the answering model was sent; null unless it was sent frames
   frames_sent_to_model: number | null;
+  // Real search calls the server made for this item, counted from its log; null without the log
+  search_calls: { tavily: number; serpapi: number } | null;
+  // The tape this item was recorded to or replayed from, and the replay's calls not on it
+  tape: string | null;
+  tape_misses: string[] | null;
+  // Searches a replay answered with a recorded search of a slightly different query
+  tape_approximate: string[] | null;
   // The response's visual_notes (what the query writer was told about the post's media), as sent
   visual_notes: unknown;
   server_log: string[] | null;
@@ -164,16 +184,28 @@ function readArgs(argv: string[]) {
     delaySeconds: DEFAULT_DELAY_SECONDS,
     compare: null as string | null,
     sightengine: false,
+    record: false,
+    replay: null as string | null,
   };
   for (const arg of argv) {
     if (arg === "--sightengine") {
       args.sightengine = true;
       continue;
     }
-    const match = arg.match(/^--(only|limit|delay|compare)=(.+)$/);
-    if (!match) fail(`Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest"> or --sightengine.`);
+    if (arg === "--record") {
+      args.record = true;
+      continue;
+    }
+    const match = arg.match(/^--(only|limit|delay|compare|replay)=(.+)$/);
+    if (!match)
+      fail(
+        `Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest">, ` +
+          `--record, --replay=<results file of a recorded run> or --sightengine.`
+      );
     const [, name, value] = match;
-    if (name === "compare") {
+    if (name === "replay") {
+      args.replay = value.trim();
+    } else if (name === "compare") {
       args.compare = value.trim();
     } else if (name === "only") {
       args.only = value.split(",").map((id) => id.trim()).filter(Boolean);
@@ -472,6 +504,10 @@ function blankResult(item: ClaimItem): ItemResult {
     frames_sent_to_model: null,
     visual_notes: null,
     server_log: null,
+    search_calls: null,
+    tape: null,
+    tape_misses: null,
+    tape_approximate: null,
   };
 }
 
@@ -480,8 +516,10 @@ async function runItemNotSent(item: ClaimItem): Promise<ItemResult> {
   return blankResult(item);
 }
 
-async function runItem(item: ClaimItem): Promise<ItemResult> {
+// tape: the tape's name under eval/results/tapes, and whether to record to it or replay from it
+async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name: string } | null = null): Promise<ItemResult> {
   const result = blankResult(item);
+  if (tape) result.tape = path.join(TAPE_DIR, tape.name);
 
   // /api/verify reads claim_text for a typed claim and url for a link
   const body = item.input_type === "url" ? { url: item.input } : { claim_text: item.input };
@@ -492,7 +530,11 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
   try {
     const resp = await fetch(`${BASE_URL}/api/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...AUTH_HEADERS },
+      headers: {
+        "Content-Type": "application/json",
+        ...AUTH_HEADERS,
+        ...(tape ? { [tape.mode === "record" ? "X-Eval-Record" : "X-Eval-Replay"]: tape.name } : {}),
+      },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -525,6 +567,9 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
 
   const logText = logTextSince(logOffset);
   result.server_log = logText === null ? null : logText.split("\n").map((line) => line.trim()).filter((line) => LOG_LINE.test(line));
+  result.search_calls = result.server_log
+    ? { tavily: result.server_log.filter((l) => TAVILY_CALL_IN_LOG.test(l)).length, serpapi: result.server_log.filter((l) => SERPAPI_CALL_IN_LOG.test(l)).length }
+    : null;
   const queryInLog = logText?.match(QUERY_IN_LOG)?.[1];
   if (queryInLog !== undefined) {
     result.search_query = queryInLog;
@@ -535,6 +580,10 @@ async function runItem(item: ClaimItem): Promise<ItemResult> {
 
   if (!json) return result;
 
+  if (tape) {
+    result.tape_misses = Array.isArray(json.eval_tape?.misses) ? json.eval_tape.misses.map(String) : null;
+    result.tape_approximate = Array.isArray(json.eval_tape?.approximate) ? json.eval_tape.approximate.map(String) : null;
+  }
   const verdict = json.data?.overall_verdict;
   result.verdict_label = textOrNull(verdict?.verdict_label);
   result.confidence = numberOrNull(verdict?.confidence_score);
@@ -707,6 +756,17 @@ function summarize(results: ItemResult[]) {
       checked: scriptChecked.length,
       differs_ids: scriptChecked.filter((r) => !r.script_match).map((r) => r.id),
     },
+    // Real search calls, counted from the server log (null when no item had its log)
+    search_calls: results.some((r) => r.search_calls)
+      ? {
+          tavily: results.reduce((n, r) => n + (r.search_calls?.tavily ?? 0), 0),
+          serpapi: results.reduce((n, r) => n + (r.search_calls?.serpapi ?? 0), 0),
+          by_item: Object.fromEntries(results.map((r) => [r.id, r.search_calls])),
+        }
+      : null,
+    // A replay's calls that were not on the tape, by item
+    tape_misses: Object.fromEntries(results.filter((r) => r.tape_misses && r.tape_misses.length > 0).map((r) => [r.id, r.tape_misses])),
+    tape_approximate: Object.fromEntries(results.filter((r) => r.tape_approximate && r.tape_approximate.length > 0).map((r) => [r.id, r.tape_approximate])),
     search_query: {
       captured: results.filter((r) => r.search_query !== null).length,
       no_search_run_ids: results.filter((r) => r.search_query_source === "no search was run").map((r) => r.id),
@@ -761,6 +821,20 @@ function printSummary(summary: ReturnType<typeof summarize>) {
     `Reply in the claim's script (report only): ${script.checked > 0 ? `${script.same}/${script.checked}` : "none checked"}` +
       (script.differs_ids.length > 0 ? `; differs for ${script.differs_ids.join(", ")}` : "")
   );
+  if (summary.search_calls) {
+    const per = Object.entries(summary.search_calls.by_item)
+      .map(([id, c]) => `${id} ${c ? `${c.tavily}${c.serpapi ? `+${c.serpapi}S` : ""}` : "?"}`)
+      .join(", ");
+    console.log(`Search calls:        ${summary.search_calls.tavily} Tavily, ${summary.search_calls.serpapi} SerpAPI (per item, Tavily[+SerpAPI]: ${per})`);
+  }
+  const approximate = Object.entries(summary.tape_approximate);
+  if (approximate.length > 0) {
+    console.log(`Matched approximately (query worded differently on replay): ${approximate.map(([id, keys]) => `${id}: ${(keys as string[]).join(" | ")}`).join("; ")}`);
+  }
+  const misses = Object.entries(summary.tape_misses);
+  if (misses.length > 0) {
+    console.log(`Not on the tape:     ${misses.map(([id, keys]) => `${id}: ${(keys as string[]).join(" | ")}`).join("; ")}`);
+  }
   const query = summary.search_query;
   console.log(
     `Search query captured: ${query.captured}/${summary.items}` +
@@ -785,9 +859,29 @@ function fileStamp(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`;
 }
 
+// The tape of each item of a recorded run, by id, from that run's results file
+function loadReplayTapes(file: string): Map<string, string> {
+  let items: any;
+  try {
+    items = JSON.parse(fs.readFileSync(file, "utf8")).items;
+  } catch (e: any) {
+    fail(`Could not read the results file given to --replay (${file}): ${e.message}`);
+  }
+  const tapes = new Map<string, string>();
+  for (const item of Array.isArray(items) ? items : []) {
+    if (typeof item?.id === "string" && typeof item?.tape === "string" && fs.existsSync(item.tape)) tapes.set(item.id, path.relative(TAPE_DIR, item.tape));
+  }
+  if (tapes.size === 0) fail(`${file} holds no item with a saved tape. Record a run with --record first.`);
+  return tapes;
+}
+
 async function main() {
   const args = readArgs(process.argv.slice(2));
-  const items = loadItems(args.only, args.limit);
+  if (args.record && args.replay) fail("Use --record or --replay, not both.");
+  const replayTapes = args.replay ? loadReplayTapes(args.replay) : null;
+  // A replay runs the items that run recorded, or those of them --only names
+  const items = loadItems(args.only, args.limit).filter((item) => !replayTapes || replayTapes.has(item.id));
+  if (items.length === 0) fail("No item to run: none of the items chosen has a tape in the replayed run.");
   // Read before anything is sent, so a wrong path stops the run before it uses any quota
   const earlier = args.compare === "latest" ? loadLatestResults() : args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
@@ -798,6 +892,10 @@ async function main() {
       "The server sends media to Sightengine, whose allowance the live site shares. Restart it with " +
         "SIGHTENGINE_DISABLED=true, or run this again with --sightengine to spend it on purpose."
     );
+  }
+
+  if ((args.record || args.replay) && engine?.eval_tapes !== true) {
+    fail("--record and --replay need the server started with EVAL_TAPES_ENABLED=true (GET /api/engine says it is off).");
   }
 
   const startedAt = new Date();
@@ -818,7 +916,14 @@ async function main() {
           finished_at: finished ? new Date().toISOString() : null,
           base_url: BASE_URL,
           claims_file: CLAIMS_FILE,
-          options: { only: args.only, limit: args.limit, delay_seconds: args.delaySeconds, request_timeout_seconds: REQUEST_TIMEOUT_MS / 1000 },
+          options: {
+            only: args.only,
+            limit: args.limit,
+            delay_seconds: args.delaySeconds,
+            request_timeout_seconds: REQUEST_TIMEOUT_MS / 1000,
+            record: args.record,
+            replay: args.replay,
+          },
           health,
           engine,
           items_planned: items.length,
@@ -833,7 +938,10 @@ async function main() {
       )
     );
 
-  console.log(`Server is up at ${BASE_URL}. Running ${items.length} item(s), ${args.delaySeconds}s apart.`);
+  console.log(
+    `Server is up at ${BASE_URL}. Running ${items.length} item(s), ${args.delaySeconds}s apart` +
+      `${args.record ? ", recording their searches" : args.replay ? `, replaying the searches recorded in ${args.replay}` : ""}.`
+  );
   if (!engine) console.log("Note: GET /api/engine did not answer, so the server's configuration is not recorded.");
   else if (engine.sightengine_configured === true) console.log("Note: --sightengine is set and the server sends media to Sightengine.");
   else if (engine.force_tier) console.log(`Note: the server has FORCE_TIER=${engine.force_tier} set, so earlier tiers are skipped.`);
@@ -846,7 +954,12 @@ async function main() {
     // answers (or would answer) is retried once after a short wait
     const attempt = async (): Promise<ItemResult> => {
       const problem = await ourServerProblem();
-      if (!problem) return runItem(item);
+      const tape = args.record
+        ? { mode: "record" as const, name: `${path.basename(resultsFile, ".json")}/${item.id}.json` }
+        : replayTapes
+        ? { mode: "replay" as const, name: replayTapes.get(item.id)! }
+        : null;
+      if (!problem) return runItem(item, tape);
       const skipped = await runItemNotSent(item);
       skipped.result = "wrong_server";
       skipped.error = problem;

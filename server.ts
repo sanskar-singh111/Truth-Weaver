@@ -46,7 +46,8 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./serv
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { createMonthlyCounter } from "./server/monthlyCount";
-import { createSearchCache, searchCacheKey } from "./server/searchCache";
+import { createSearchCache, normalizeQuery, searchCacheKey } from "./server/searchCache";
+import { emptyTape, readTape, runWithTape, taped, tapedModel, tapePath, writeTape, type Tape } from "./server/evalTape";
 import {
   createSearchQuota,
   extraSearchesAllowed,
@@ -911,6 +912,9 @@ let tavilyRequestCount = 0;
 // Tavily and SerpAPI answers for 24 hours, by normalized query (see server/searchCache.ts). A
 // hit spends no credit and is not counted below.
 const searchCache = createSearchCache();
+// Lets the eval runner record and replay a request's searches (see server/evalTape.ts). For
+// local evaluation only: it reads and writes files under eval/results/tapes.
+const EVAL_TAPES_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.EVAL_TAPES_ENABLED ?? "").trim()) && !process.env.RENDER;
 // Successful Tavily requests this UTC month, saved next to the daily verification count. When it
 // reaches TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, a video's extra searches are skipped.
 const tavilyMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "tavily-usage.json"));
@@ -991,7 +995,17 @@ interface SearchOutcome {
   quotaUsedUp?: boolean;
 }
 
-async function runTavilySearch(
+// A Tavily search through the evaluation tape (see server/evalTape.ts): recorded or replayed
+// when the eval runner asks, else simply run
+function runTavilySearch(query: string, maxResults: number, deadlineAt: number, cancel: AbortSignal, options: { news?: NewsWindow; includeDomains?: string[] } = {}): Promise<SearchOutcome> {
+  return taped(
+    `search|${searchCacheKey("Tavily", query, { maxResults, news: options.news, includeDomains: options.includeDomains })}`,
+    () => runTavilySearchLive(query, maxResults, deadlineAt, cancel, options),
+    () => ({ results: [], error: "not on the replay tape" })
+  );
+}
+
+async function runTavilySearchLive(
   query: string,
   maxResults: number,
   deadlineAt: number,
@@ -1102,7 +1116,16 @@ async function runTavilySearch(
   return { results: [], error: lastError };
 }
 
-async function runSerpApiSearch(
+// A SerpAPI search through the evaluation tape (see runTavilySearch)
+function runSerpApiSearch(query: string, maxResults: number, deadlineAt: number, cancel: AbortSignal): Promise<SearchOutcome> {
+  return taped(
+    `search|${searchCacheKey("SerpAPI", query, { maxResults })}`,
+    () => runSerpApiSearchLive(query, maxResults, deadlineAt, cancel),
+    () => ({ results: [], error: "not on the replay tape" })
+  );
+}
+
+async function runSerpApiSearchLive(
   query: string,
   maxResults: number,
   deadlineAt: number,
@@ -1163,6 +1186,7 @@ async function runSerpApiSearch(
           };
         });
         searchCache.set(cacheKey, mapped);
+        console.log(`[Search] SerpAPI request returned ${mapped.length} result(s) for "${clipText(query, 80)}".`);
         return { results: mapped, error: null };
       } else if (resp.status === 429 && isQuotaError("SerpAPI", resp.status, await resp.text().catch(() => ""))) {
         searchQuota.markUsedUp("SerpAPI", "SerpAPI answered HTTP 429: the account has run out of searches");
@@ -1176,12 +1200,16 @@ async function runSerpApiSearch(
       }
     } catch (ex: any) {
       // Dropped by the caller because the other provider answered first: not a fault of this key
-      if (cancel.aborted) return { results: [], error: "cancelled" };
+      if (cancel.aborted) {
+        console.log(`[Search] SerpAPI request cancelled for "${clipText(query, 80)}".`);
+        return { results: [], error: "cancelled" };
+      }
       lastError = ex?.name === "TimeoutError" ? `timed out after ${(timeoutMs / 1000).toFixed(1)}s` : ex?.message || "fetch error";
       attempts++;
     }
   }
 
+  if (lastError !== "no attempt was made") console.log(`[Search] SerpAPI request failed for "${clipText(query, 80)}": ${lastError}.`);
   return { results: [], error: lastError };
 }
 
@@ -1357,7 +1385,12 @@ const PAGE_READ_MAX_BYTES = 1024 * 1024;
 const PAGE_EXCERPT_MAX_CHARS = 600;
 
 // Up to PAGE_READ_MAX_BYTES of a page's HTML, through safeFetch (a search result's URL is not ours)
-async function readPageHtml(url: string, timeoutMs: number): Promise<{ html: string; bytes: number; cut: boolean } | { error: string }> {
+// A page read through the evaluation tape (see runTavilySearch)
+function readPageHtml(url: string, timeoutMs: number): Promise<{ html: string; bytes: number; cut: boolean } | { error: string }> {
+  return taped(`page|${url}`, () => readPageHtmlLive(url, timeoutMs), () => ({ error: "not on the replay tape" }));
+}
+
+async function readPageHtmlLive(url: string, timeoutMs: number): Promise<{ html: string; bytes: number; cut: boolean } | { error: string }> {
   if (timeoutMs <= 0) return { error: "no time left" };
   try {
     const resp = await safeFetch(url, { headers: BROWSER_PAGE_HEADERS, signal: AbortSignal.timeout(timeoutMs) });
@@ -1495,7 +1528,17 @@ export interface FactCheckLookup {
  * Returns only entries the API returned. A failed or skipped lookup is reported as such,
  * never as "none found".
  */
-async function lookupPublishedFactChecks(claimText: string, timeoutMs: number): Promise<FactCheckLookup> {
+// A Fact Check API lookup through the evaluation tape (see runTavilySearch)
+function lookupPublishedFactChecks(claimText: string, timeoutMs: number): Promise<FactCheckLookup> {
+  return taped(`factcheck|${normalizeQuery(claimText)}`, () => lookupPublishedFactChecksLive(claimText, timeoutMs), () => ({
+    status: "error" as const,
+    query: claimText,
+    error: "not on the replay tape",
+    items: [],
+  }));
+}
+
+async function lookupPublishedFactChecksLive(claimText: string, timeoutMs: number): Promise<FactCheckLookup> {
   if (!GOOGLE_FACTCHECK_API_KEY) {
     return { status: "not_configured", query: null, error: null, items: [] };
   }
@@ -2736,7 +2779,18 @@ function transcriptionUnavailableReason(): string | null {
  * Sends the audio to Groq's speech-to-text with segment timestamps and puts the transcript and
  * the rate limits Groq reported on `stage.result`. A failure sets the result to "failed".
  */
+// The transcription through the evaluation tape (see askQuickModel), keyed by the audio itself
 async function transcribeAudio(audio: { path: string; bytes: number; mime: string }, stage: SpeechStage): Promise<void> {
+  const key = `model|transcribe|${sha256(await fs.promises.readFile(audio.path))}`;
+  const outcome = await tapedModel(key, async () => {
+    await transcribeAudioLive(audio, stage);
+    const r = stage.result;
+    return { transcript: r.transcript, groq_limits: r.groq_limits, status: r.status, reason: r.reason };
+  });
+  Object.assign(stage.result, outcome);
+}
+
+async function transcribeAudioLive(audio: { path: string; bytes: number; mime: string }, stage: SpeechStage): Promise<void> {
   const result = stage.result;
   stage.step = "transcribing the speech";
   if (audio.bytes > TRANSCRIBE_MAX_BYTES) {
@@ -4806,7 +4860,23 @@ type QuickModelReply = { who: string; text: string; detail?: string } | { who: s
  * takes longer than QUICK_MODEL_TIMEOUT_MS, or no usable key comes back as `error` (with
  * `who` null when there was no model to ask).
  */
-async function askQuickModel(
+const sha256 = (...parts: Array<string | Buffer>) => {
+  const hash = crypto.createHash("sha256");
+  for (const part of parts) hash.update(part).update("\u0000");
+  return hash.digest("hex");
+};
+
+// A quick-model call through the evaluation tape (see tapedModel in server/evalTape.ts), so a
+// replay writes the same queries and picks the same claims as the recorded run
+function askQuickModel(
+  instruction: string,
+  input: string,
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean }
+): Promise<QuickModelReply> {
+  return tapedModel(`model|quick|${sha256(instruction, input, JSON.stringify({ ...options, timeoutMs: undefined }))}`, () => askQuickModelLive(instruction, input, options));
+}
+
+async function askQuickModelLive(
   instruction: string,
   input: string,
   options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean }
@@ -5124,7 +5194,17 @@ export interface VisualNotes {
  * Notes on what `images` show, from VISUAL_NOTES_MODEL. Never throws: a failed or late call,
  * or an answer without usable notes, comes back with status "failed".
  */
-async function writeVisualNotes(
+// The visual notes through the evaluation tape (see askQuickModel)
+function writeVisualNotes(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[] = []
+): Promise<VisualNotes> {
+  const key = `model|notes|${sha256(media, claimFrameIds.join(","), ...images.flatMap((i) => [i.label, i.buffer]))}`;
+  return tapedModel(key, () => writeVisualNotesLive(images, media, claimFrameIds));
+}
+
+async function writeVisualNotesLive(
   images: Array<{ buffer: Buffer; mime: string; label: string }>,
   media: VisualNotes["media"],
   claimFrameIds: string[] = []
@@ -7088,6 +7168,8 @@ async function startServer() {
       // This server's Tavily searches this month, the limit for video searches, and what
       // Tavily's own usage endpoint reported at start (null when it was not read)
       tavily_month: { ...tavilyMonth.get(), video_search_limit: TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, tavily_reported: tavilyReportedUsage },
+      // true when the eval runner may record and replay searches (EVAL_TAPES_ENABLED)
+      eval_tapes: EVAL_TAPES_ENABLED,
       // Search answers kept for 24 hours (see server/searchCache.ts)
       search_cache: { entries: searchCache.size(), bytes: searchCache.bytes(), ...searchCache.stats() },
     });
@@ -7263,14 +7345,30 @@ async function startServer() {
           });
         }
 
-        const result = await verifyClaimCascade(
-          claimText,
-          targetUrl,
-          isMedia,
-          req.file?.buffer,
-          req.file?.mimetype,
-          req.file?.originalname
-        );
+        const verify = () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname);
+        // The eval runner may ask for this request's searches to be recorded to a tape, or played
+        // back from one (see server/evalTape.ts); only with EVAL_TAPES_ENABLED
+        const recordTo = EVAL_TAPES_ENABLED ? req.get("x-eval-record") : undefined;
+        const replayFrom = EVAL_TAPES_ENABLED ? req.get("x-eval-replay") : undefined;
+        if (recordTo || replayFrom) {
+          const file = tapePath(process.cwd(), recordTo ?? replayFrom);
+          if (!file) return res.status(400).json({ detail: "The tape must be a .json file under eval/results/tapes." });
+          const tape: Tape | null = recordTo ? emptyTape() : readTape(file);
+          if (!tape) return res.status(400).json({ detail: `The tape ${replayFrom} could not be read.` });
+          const mode = recordTo ? "record" : "replay";
+          const run = await runWithTape(mode, tape, verify);
+          if (mode === "record") writeTape(file, tape);
+          console.log(
+            `[Tape] ${mode === "record" ? `Recorded ${run.calls} call(s) to` : `Replayed ${run.calls} call(s) from`} ${path.relative(process.cwd(), file)}` +
+              `${run.approximate.length > 0 ? `; ${run.approximate.length} matched approximately: ${run.approximate.join(" | ")}` : ""}` +
+              `${run.misses.length > 0 ? `; ${run.misses.length} not on the tape: ${run.misses.join(" | ")}` : ""}.`
+          );
+          return res.json({
+            ...run.value,
+            eval_tape: { mode, file: path.relative(process.cwd(), file), calls: run.calls, misses: run.misses, approximate: run.approximate },
+          });
+        }
+        const result = await verify();
         return res.json(result);
       } catch (err: any) {
         console.error("[Server Error]", err);
