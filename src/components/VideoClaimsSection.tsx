@@ -132,7 +132,7 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
           {claim.names
             .map(
               (n) =>
-                `${n.name} (${n.from === "line" ? "said in this line" : n.from === "context" ? "from the lines before" : n.from === "screen" ? "on screen" : n.from === "post" ? "in the post's text" : "not said nearby"})`
+                `${n.name} (${n.from === "line" ? "said in this line" : n.from === "before" ? "said just before" : n.from === "context" ? "from context: elsewhere in the video, on screen or in the post" : "said nowhere"})`
             )
             .join(", ")}
         </p>

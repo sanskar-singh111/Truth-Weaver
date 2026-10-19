@@ -13,6 +13,7 @@ import {
   describeGroqLimits,
   formatClock,
   namesInClaim,
+  namesOnScreen,
   readClaimScreens,
   readGroqLimits,
   readPickedClaims,
@@ -392,10 +393,10 @@ test("a number the two transcripts heard differently is unclear, and the claim i
   assert.match(rated.verdict_note ?? "", /The spoken number is unclear in the audio/);
 });
 
-test("namesInClaim finds places, people and organisations, not sentence words, months or general terms", () => {
+test("namesInClaim finds places, people and organisations, not sentence words, months, groups or general terms", () => {
   assert.deepEqual(namesInClaim("The Rivermouth Dam in Valley State cost 9 lakh crore."), ["Rivermouth Dam", "Valley State"]);
   assert.deepEqual(namesInClaim("Mayor Quill said in March that GDP grew."), ["Mayor Quill"]);
-  assert.deepEqual(namesInClaim("About 14 crore people were affected."), []);
+  assert.deepEqual(namesInClaim("About 14 crore Indians had their voting rights taken."), []);
   assert.deepEqual(namesInClaim("The Hilltop Council of Valley State met.", ["Hilltop Council"]), ["Hilltop Council of Valley State"]);
 });
 
@@ -403,47 +404,70 @@ const NAMES_BASE = {
   named: [] as Array<{ name: string; written: string }>,
   line: "",
   before: [] as string[],
+  elsewhere: [] as string[],
   screen: "",
   post: "",
 };
 
-test("a name said in the claim's line, written in another script, is found there", () => {
-  const out = checkClaimNames({
-    ...NAMES_BASE,
-    claim: "Valley State got 9 lakh crore.",
-    named: [{ name: "Valley State", written: "वैली स्टेट" }],
-    line: "वैली स्टेट को नौ लाख करोड़ मिले",
-  });
-  assert.deepEqual(out.names, [{ name: "Valley State", from: "line" }]);
+test("level 1: a name in the claim's line, spelled differently or in another script, is fine", () => {
+  const out = checkClaimNames({ ...NAMES_BASE, claim: "West Bengal got 17,000 crore.", line: "यार वेस्ट बंगॉल को 17,000 करोड मिले" });
+  assert.deepEqual(out.names, [{ name: "West Bengal", from: "line" }]);
   assert.deepEqual(out.uncertain, []);
-  assert.equal(out.claim, "Valley State got 9 lakh crore.");
+  assert.equal(out.claim, "West Bengal got 17,000 crore.");
 });
 
-test("a name from the 3 lines before is marked in the claim as from context", () => {
+test("level 1: a name in the 3 lines before is fine and not marked", () => {
+  const out = checkClaimNames({ ...NAMES_BASE, claim: "Valley State spends 40,000 crore.", line: "lekin kharch sirf 40,000 crore hai", before: ["Valley State ka budget bada hai"] });
+  assert.deepEqual(out.names, [{ name: "Valley State", from: "before" }]);
+  assert.deepEqual(out.uncertain, []);
+  assert.equal(out.claim, "Valley State spends 40,000 crore.");
+});
+
+test("level 2: a name found elsewhere, on screen or in the post is marked from context and does not block", () => {
+  const elsewhere = checkClaimNames({ ...NAMES_BASE, claim: "Valley State got 9 lakh crore.", line: "us rajya ko nau lakh crore mile", elsewhere: ["Valley State ki kahani"] });
+  assert.deepEqual(elsewhere.names, [{ name: "Valley State", from: "context" }]);
+  assert.equal(elsewhere.claim, "Valley State (from context) got 9 lakh crore.");
+  assert.deepEqual(elsewhere.uncertain, []);
+  const post = checkClaimNames({ ...NAMES_BASE, claim: "Mayor Quill opened the dam.", line: "the mayor opened the dam", post: "Watch Mayor Quill at the dam" });
+  assert.deepEqual(post.names, [{ name: "Mayor Quill", from: "context" }]);
+  const screen = checkClaimNames({ ...NAMES_BASE, claim: "Hilltop Council approved the dam.", line: "the council approved the dam", screen: "Hilltop Council meets on Monday" });
+  assert.deepEqual(screen.names, [{ name: "Hilltop Council", from: "context" }]);
+  assert.deepEqual(screen.uncertain, []);
+});
+
+test("level 3: a name said nowhere means the claim cannot be decisive", () => {
+  const out = checkClaimNames({ ...NAMES_BASE, claim: "Coastline Province gives land for 99 paise.", line: "states give land for 99 paise", before: ["the budget is small"] });
+  assert.deepEqual(out.names, [{ name: "Coastline Province", from: null }]);
+  assert.match(out.uncertain[0], /names "Coastline Province", which neither the transcript/);
+});
+
+test("a name taken from the lines before is uncertain when the screen names someone else and the line no one", () => {
+  // The lines before speak of one state; the claim's line of states in general; the screen of another
   const out = checkClaimNames({
     ...NAMES_BASE,
     claim: "Valley State gives land for 99 paise.",
-    line: "states give land for 99 paise",
-    before: ["the Valley State budget is small", "its spending is low"],
+    line: "ab states itni competitive hain ki 99 paise mein zameen de rahi hain",
+    before: ["Valley State ka budget 4 lakh crore hai", "Valley State mein kharch kam hai"],
+    screen: "What is driving Coastline Province's rise as an investment hub",
   });
-  assert.deepEqual(out.names, [{ name: "Valley State", from: "context" }]);
-  assert.equal(out.claim, "Valley State (from context) gives land for 99 paise.");
-  assert.deepEqual(out.uncertain, []);
+  assert.deepEqual(out.names, [{ name: "Valley State", from: "before" }]);
+  assert.match(out.uncertain[0], /takes "Valley State" from the lines before, but its own line names no one, and the screen at that moment names "Coastline Province/);
+  // The same screen with the name said in the claim's own line raises nothing
+  const said = checkClaimNames({ ...NAMES_BASE, claim: "Valley State gives land for 99 paise.", line: "Valley State 99 paise mein zameen de rahi hai", screen: "Coastline Province rises" });
+  assert.deepEqual(said.uncertain, []);
 });
 
-test("a name on screen or in the post counts; one said nowhere makes the claim uncertain", () => {
-  const screen = checkClaimNames({ ...NAMES_BASE, claim: "Hilltop Council approved the dam.", line: "the council approved the dam", screen: "Hilltop Council meets on Monday" });
-  assert.deepEqual(screen.names, [{ name: "Hilltop Council", from: "screen" }]);
-  const post = checkClaimNames({ ...NAMES_BASE, claim: "Mayor Quill opened the dam.", line: "the mayor opened the dam", post: "Watch Mayor Quill at the dam" });
-  assert.deepEqual(post.names, [{ name: "Mayor Quill", from: "post" }]);
-  const nowhere = checkClaimNames({ ...NAMES_BASE, claim: "Coastline Province gives land for 99 paise.", line: "states give land for 99 paise", before: ["the budget is small"] });
-  assert.deepEqual(nowhere.names, [{ name: "Coastline Province", from: null }]);
-  assert.match(nowhere.uncertain[0], /names "Coastline Province", which neither its line/);
-});
-
-test("a claim that leaves open who or what \"it\" is cannot be decisive; a line-itself claim is not checked", () => {
+test("a claim that opens with \"it\" or \"its\" is uncertain; a pronoun later in the claim is not; a line-itself claim is not checked", () => {
   const open = checkClaimNames({ ...NAMES_BASE, claim: "Its budget is 4 lakh crore.", line: "iska budget 4 lakh crore hai" });
   assert.match(open.uncertain[0], /not clear who or what "Its" refers to/);
+  const later = checkClaimNames({ ...NAMES_BASE, claim: "About 14 crore Indians had their voting rights taken.", line: "14 crore bharatiyon ke voting rights chhine gaye" });
+  assert.deepEqual(later.uncertain, []);
   const line = "वैली स्टेट को नौ लाख करोड़ मिले";
   assert.deepEqual(checkClaimNames({ ...NAMES_BASE, claim: line, line }), { claim: line, names: [], uncertain: [] });
+});
+
+test("namesOnScreen skips sentence-start words, and gives none for Title Case text", () => {
+  assert.deepEqual(namesOnScreen("What is driving Coastline Province's rise as an investment hub"), ["Coastline Province"]);
+  assert.deepEqual(namesOnScreen("Half Of The Money Went To Two States This Year"), []);
+  assert.deepEqual(namesOnScreen("Ministers in Valley State and Hilltop Province came under fire."), ["Valley State", "Hilltop Province"]);
 });

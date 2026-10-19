@@ -5850,7 +5850,9 @@ async function verifyClaimCascade(
         named: claim.named,
         line: claim.transcript_line,
         before: segments.slice(Math.max(0, claim.segment - 3), claim.segment).map((x) => x.text),
-        screen: claim.screen ? [claim.screen.headline, claim.screen.outlet, claim.screen.slide_text].filter(Boolean).join(" ") : "",
+        elsewhere: segments.filter((_x, i) => i < claim.segment - 3 || i > claim.segment).map((x) => x.text),
+        // The headline and slide text, not the outlet's name, which names no one in the claim
+        screen: claim.screen ? [claim.screen.headline, claim.screen.slide_text].filter(Boolean).join(" ") : "",
         post: unfurled?.verbatimContent ?? userText,
       });
       claim.claim = named.claim;
@@ -5858,7 +5860,7 @@ async function verifyClaimCascade(
       claim.uncertain.push(...named.uncertain);
       if (named.names.length > 0 || named.uncertain.length > 0) {
         console.log(
-          `[Speech] ${claim.id} names: ${named.names.map((n) => `${n.name} (${n.from ?? "said nowhere nearby"})`).join(", ") || "none"}` +
+          `[Speech] ${claim.id} names: ${named.names.map((n) => `${n.name} (${n.from ?? "said nowhere"})`).join(", ") || "none"}` +
             `${named.uncertain.length > 0 ? `; uncertain: ${named.uncertain.join(" ")}` : ""}.`
         );
       }
@@ -6328,7 +6330,7 @@ async function verifyClaimCascade(
         `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
         (claim.names && claim.names.length > 0
           ? `  Names, and where the speaker said them: ${claim.names
-              .map((n) => `${n.name} (${n.from === "line" ? "in this line" : n.from === "context" ? "only in the 3 lines before: rate what this line itself says" : n.from === "screen" ? "on screen" : n.from === "post" ? "in the post's text" : "nowhere nearby"})`)
+              .map((n) => `${n.name} (${n.from === "line" ? "in this line" : n.from === "before" ? "in the 3 lines before; rate what this line itself says" : n.from === "context" ? "elsewhere in the video or the post, not near this line: rate what this line itself says" : "said nowhere"})`)
               .join("; ")}\n`
           : "") +
         (claim.uncertain.length > 0 ? `  Uncertain, found by a check in code (this claim cannot be rated Supported, Contradicted or Misleading): ${claim.uncertain.join(" ")}\n` : "") +

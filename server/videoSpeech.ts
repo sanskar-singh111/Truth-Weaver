@@ -4,7 +4,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
-import { containsWord } from "./relevance";
+import { sameName, textHasName } from "./nameMatch";
 import { checkClaimNumbers, compareNumbers, parseNumbers, queryWithNumbers, sameNumber, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
@@ -584,9 +584,9 @@ export function unclearNumbers(claim: { claim: string; start: number; end: numbe
 
 export interface NameSource {
   name: string;
-  // Where it was found: the claim's own line, the 3 lines before it ("context"), the text on
-  // screen at its frame, the post's text, or nowhere (null)
-  from: "line" | "context" | "screen" | "post" | null;
+  // Where it was found: the claim's own line, the 3 lines before it, elsewhere ("context": the
+  // rest of the transcript, the text on screen at its frame, or the post's text), or nowhere (null)
+  from: "line" | "before" | "context" | null;
 }
 
 // Capitalised words that start a sentence or describe, not name: never checked as names
@@ -594,16 +594,20 @@ const NOT_NAMES = new Set(
   (
     "the a an this that these those it its he she they there here his her their about approximately around over some many most " +
     "in on at by since for from with after before during under every all each only nearly almost more less no not also but and or " +
-    "january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday"
+    "january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday " +
+    // Groups of people, not the name of a place, person or organisation
+    "indian indians pakistani pakistanis bangladeshi bangladeshis nepali nepalis chinese american americans british " +
+    "hindu hindus muslim muslims sikh sikhs christian christians"
   ).split(" ")
 );
 // Abbreviations of general terms, which are not names of anyone or anything in particular
 const TERM_ABBREVIATIONS = new Set(["FDI", "GDP", "GSDP", "GST", "CEO", "CM", "PM", "MLA", "MP", "IT", "TV", "AI", "OK", "NRI", "PSU", "PPP", "YOY"]);
 
 /**
- * The names in an English claim: runs of capitalised words ("West Bengal", "Sheikh Hasina") and
- * abbreviations in capitals ("ECI"), without sentence-start words such as "The" or months, and
- * without abbreviations of general terms such as "GDP". The picker's own list adds any it found.
+ * The names in an English text: runs of capitalised words ("West Bengal", "Sheikh Hasina") and
+ * abbreviations in capitals ("ECI"), without sentence-start words such as "The", months, groups
+ * of people ("Indians"), or abbreviations of general terms ("GDP"). The picker's own list adds
+ * any it found that is not already part of a longer one.
  */
 export function namesInClaim(claim: string, listed: string[] = []): string[] {
   const found: string[] = [];
@@ -613,52 +617,87 @@ export function namesInClaim(claim: string, listed: string[] = []): string[] {
     if (!name || name.toLowerCase() === "of" || TERM_ABBREVIATIONS.has(name)) continue;
     if (!found.some((f) => f.toLowerCase() === name.toLowerCase())) found.push(name);
   }
-  // A listed name already inside a longer one found in the claim is not checked twice
-  for (const name of listed) if (name && !found.some((f) => f.toLowerCase().includes(name.toLowerCase())) && !TERM_ABBREVIATIONS.has(name)) found.push(name);
+  for (const name of listed) {
+    if (!name || TERM_ABBREVIATIONS.has(name) || NOT_NAMES.has(name.toLowerCase())) continue;
+    if (!found.some((f) => f.toLowerCase().includes(name.toLowerCase()))) found.push(name);
+  }
   return found;
 }
 
-// A pronoun whose meaning a claim leaves open
-const OPEN_REFERENCE = /\b(it|its|they|their|them|he|his|him|she|her)\b/i;
+/**
+ * The names in text shown on screen, for the conflict check in checkClaimNames: as namesInClaim,
+ * but without the first word of each sentence. Text in Title Case (most words capitalised, as
+ * many headlines are) gives none: capitals there do not tell a name from any other word.
+ */
+export function namesOnScreen(text: string): string[] {
+  const words = text.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+  const capitalised = words.filter((w) => /^\p{Lu}/u.test(w)).length;
+  if (words.length >= 4 && capitalised / words.length >= 0.6) return [];
+  const sentences = text.split(/(?<=[.!?:;])\s+|\n+/);
+  return sentences.flatMap((sentence) => namesInClaim(sentence.replace(/^\s*\S+/, (first) => first.toLowerCase())));
+}
+
+// A claim that opens with a pronoun leaves open who or what it is about; one later in the
+// sentence refers back to something the claim already names
+const OPEN_REFERENCE = /^(?:(?:and|but|so)\s+)?(it|its|they|their|them|he|his|him|she|her)\b/i;
 
 /**
- * Where each name in a claim was said (see NameSource): a name, or the spelling the picker gave
- * for it, must be in the claim's line, in the 3 lines before it, on screen at its frame, or in
- * the post's text, checked in that order of preference (the context lines last). A name found
- * only in the lines before is marked in the claim as "(from context)". The claim is uncertain
- * when a name is found nowhere, or when it says "it", "its" or the like and so leaves open who
- * or what it means. A claim that is its transcript line itself is not checked.
+ * Where each name in a claim was said (see NameSource), matched after spelling noise (see
+ * textHasName in server/nameMatch.ts) under its own spelling or the one the picker gave:
+ *   - in the claim's line or the 3 lines before it: fine;
+ *   - elsewhere in the transcript, on screen at its frame, or in the post's text: shown in the
+ *     claim as "(from context)", which does not block the verdict;
+ *   - nowhere: the claim is uncertain and cannot get a decisive verdict.
+ * A name taken from the lines before, not said in the claim's own line, is uncertain too when
+ * the headline or slide text on screen at that moment names someone or something else: the line
+ * may be about that one instead. So is a claim that opens with "it", "its", "they" or "he". A
+ * claim that is its transcript line itself is not checked.
  */
 export function checkClaimNames(input: {
   claim: string;
   named: Array<{ name: string; written: string }>;
   line: string;
   before: string[];
+  elsewhere: string[];
   screen: string;
   post: string;
 }): { claim: string; names: NameSource[]; uncertain: string[] } {
   if (input.claim === input.line) return { claim: input.claim, names: [], uncertain: [] };
   const spellings = (name: string) => [name, ...input.named.filter((n) => n.name.toLowerCase() === name.toLowerCase() && n.written).map((n) => n.written)];
-  const holds = (text: string, name: string) => Boolean(text) && spellings(name).some((s) => containsWord(text, s));
-  const places: Array<[NameSource["from"], string]> = [
-    ["line", input.line],
-    ["screen", input.screen],
-    ["post", input.post],
-    ["context", input.before.join(" ")],
-  ];
-  const names: NameSource[] = namesInClaim(input.claim, input.named.map((n) => n.name)).map((name) => ({
-    name,
-    from: places.find(([, text]) => holds(text, name))?.[0] ?? null,
-  }));
+  const holds = (text: string, name: string) => Boolean(text) && spellings(name).some((s) => textHasName(text, s));
+  const levelOf = (name: string): NameSource["from"] =>
+    holds(input.line, name)
+      ? "line"
+      : input.before.some((t) => holds(t, name))
+      ? "before"
+      : [...input.elsewhere, input.screen, input.post].some((t) => holds(t, name))
+      ? "context"
+      : null;
+  const names: NameSource[] = namesInClaim(input.claim, input.named.map((n) => n.name)).map((name) => ({ name, from: levelOf(name) }));
+
   let claim = input.claim;
   for (const n of names.filter((x) => x.from === "context")) {
     const at = claim.indexOf(n.name);
     if (at >= 0 && !claim.slice(at + n.name.length).startsWith(" (from context)")) claim = `${claim.slice(0, at + n.name.length)} (from context)${claim.slice(at + n.name.length)}`;
   }
+
   const uncertain: string[] = [];
   const nowhere = names.filter((x) => x.from === null).map((x) => `"${x.name}"`);
-  if (nowhere.length > 0) uncertain.push(`The claim names ${nowhere.join(", ")}, which neither its line, the 3 lines before it, the text on screen nor the post's text says.`);
-  const open = input.claim.match(OPEN_REFERENCE);
+  if (nowhere.length > 0) uncertain.push(`The claim names ${nowhere.join(", ")}, which neither the transcript, the text on screen nor the post's text says.`);
+  // Someone or something else named on screen while the line itself names no one from the claim
+  const fromBefore = names.filter((x) => x.from === "before");
+  if (fromBefore.length > 0 && !names.some((x) => x.from === "line")) {
+    const shown = namesOnScreen(input.screen).filter((s) => !names.some((n) => spellings(n.name).some((sp) => sameName(sp, s) || textHasName(s, sp))));
+    if (shown.length > 0) {
+      uncertain.push(
+        `The claim takes ${fromBefore.map((x) => `"${x.name}"`).join(", ")} from the lines before, but its own line names no one, and the screen at that moment names ${shown
+          .slice(0, 3)
+          .map((x) => `"${x}"`)
+          .join(", ")}.`
+      );
+    }
+  }
+  const open = input.claim.trim().match(OPEN_REFERENCE);
   if (open) uncertain.push(`It is not clear who or what "${open[1]}" refers to in this claim.`);
   return { claim, names, uncertain };
 }
