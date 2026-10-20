@@ -17,6 +17,7 @@ import {
   factCheckQueryFor,
   formatClock,
   groupVideoClaims,
+  lineAroundQuote,
   namesInClaim,
   namesOnScreen,
   readClaimScreens,
@@ -559,4 +560,17 @@ test("a claim's fact-check query is its search query without numbers or amount w
   assert.equal(factCheckQueryFor("Valley state growth 4.7% 15 years"), "Valley state growth years");
   // Too little left: the query as it is
   assert.equal(factCheckQueryFor("dam 40 lakh"), "dam 40 lakh");
+});
+
+test("a claim's line is cut around its quoted words for a small prompt", () => {
+  const line = "Before that the river was low, but the Rivermouth dam holds 90 million litres today, the engineers said at the opening.";
+  const quote = "the Rivermouth dam holds 90 million litres";
+  assert.equal(lineAroundQuote(line, quote, 500), line);
+  const cut = lineAroundQuote(line, quote, 60);
+  assert.ok(cut.includes(quote) && cut.startsWith("…") && cut.endsWith("…"), cut);
+  assert.ok(cut.replace(/…/g, "").length <= 60);
+  // No room beyond the quote: the quote alone
+  assert.equal(lineAroundQuote(line, quote, 0), quote);
+  // A quote the line does not hold: the start of the line
+  assert.equal(lineAroundQuote(line, "a bridge", 20), "Before that the rive…");
 });

@@ -401,6 +401,23 @@ export function exactQuote(line: string, quote: string): string {
   return line.slice(spans[best.from].start, spans[best.to].end);
 }
 
+/**
+ * A claim's transcript line cut to at most `maxChars` around the words it quotes, with "…" where
+ * it was cut; the quote alone when `maxChars` is not more than the quote's length. For a prompt
+ * with a small token budget.
+ */
+export function lineAroundQuote(line: string, quote: string, maxChars: number): string {
+  if (line.length <= maxChars) return line;
+  const at = quote ? line.indexOf(quote) : -1;
+  if (at === -1) return `${line.slice(0, Math.max(0, maxChars)).trim()}…`;
+  if (maxChars <= quote.length) return quote;
+  const spare = maxChars - quote.length;
+  let from = Math.max(0, at - Math.floor(spare / 2));
+  const to = Math.min(line.length, from + maxChars);
+  from = Math.max(0, to - maxChars);
+  return `${from > 0 ? "…" : ""}${line.slice(from, to).trim()}${to < line.length ? "…" : ""}`;
+}
+
 const topicKey = (topic: string) => topic.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
 
 /**

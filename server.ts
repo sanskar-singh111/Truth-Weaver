@@ -90,6 +90,7 @@ import {
   UNCLEAR_NUMBER,
   checkClaimNames,
   factCheckQueryFor,
+  lineAroundQuote,
   unclearNumbers,
   type ClaimScreen,
   type ShownArticle,
@@ -5020,6 +5021,11 @@ interface EvidenceLimits {
   // their own lookups found that it is given
   maxVideoClaims: number;
   maxVideoFactChecks: number;
+  // For a tier with a small token budget: the claims' lines cut to this many characters around
+  // their quoted words (0: the quoted words only), at most this many search results for each
+  // claim, no transcript or visual notes beside the claims' own lines, and short rules (see
+  // buildUserPrompt)
+  compact?: { claimLineChars: number; sourcesPerClaim: number };
 }
 const SEARCH_SNIPPET_MAX_CHARS = envMs("SEARCH_SNIPPET_MAX_CHARS", 500);
 const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
@@ -5039,14 +5045,19 @@ const GROQ_VIDEO_CLAIMS_MAX = 3;
 const GROQ_TPM_LIMIT = envMs("GROQ_TPM_LIMIT", 8000);
 const GROQ_MAX_OUTPUT_TOKENS = envMs("GROQ_MAX_OUTPUT_TOKENS", 900);
 const GROQ_TOKEN_MARGIN = 300;
-// Tried in order until the request fits: full evidence first, then progressively less
+// What the answering prompt and its output room may come to, estimated (see estimateTokens).
+// The system prompt alone is about 4,400; the estimate runs high for Hindi, so a prompt at this
+// budget leaves room under the limit for a retry within the same minute.
+const GROQ_PROMPT_BUDGET_TOKENS = envMs("GROQ_PROMPT_BUDGET_TOKENS", 6500);
+// Tried in order until the prompt and output room fit GROQ_PROMPT_BUDGET_TOKENS: the 3 most
+// important video claims with their own lines and the sources found for them, the transcript
+// left out, then progressively less evidence
 const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
-  { ...DEFAULT_EVIDENCE_LIMITS, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 3 },
-  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 5, maxFactChecks: 5, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 3 },
-  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 2 },
-  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1 },
+  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 2, compact: { claimLineChars: 160, sourcesPerClaim: 2 } },
+  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 120, sourcesPerClaim: 2 } },
+  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 1, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 80, sourcesPerClaim: 1 } },
+  { snippetChars: Math.min(60, SEARCH_SNIPPET_MAX_CHARS), maxSources: 2, maxFactChecks: 0, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 0, compact: { claimLineChars: 0, sourcesPerClaim: 1 } },
 ];
-
 // Rough token count without a tokenizer, by script. English prompts measured 3.9 to 4.1
 // characters per token on Groq; 3.6 keeps a margin on the high side. Devanagari and other
 // non-Latin text costs far more: one logged prompt with about 200 Hindi characters used
@@ -5212,6 +5223,8 @@ async function askQuickModelLive(
   try {
     if (groqKey !== -1) {
       who = `Groq (${groqModel})`;
+      const estimated = estimateTokens(instruction + input);
+      console.info(`[Groq] Call to ${groqModel}: ~${estimated} prompt tokens estimated + ${options.maxTokens} output = ~${estimated + options.maxTokens} (limit ${GROQ_TPM_LIMIT} tokens/min).`);
       const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { Authorization: `Bearer ${groqPool.keys[groqKey]}`, "Content-Type": "application/json" },
@@ -6436,9 +6449,18 @@ async function verifyClaimCascade(
     // The video's claims this tier rates; what only the others' searches found is left out
     const rated = new Set((speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims).map((c) => c.id));
     const forRated = (src: any) => !src.video_claims || src.video_claims.some((id: string) => rated.has(id));
+    // A compact tier takes at most sourcesPerClaim of the video's search results for each claim
+    const perClaim = new Map<string, number>();
+    const withinClaimCap = (src: any) => {
+      if (!limits.compact || !src.video_claims) return true;
+      const ids: string[] = src.video_claims.filter((id: string) => rated.has(id));
+      if (!ids.some((id) => (perClaim.get(id) ?? 0) < (limits.compact as { sourcesPerClaim: number }).sourcesPerClaim)) return false;
+      for (const id of ids) perClaim.set(id, (perClaim.get(id) ?? 0) + 1);
+      return true;
+    };
     // The tier's source limit applies to what the other searches kept; the mainstream
     // fallback's additions come on top
-    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated)];
+    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated).filter(withinClaimCap)];
     const factChecks = [...factCheckLookup.items.slice(0, limits.maxFactChecks), ...videoFactChecks.filter(forRated).slice(0, limits.maxVideoFactChecks)];
     return { search, factChecks, firstFactCheckNumber: search.length + 1, ratedClaims: rated.size };
   };
@@ -6477,7 +6499,10 @@ async function verifyClaimCascade(
   // What the visual notes read in the media and what the transcript says, as text, for a model
   // that is not sent the media itself (Groq, OpenRouter's text models). They are machine
   // readings, not sources; the transcript is cut at MEDIA_READINGS_TRANSCRIPT_CHARS.
-  const mediaReadingsBlock = (): string => {
+  const mediaReadingsBlock = (limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS): string => {
+    // A compact prompt for a video with claims gives only the claims' own lines and their
+    // sources: no transcript and no visual notes
+    if (limits.compact && (speechForQuery?.claims.length ?? 0) > 0) return "";
     const lines: string[] = [];
     const notes = visualNotes?.status === "made" ? visualNotes : null;
     if (notes) {
@@ -6516,6 +6541,31 @@ async function verifyClaimCascade(
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     const numbers = (pick: (s: any) => boolean) => search.map((src, i) => (pick(src) ? i + 1 : 0)).filter((n) => n > 0);
     const factCheckNumbers = (id: string) => factChecks.map((fc: any, i) => (fc.video_claims?.includes(id) ? firstFactCheckNumber + i : 0)).filter((n) => n > 0);
+    if (limits.compact) {
+      const { claimLineChars } = limits.compact;
+      let compact =
+        "\n\nCLAIMS MADE IN THE VIDEO (from a machine transcript, which may have errors; the most important ones; rate each in \"video_claims\"):\n";
+      for (const claim of claims) {
+        const own = [...numbers((src) => Boolean(src.video_claims?.includes(claim.id)) || src.shown_article_for === claim.id), ...factCheckNumbers(claim.id)];
+        const kind =
+          claim.kind === "footage"
+            ? "says what the footage shows; \"tied_by\": a source tying this video to it, or 0"
+            : claim.kind === "attribution"
+            ? `says ${claim.speaker} said it; "tied_by": a source tying the words to ${claim.speaker}, or 0`
+            : "a fact; \"tied_by\" 0";
+        compact +=
+          `- ${claim.id} at ${formatClock(claim.start)}: "${lineAroundQuote(claim.transcript_line, claim.quote, claimLineChars)}"\n` +
+          `  Claim: "${claim.claim}" (${kind}). Sources found for it: ${own.map((n) => `[${n}]`).join(", ") || "none"}` +
+          (claim.uncertain.length > 0 ? `. Uncertain (cannot be Supported, Contradicted or Misleading): ${clipText(claim.uncertain.join(" "), 160)}` : "") +
+          (claim.shown_article?.status === "found" ? `. Article shown on screen found; judge "shown_article_says_claim" and "shown_article_older"` : "") +
+          "\n";
+      }
+      compact +=
+        "Rules for \"video_claims\": one entry per claim above. Judge each against every numbered source; \"reasoning\" cites the sources it rests on, like [3]; \"relevant_sources\" lists those that speak to the claim, [] if none. " +
+        "A screenshot in the video is never evidence by itself. A claim no source speaks to is Unverified. \"shown_article_says_claim\" and \"shown_article_older\" are \"not_found\" unless the line says to judge them. " +
+        "With no text of its own, the post's overall verdict follows these claims. Keep each \"reasoning\" to one short sentence.\n";
+      return compact;
+    }
     const quoted = (label: string, value: string | null) => (value ? `${label} "${value}"` : null);
     let block =
       "\n\nCLAIMS MADE IN THE VIDEO (picked from a machine transcript of the video's speech, which may have errors; rate each in \"video_claims\"):\n";
@@ -6661,6 +6711,11 @@ async function verifyClaimCascade(
       );
     }
   }
+  // The same readings with the rules in brief, for a tier with a small token budget
+  const automatedSignalsCompact = hasAnyMedia
+    ? `\n\nAUTOMATED SIGNALS (machine readings of the media, evidence to weigh, not proof):\n${signalLines.join("\n")}\n` +
+      `A reading "Not measured" or "Not checked" is not evidence of anything. A measured detector score is a signal, not proof: mention it in a "key_points" entry. Do not add sensor or metadata fields to your JSON.\n`
+    : "\n\nAUTOMATED SIGNALS: none (no media).\n";
   const automatedSignalsBlock = hasAnyMedia
     ? `\n\nAUTOMATED SIGNALS (machine readings of the media, produced by detectors and file parsers for this request. They are evidence to weigh, not proof):\n${signalLines.join("\n")}\n` +
       `How to use them: detectors make mistakes in both directions. A high score is a signal that the media may be AI-generated or manipulated, not proof of it, and a low score does not show the media is authentic. EXIF metadata is stored in the file and can be edited or removed, so missing tags prove nothing. A reading that is "Not measured" or "Not checked" is not evidence of anything. When a detector score was measured, say what it was in one of your "key_points", calling it an automated signal and not proof. Do not add sensor or metadata fields to your JSON (the server attaches the readings itself).\n`
@@ -6742,7 +6797,7 @@ async function verifyClaimCascade(
       } else {
         prompt += `\n\nMEDIA ACCESS: The media is NOT attached to this request. You cannot see or hear it. Do not describe, transcribe, or assess its content, and do not state or imply that it was inspected.`;
         // A model that is not sent the media gets the machine readings of it as text instead
-        const readings = mediaReadingsBlock();
+        const readings = mediaReadingsBlock(limits);
         if (readings) prompt += readings;
         if (visualForensicData.checked) {
           // The detector did run on the media, so its reading is still evidence for this model
@@ -6759,7 +6814,7 @@ async function verifyClaimCascade(
       ? "\n\nSOURCES: No web search was run: the post's text was judged to be only an opinion, with no claims in its media to check, so there is nothing to cite. If the text is only a view, rate it \"Opinion\" and say in \"takeaway\" that it is a view, not a factual claim. If it does assert a checkable fact, rate it \"Unverified\" and say that no search was run."
       : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
     return (
-      prompt + evidence + noSources + automatedSignalsBlock + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
+      prompt + evidence + noSources + (limits.compact ? automatedSignalsCompact : automatedSignalsBlock) + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
     );
   };
 
@@ -7100,22 +7155,25 @@ async function verifyClaimCascade(
     let groqPrompt = "";
     let groqPromptTokens = 0;
     let groqEvidence = GROQ_EVIDENCE_STEPS[0];
-    for (const step of GROQ_EVIDENCE_STEPS) {
+    let groqStep = 0;
+    for (const [i, step] of GROQ_EVIDENCE_STEPS.entries()) {
       groqEvidence = step;
+      groqStep = i + 1;
       groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
       groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
-      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS + GROQ_TOKEN_MARGIN <= GROQ_TPM_LIMIT) break;
+      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS) break;
     }
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 2 Groq (user part, ${groqPrompt.length} chars): ${groqPrompt.replace(/\s+/g, " ")}`);
     // Same cap for every Groq model, including gpt-oss, whose reasoning tokens count as output
     const groqMaxCompletionTokens = GROQ_MAX_OUTPUT_TOKENS;
-    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_TPM_LIMIT;
+    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_PROMPT_BUDGET_TOKENS;
+    const groqGiven = numberedEvidence(groqEvidence);
     console.info(
-      `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated), ` +
-        `max_completion_tokens ${groqMaxCompletionTokens}, limit ${GROQ_TPM_LIMIT} tokens/min. ` +
-        `Evidence: ${numberedEvidence(groqEvidence).search.length} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
-        `${Math.min(factCheckLookup.items.length, groqEvidence.maxFactChecks)} fact-check(s).` +
-        (groqFits ? "" : " WARNING: still over the limit after trimming evidence; the request may be rejected.")
+      `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated, of which the system prompt ~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT)}), ` +
+        `max_completion_tokens ${groqMaxCompletionTokens}: ~${groqPromptTokens + groqMaxCompletionTokens} of the ${GROQ_PROMPT_BUDGET_TOKENS} budget (limit ${GROQ_TPM_LIMIT} tokens/min). ` +
+        `Evidence step ${groqStep} of ${GROQ_EVIDENCE_STEPS.length}: ${groqGiven.search.length} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
+        `${groqGiven.factChecks.length} fact-check(s), ${Math.min(groqGiven.ratedClaims, speechForQuery?.claims.length ?? 0)} video claim(s) with lines of up to ${groqEvidence.compact?.claimLineChars ?? "all"} chars.` +
+        (groqFits ? "" : " WARNING: still over the budget after trimming evidence; the request may be rejected.")
     );
 
     const answer = await runTier<string>({
@@ -7131,6 +7189,10 @@ async function verifyClaimCascade(
         try {
           // After a cut-off answer: the same evidence, with the shorter output spec added
           const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
+          const estimated = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + prompt);
+          console.info(
+            `[Tier 2: Groq] Call to ${model}${shorter ? " (shorter output spec)" : ""}: ~${estimated} prompt tokens estimated + ${groqMaxCompletionTokens} output = ~${estimated + groqMaxCompletionTokens} (budget ${GROQ_PROMPT_BUDGET_TOKENS}).`
+          );
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
