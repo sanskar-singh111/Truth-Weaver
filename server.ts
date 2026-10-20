@@ -13,6 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { createCooldowns } from "./server/cooldowns";
+import { pickClaimSources, textAround } from "./server/claimEvidence";
 import { capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
@@ -5040,32 +5041,33 @@ const GROQ_VIDEO_CLAIMS_MAX = 3;
 const GROQ_TPM_LIMIT = envMs("GROQ_TPM_LIMIT", 8000);
 const GROQ_MAX_OUTPUT_TOKENS = envMs("GROQ_MAX_OUTPUT_TOKENS", 900);
 const GROQ_TOKEN_MARGIN = 300;
-// What the answering prompt and its output room may come to, estimated (see estimateTokens).
-// The system prompt alone is about 4,400; the estimate runs high for Hindi, so a prompt at this
-// budget leaves room under the limit for a retry within the same minute.
+// What the answering prompt and its output room may come to, estimated (see estimateTokens),
+// with GROQ_PROMPT_MARGIN of it kept free: the estimate can be off, and the system prompt alone
+// is about 3,900 tokens.
 const GROQ_PROMPT_BUDGET_TOKENS = envMs("GROQ_PROMPT_BUDGET_TOKENS", 6500);
-// Tried in order until the prompt and output room fit GROQ_PROMPT_BUDGET_TOKENS: the 3 most
-// important video claims with their own lines and the sources found for them, the transcript
-// left out, then progressively less evidence
+const GROQ_PROMPT_MARGIN = 0.1;
+// Tried in order until the estimated prompt and output room fit the budget less its margin: the
+// 3 most important video claims, each with its own line and its 2 most relevant sources (see
+// server/claimEvidence.ts) cut to the text around its words, the transcript left out, then
+// progressively less evidence. snippetChars is the length of each source's text.
 const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
-  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 2, compact: { claimLineChars: 160, sourcesPerClaim: 2 } },
-  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 120, sourcesPerClaim: 2 } },
-  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 1, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 80, sourcesPerClaim: 1 } },
-  { snippetChars: Math.min(60, SEARCH_SNIPPET_MAX_CHARS), maxSources: 2, maxFactChecks: 0, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 0, compact: { claimLineChars: 0, sourcesPerClaim: 1 } },
-];
-// Rough token count without a tokenizer, by script. English prompts measured 3.9 to 4.1
-// characters per token on Groq; 3.6 keeps a margin on the high side. Devanagari and other
-// non-Latin text costs far more: one logged prompt with about 200 Hindi characters used
-// roughly 140 to 340 tokens more than its length at the English ratio would give, which is
-// 0.6 to 1.4 characters per token. Those characters are counted as one token each.
-const LATIN_CHARS_PER_TOKEN = 3.6;
-const NON_LATIN_CHARS_PER_TOKEN = 1;
+  { snippetChars: 250, maxSources: 3, maxFactChecks: 2, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 2, compact: { claimLineChars: 160, sourcesPerClaim: 2 } },
+  { snippetChars: 250, maxSources: 2, maxFactChecks: 1, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 120, sourcesPerClaim: 2 } },
+  { snippetChars: 180, maxSources: 2, maxFactChecks: 0, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1, compact: { claimLineChars: 80, sourcesPerClaim: 2 } },
+  { snippetChars: 120, maxSources: 1, maxFactChecks: 0, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 0, compact: { claimLineChars: 0, sourcesPerClaim: 1 } },
+];// Rough token count without a tokenizer, by script, calibrated against the prompt tokens Groq
+// reported for 10 logged answering calls (qwen3.8-27b, gpt-oss-120b, gpt-oss-20b; English
+// posts and Hindi videos): 4.05 Latin characters a token and 1.05 tokens for each character
+// past Latin (Devanagari and other scripts, typographic punctuation, emoji) never counted fewer
+// tokens than Groq did, and counted 0 to 12% more. The old 3.6 and 1.0 counted 13 to 23% more.
+const LATIN_CHARS_PER_TOKEN = 4.05;
+const NON_LATIN_TOKENS_PER_CHAR = 1.05;
 function estimateTokens(text: string): number {
   let nonLatin = 0;
   // Everything past Latin Extended-B: Devanagari, other Indic scripts, CJK, Arabic, Cyrillic,
   // typographic punctuation and emoji
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 0x024f) nonLatin++;
-  return Math.ceil((text.length - nonLatin) / LATIN_CHARS_PER_TOKEN + nonLatin / NON_LATIN_CHARS_PER_TOKEN);
+  return Math.ceil((text.length - nonLatin) / LATIN_CHARS_PER_TOKEN + nonLatin * NON_LATIN_TOKENS_PER_CHAR);
 }
 
 function clipText(text: unknown, maxChars: number): string {
@@ -6449,18 +6451,27 @@ async function verifyClaimCascade(
     // The video's claims this tier rates; what only the others' searches found is left out
     const rated = new Set((speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims).map((c) => c.id));
     const forRated = (src: any) => !src.video_claims || src.video_claims.some((id: string) => rated.has(id));
-    // A compact tier takes at most sourcesPerClaim of the video's search results for each claim
-    const perClaim = new Map<string, number>();
-    const withinClaimCap = (src: any) => {
-      if (!limits.compact || !src.video_claims) return true;
-      const ids: string[] = src.video_claims.filter((id: string) => rated.has(id));
-      if (!ids.some((id) => (perClaim.get(id) ?? 0) < (limits.compact as { sourcesPerClaim: number }).sourcesPerClaim)) return false;
-      for (const id of ids) perClaim.set(id, (perClaim.get(id) ?? 0) + 1);
-      return true;
-    };
     // The tier's source limit applies to what the other searches kept; the mainstream
     // fallback's additions come on top
-    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated).filter(withinClaimCap)];
+    let search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated)];
+    // A compact tier with video claims: the post's own sources up to the limit, then for each
+    // claim it rates the sourcesPerClaim sources found for the video that share most of its
+    // words, each cut to snippetChars around them (see server/claimEvidence.ts)
+    const ratedList = (speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims);
+    if (limits.compact && ratedList.length > 0) {
+      const post = keptSources.slice(0, limits.maxSources);
+      const candidates = [...keptSources, ...addedSources].filter((src) => sourceTypeOf(src) !== "social media");
+      const textOf = (src: any) => `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`;
+      const picks = pickClaimSources(ratedList, candidates, textOf, limits.compact.sourcesPerClaim);
+      search = post.map((src) => ({ ...src, video_claims: undefined as string[] | undefined }));
+      for (const pick of picks) {
+        const listed = search.find((src) => isSameSource(src, pick.source));
+        const entry = listed ?? { ...pick.source };
+        entry.video_claims = [...new Set([...(listed?.video_claims ?? []), ...pick.claimIds])];
+        entry.compact_text = textAround(textOf(pick.source), pick.words, limits.snippetChars);
+        if (!listed) search.push(entry);
+      }
+    }
     const factChecks = [...factCheckLookup.items.slice(0, limits.maxFactChecks), ...videoFactChecks.filter(forRated).slice(0, limits.maxVideoFactChecks)];
     return { search, factChecks, firstFactCheckNumber: search.length + 1, ratedClaims: rated.size };
   };
@@ -6472,6 +6483,11 @@ async function verifyClaimCascade(
     if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
     search.forEach((s, i) => {
+      // A compact tier's source: only the text around the words of the claims it was picked for
+      if (s.compact_text) {
+        block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${s.compact_text} (URL: ${s.url})\n`;
+        return;
+      }
       const fromPage = s.page_excerpt ? ` From the page itself: "${clipText(s.page_excerpt, limits.snippetChars)}"` : "";
       block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)}${fromPage} (URL: ${s.url})\n`;
     });
@@ -7165,17 +7181,18 @@ async function verifyClaimCascade(
       groqStep = i + 1;
       groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
       groqPromptTokens = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + groqPrompt);
-      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS) break;
+      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN)) break;
     }
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 2 Groq (user part, ${groqPrompt.length} chars): ${groqPrompt.replace(/\s+/g, " ")}`);
     // Same cap for every Groq model, including gpt-oss, whose reasoning tokens count as output
     const groqMaxCompletionTokens = GROQ_MAX_OUTPUT_TOKENS;
-    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= GROQ_PROMPT_BUDGET_TOKENS;
+    const groqLimit = Math.floor(GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN));
+    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= groqLimit;
     const groqGiven = numberedEvidence(groqEvidence);
     console.info(
       `[Tier 2: Groq] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated, of which the system prompt ~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT)}), ` +
-        `max_completion_tokens ${groqMaxCompletionTokens}: ~${groqPromptTokens + groqMaxCompletionTokens} of the ${GROQ_PROMPT_BUDGET_TOKENS} budget (limit ${GROQ_TPM_LIMIT} tokens/min). ` +
-        `Evidence step ${groqStep} of ${GROQ_EVIDENCE_STEPS.length}: ${groqGiven.search.length} search result(s) at up to ${groqEvidence.snippetChars} chars, ` +
+        `max_completion_tokens ${groqMaxCompletionTokens}: ~${groqPromptTokens + groqMaxCompletionTokens} of ${groqLimit} (the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%; limit ${GROQ_TPM_LIMIT} tokens/min). ` +
+        `Evidence step ${groqStep} of ${GROQ_EVIDENCE_STEPS.length}: ${groqGiven.search.length} search result(s) at up to ${groqEvidence.snippetChars} chars (${groqEvidence.compact ? `${groqEvidence.compact.sourcesPerClaim} per video claim` : "top results"}), ` +
         `${groqGiven.factChecks.length} fact-check(s), ${Math.min(groqGiven.ratedClaims, speechForQuery?.claims.length ?? 0)} video claim(s) with lines of up to ${groqEvidence.compact?.claimLineChars ?? "all"} chars.` +
         (groqFits ? "" : " WARNING: still over the budget after trimming evidence; the request may be rejected.")
     );
@@ -7202,7 +7219,7 @@ async function verifyClaimCascade(
           const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
           const estimated = estimateTokens(FACT_CHECK_SYSTEM_PROMPT + prompt);
           console.info(
-            `[Tier 2: Groq] Call to ${model}${shorter ? " (shorter output spec)" : ""}: ~${estimated} prompt tokens estimated + ${groqMaxCompletionTokens} output = ~${estimated + groqMaxCompletionTokens} (budget ${GROQ_PROMPT_BUDGET_TOKENS}).`
+            `[Tier 2: Groq] Call to ${model}${shorter ? " (shorter output spec)" : ""}: ~${estimated} prompt tokens estimated + ${groqMaxCompletionTokens} output = ~${estimated + groqMaxCompletionTokens} (${groqLimit} allowed: the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%).`
           );
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
