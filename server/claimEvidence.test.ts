@@ -15,7 +15,7 @@ const sources = [
   { url: "d", text: "A guide to the Rivermouth riverside walk and its cafes." },
   { url: "e", text: "Officials said the Rivermouth dam capacity is 60 million litres, not 90 million." },
 ];
-const textOf = (s: { text: string }) => s.text;
+const textOf = (s: { url: string; text: string }) => s.text;
 
 test("a claim's words are its names, key words and numbers, without filler words", () => {
   const words = claimWords(DAM);
