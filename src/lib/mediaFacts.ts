@@ -96,3 +96,7 @@ export function sightengineUsageText(sensors?: VideoForensics | null): string | 
 
 // The line under the verdict when it rates the claims made in a post's video, not the post
 export const VIDEO_CLAIMS_BASIS_NOTE = "Rated on the claims made in the video";
+
+// Shown where an uploaded video's player was: it plays from this browser's own copy of the file,
+// which the server does not send back and a reload or a saved result does not keep
+export const UPLOADED_VIDEO_NOT_KEPT = "The uploaded video is not kept: it plays only until the page is reloaded. To play it again, upload the file again.";

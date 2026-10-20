@@ -48,6 +48,7 @@ import {
   imageMetadataFacts,
   isMediaCheck,
   lacksCameraMetadata,
+  UPLOADED_VIDEO_NOT_KEPT,
 } from "../lib/mediaFacts";
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
@@ -993,15 +994,26 @@ Takeaway: ${ov.takeaway}`;
                     );
                   }
 
+                  // An uploaded video plays from the browser's own copy of the file, which a reload
+                  // or a saved result does not keep: its frame thumbnail, and why there is no player
+                  const uploadedVideoGone = Boolean(result.is_video && !social);
+                  const notKept = (
+                    <p role="status" className="flex items-start gap-1.5 text-left text-[11px] leading-relaxed text-[#5C554E] dark:text-neutral-300">
+                      <Film className="w-3.5 h-3.5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                      <span>{UPLOADED_VIDEO_NOT_KEPT}</span>
+                    </p>
+                  );
+
                   if (result.media_preview) {
                     return (
                       <div className="space-y-2 w-full">
                         <img
                           src={result.media_preview}
-                          alt="Ingested Evidence"
+                          alt={uploadedVideoGone ? "A frame of the uploaded video" : "Ingested Evidence"}
                           className="w-full max-h-48 rounded-lg object-contain bg-neutral-900 border border-[#E6E1DA] dark:border-neutral-800"
                           referrerPolicy="no-referrer"
                         />
+                        {uploadedVideoGone && notKept}
                       </div>
                     );
                   }
@@ -1024,9 +1036,12 @@ Takeaway: ${ov.takeaway}`;
 
                   if (result.is_video) {
                     return (
-                      <div className="w-full h-32 rounded-lg bg-neutral-900 flex flex-col items-center justify-center text-neutral-300 text-xs gap-2">
-                        <Film className="w-6 h-6 text-sky-400" />
-                        <span className="font-mono text-[11px]">No video preview available</span>
+                      <div className="space-y-2 w-full">
+                        <div className="w-full h-32 rounded-lg bg-neutral-900 flex flex-col items-center justify-center text-neutral-300 text-xs gap-2">
+                          <Film className="w-6 h-6 text-sky-400" />
+                          <span className="font-mono text-[11px]">No video preview available</span>
+                        </div>
+                        {uploadedVideoGone && notKept}
                       </div>
                     );
                   }
