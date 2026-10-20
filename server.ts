@@ -5142,6 +5142,11 @@ const GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
 ];
 const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+// Groq models skipped when the answer must rate a video's claims: qwen's answer ran past the
+// GROQ_MAX_OUTPUT_TOKENS cap every time it had video claims to rate (3 of 3 runs, while it
+// answered posts without them in 715 to 863 tokens), and the retry with the shorter output spec
+// then went over its own 7,000 input tokens a minute (HTTP 429)
+const GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS = ["qwen/qwen3.8-27b"];
 // vision: the model accepts image input. Only those models are sent an uploaded image.
 // These are OpenRouter's free (":free") variants, which a key with no credits can call. The
 // vision models come first so that an uploaded image reaches one before any text-only model.
@@ -7177,10 +7182,17 @@ async function verifyClaimCascade(
         (groqFits ? "" : " WARNING: still over the budget after trimming evidence; the request may be rejected.")
     );
 
+    // A model whose answer does not fit the cap with video claims to rate is not tried for them
+    const ratesVideoClaims = Math.min(groqGiven.ratedClaims, speechForQuery?.claims.length ?? 0) > 0;
+    const groqModels = ratesVideoClaims ? GROQ_MODELS.filter((m) => !GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS.includes(m)) : GROQ_MODELS;
+    if (groqModels.length < GROQ_MODELS.length) {
+      console.info(`[Tier 2: Groq] Skipped for this answer, which rates video claims: ${GROQ_MODELS.filter((m) => !groqModels.includes(m)).join(", ")} (its answers with video claims ran past ${GROQ_MAX_OUTPUT_TOKENS} output tokens).`);
+    }
+
     const answer = await runTier<string>({
       label: "Tier 2 Groq",
       provider: "groq",
-      models: GROQ_MODELS,
+      models: groqModels,
       modelId: (model) => model,
       keys: groqPool.keys,
       callTimeoutMs: GROQ_CALL_TIMEOUT_MS,
