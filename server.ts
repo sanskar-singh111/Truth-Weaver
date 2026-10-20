@@ -4959,7 +4959,9 @@ const SHORTER_OUTPUT_SPEC =
   `\n\nSHORTER ANSWER REQUIRED (this replaces OUTPUT LENGTH): your previous answer was cut off before its JSON was complete. Stay under 450 tokens. Use the same JSON schema and keys, but: every text field is one sentence of at most 15 words; "key_points" has exactly 1 entry; "atomic_claims" has at most 1 entry; "incorrect_segments" has at most 1 entry; "sources" has at most 3 entries; in "context_limitations_significance" write only "limitations". Close every bracket.\n`;
 
 // Reasoning settings per Groq model. Reasoning text is generated output, so it is turned off
-// (or to its lowest setting) to leave the completion budget for the JSON verdict.
+// (or to its lowest setting) to leave the completion budget for the JSON verdict. Groq's docs
+// give gpt-oss "low", "medium" and "high". On a video answer's prompt (3,020 tokens), "low"
+// used 190 reasoning tokens of 1,110 output; "medium" twice gave no JSON at all in JSON mode.
 function groqReasoningParams(model: string): Record<string, string> {
   if (model.startsWith("qwen/")) return { reasoning_effort: "none" };
   if (model.startsWith("openai/gpt-oss")) return { reasoning_effort: "low" };
@@ -7132,7 +7134,9 @@ async function verifyClaimCascade(
           const usage = body.usage || {};
           const usageNote =
             typeof usage.prompt_tokens === "number"
-              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"${shorter ? ", shorter output spec" : ""})`
+              ? `(actual usage: ${usage.prompt_tokens} prompt + ${usage.completion_tokens ?? "?"} output tokens` +
+                `${typeof usage.completion_tokens_details?.reasoning_tokens === "number" ? ` (${usage.completion_tokens_details.reasoning_tokens} of them reasoning)` : ""}` +
+                `, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"${shorter ? ", shorter output spec" : ""})`
               : "";
           const content: string = body.choices?.[0]?.message?.content || "";
           // Checked before the answer is parsed: Groq's JSON mode can hand back a cut-off
