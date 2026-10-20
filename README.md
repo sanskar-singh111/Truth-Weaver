@@ -273,7 +273,7 @@ is logged at startup.
 | `TAVILY_PLAN_MONTHLY_CREDITS` | Tavily searches the plan allows a month (unset: what Tavily's usage endpoint reports, else 1000); at it, searches go to SerpAPI |
 | `EXTRA_SEARCH_MIN_RELEVANT` | The news, second and mainstream-fallback searches run only below this many relevant non-social sources, or for a recent claim with no fact-checker source (default 3) |
 | `EVAL_TAPES_ENABLED` | Lets `npm run eval -- --record` save each item's search, fact-check and page-read answers, and `--replay=<results file>` run on them with no search calls (local evaluation only) |
-| `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS` | How long a rate-limited or failing model is skipped |
+| `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS`, `GEMINI_TIMEOUT_COOLDOWN_MS` | How long a rate-limited, failing or timed-out model is skipped |
 | `GROQ_TPM_LIMIT`, `GROQ_MAX_OUTPUT_TOKENS` | Groq prompt and answer sizing for your plan |
 | `SEARCH_SNIPPET_MAX_CHARS` | Longest snippet put into a prompt (default 500) |
 | `FORCE_TIER` | Testing only: skip to tier 2 or 3 |
