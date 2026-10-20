@@ -574,3 +574,20 @@ test("a claim's line is cut around its quoted words for a small prompt", () => {
   // A quote the line does not hold: the start of the line
   assert.equal(lineAroundQuote(line, "a bridge", 20), "Before that the rive…");
 });
+
+test("a short form in a claim is found where the line says the longer name, so it does not block the verdict", () => {
+  const result = checkClaimNames({
+    claim: "The Valley PWD closed the coast road.",
+    named: [{ name: "Valley PWD", written: "वैली के पब्लिक वर्क्स डिपार्टमेंट" }],
+    line: "वैली के पब्लिक वर्क्स डिपार्टमेंट ने कोस्ट रोड बंद कर दी",
+    before: [],
+    elsewhere: [],
+    screen: "",
+    post: "",
+  });
+  assert.deepEqual(result.names, [{ name: "Valley PWD", from: "line" }]);
+  assert.deepEqual(result.uncertain, []);
+  // A short form whose longer name is said nowhere is still uncertain
+  const nowhere = checkClaimNames({ claim: "The Valley PWD closed the coast road.", named: [], line: "सड़क बंद कर दी गई", before: [], elsewhere: [], screen: "", post: "" });
+  assert.equal(nowhere.uncertain.length, 1);
+});

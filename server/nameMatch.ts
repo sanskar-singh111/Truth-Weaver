@@ -88,12 +88,75 @@ export function sameName(a: string, b: string): boolean {
   return editDistance(x, y) <= allowedDistance(Math.max(x.length, y.length));
 }
 
+// ------------------------------------------------------------------------------
+// Short forms: initials of a longer name
+// ------------------------------------------------------------------------------
+
+// Words a long name's initials may skip ("Bank of Rivermouth" is BR or BOR)
+const FILLER_WORDS = new Set(["of", "the", "and", "for", "in", "on", "to", "&", "का", "की", "के", "और", "एवं"]);
+// Devanagari letters that can start a word an initial in Latin stands for. Vowel letters are
+// one class: a transcript spells the vowel of an English word in many ways.
+const DEVANAGARI_VOWEL = /^[अआइईउऊऋएऐओऔ]/u;
+const INITIAL_SOUNDS: Record<string, string[]> = {
+  b: ["b"], c: ["k", "c", "s"], d: ["d"], f: ["p"], g: ["g", "j"], h: ["h"], j: ["j"], k: ["k"], l: ["l"], m: ["m"],
+  n: ["n"], p: ["p"], q: ["k"], r: ["r"], s: ["s"], t: ["t"], v: ["v"], w: ["v"], x: ["k", "e"], y: ["y"], z: ["j"],
+};
+
+// Whether one letter of a short form can be the initial of `word`
+function initialFits(letter: string, word: string): boolean {
+  const l = letter.toLowerCase();
+  if (/[ऀ-ॿ]/u.test(word)) {
+    if (DEVANAGARI_VOWEL.test(word)) return "aeiou".includes(l);
+    const first = devanagariSkeleton(word)[0];
+    return Boolean(first) && (INITIAL_SOUNDS[l] ?? []).includes(first);
+  }
+  return word[0]?.toLowerCase() === l;
+}
+
+/** A word in capitals of 2 to 6 letters, which may be a short form ("PWD", "UP") */
+export function isShortForm(word: string): boolean {
+  return /^[A-Z]{2,6}$/.test(word);
+}
+
+/**
+ * Whether `text` holds a longer name whose initials are the letters of `short` (a short form in
+ * capitals): a run of its words whose first letters, filler words such as "of" skipped or
+ * counted, spell it. Works in Latin and Devanagari letters.
+ */
+export function textHasInitials(text: string, short: string): boolean {
+  if (!isShortForm(short)) return false;
+  const letters = [...short];
+  const words = text.normalize("NFC").split(/[^\p{L}\p{M}&]+/u).filter(Boolean);
+  for (let start = 0; start < words.length; start++) {
+    if (FILLER_WORDS.has(words[start].toLowerCase())) continue;
+    // Walk on, matching each letter in turn; a filler word may be skipped or used
+    const walk = (w: number, k: number): boolean => {
+      if (k === letters.length) return true;
+      if (w >= words.length) return false;
+      const word = words[w];
+      if (initialFits(letters[k], word) && walk(w + 1, k + 1)) return true;
+      return FILLER_WORDS.has(word.toLowerCase()) && walk(w + 1, k);
+    };
+    if (walk(start, 0)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether `text` says `name`, after spelling noise: some run of its words, of the name's word
  * count or one more (a transcript may split a name: "करनाट का" for Karnataka), has the same
- * skeleton within the allowed distance.
+ * skeleton within the allowed distance. A name with short forms in it ("PWD", "UP PWD") is also
+ * said when each of its words is, a short form counting as said when the text holds the longer
+ * name it is the initials of (see textHasInitials).
  */
 export function textHasName(text: string, name: string): boolean {
+  if (textHasSpelledName(text, name)) return true;
+  const parts = name.split(/\s+/).filter(Boolean);
+  if (!parts.some(isShortForm)) return false;
+  return parts.every((part) => textHasSpelledName(text, part) || textHasInitials(text, part));
+}
+
+function textHasSpelledName(text: string, name: string): boolean {
   const target = name.split(/\s+/).map(skeleton).join("");
   if (!target) return false;
   const words = text.normalize("NFC").split(/[^\p{L}\p{M}]+/u).filter(Boolean);
