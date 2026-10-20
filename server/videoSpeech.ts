@@ -5,7 +5,7 @@
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
-import { checkClaimNumbers, compareNumbers, parseNumbers, queryWithNumbers, sameNumber, type NumberCheck } from "./indianNumbers";
+import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -642,6 +642,20 @@ export function applyVideoClaimAnswers(
     if (thin?.backup && claim.verdict && DECISIVE_VERDICTS.includes(claim.verdict) && [...cited, ...claim.relevant_sources].some((n) => thin.isThin(n))) {
       claim.verdict_note = `The model rated this claim "${claim.verdict}", but ${THIN_SOURCES_REASON.charAt(0).toLowerCase()}${THIN_SOURCES_REASON.slice(1)}`;
       claim.verdict = "Unverified";
+    }
+    // On every tier: a claim whose figure a source given to the model also gives (within 5%)
+    // is not shown as Contradicted
+    if (claim.verdict === "Contradicted") {
+      for (const c of citations) {
+        const given = source(c.number);
+        const match = given ? matchingFigure(claim.claim, given.text) : null;
+        if (!match) continue;
+        claim.verdict_note =
+          `The model rated this claim "Contradicted", but source [${c.number}] gives ${match.source.text}, within ${FIGURE_TOLERANCE * 100}% of the claim's ${match.claim.text}, ` +
+          `so the claim's figure is not shown to be false.`;
+        claim.verdict = "Unverified";
+        break;
+      }
     }
     // A claim the code found uncertain (an unclear number, name or reference) is never decisive
     if (claim.uncertain.length > 0 && claim.verdict && DECISIVE_VERDICTS.includes(claim.verdict)) {

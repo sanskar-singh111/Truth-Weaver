@@ -676,3 +676,30 @@ test("a backup model's Contradicted or Misleading is shown as Unverified; its Su
   applyVideoClaimAnswers(answer.slice(0, 2), gemini, citations, () => null, null, { backup: false, isThin: () => false });
   assert.deepEqual(gemini.map((c) => c.verdict), ["Contradicted", "Misleading"]);
 });
+
+test("on every tier, a Contradicted claim whose figure a given source also gives is shown as Unverified", () => {
+  const citations = [
+    { number: 1, source_type: "news" },
+    { number: 2, source_type: "official" },
+  ];
+  const texts: Record<number, string> = {
+    1: "An older table put inflows at ₹13,945.50 crore up to 2024.",
+    2: "Between 2019 and 2026 inflows stood at Rs. 16,949.75 crore.",
+  };
+  const source = (n: number) => ({ source_type: "news", can_tie_media: false, text: texts[n], url: `https://example.org/${n}` });
+  const figure = (id: string) => claim(id, { claim: "The valley drew 17,000 crore in investment since 2019." });
+  const answer = [{ claim_id: "V1", verdict: "Contradicted", reasoning: "Inflows were 13,945.50 crore [1].", relevant_sources: [1, 2] }];
+  // Gemini: source [2] gives a figure within 5% of the claim's, so it is not shown as false
+  const gemini = [figure("V1")];
+  applyVideoClaimAnswers(answer, gemini, citations, source, null, { backup: false, isThin: () => false });
+  assert.equal(gemini[0].verdict, "Unverified");
+  assert.match(gemini[0].verdict_note ?? "", /source \[2\] gives 16,949.75 crore, within 5% of the claim's 17,000 crore/);
+  // A figure no given source comes near stays Contradicted
+  const far = [claim("V1", { claim: "The valley drew 40,000 crore in investment." })];
+  applyVideoClaimAnswers(answer, far, citations, source, null, { backup: false, isThin: () => false });
+  assert.equal(far[0].verdict, "Contradicted");
+  // A Supported claim is not touched
+  const supported = [figure("V1")];
+  applyVideoClaimAnswers([{ ...answer[0], verdict: "Supported", reasoning: "It was so [2]." }], supported, citations, source, null, null);
+  assert.equal(supported[0].verdict, "Supported");
+});

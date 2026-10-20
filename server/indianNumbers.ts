@@ -286,6 +286,27 @@ export function compareNumbers(claim: string, line: string, transcript: string =
   return { unsaid, unused };
 }
 
+// A claim's figure and a source's are the same when they differ by at most this share of the larger
+export const FIGURE_TOLERANCE = 0.05;
+
+// A figure worth matching: not a plain year, and a percentage or at least 1,000 (a small bare
+// number such as "15" turns up in almost any text)
+const isFigure = (n: ParsedNumber) => !isYear(n) && (n.percent || Math.abs(n.value) >= 1000);
+
+/**
+ * The first figure in `claim` that `source` also gives, within `tolerance` of each other
+ * (a percentage only matches a percentage), with the source's figure; null when none does.
+ * Indian units count: "17,000 crore" matches "Rs. 16,949.75 crore".
+ */
+export function matchingFigure(claim: string, source: string, tolerance: number = FIGURE_TOLERANCE): { claim: ParsedNumber; source: ParsedNumber } | null {
+  const sourceFigures = parseNumbers(source).filter(isFigure);
+  for (const c of parseNumbers(claim).filter(isFigure)) {
+    const match = sourceFigures.find((f) => f.percent === c.percent && Math.abs(f.value - c.value) <= tolerance * Math.max(Math.abs(f.value), Math.abs(c.value)));
+    if (match) return { claim: c, source: match };
+  }
+  return null;
+}
+
 export interface NumberCheck {
   // "ok": every number in the claim was said in its line. "fixed": each number the speaker did
   // not say was swapped for the one the line holds. "line": they could not be paired, so the
