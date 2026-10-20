@@ -1,7 +1,8 @@
-import React from "react";
-import { Mic, ExternalLink } from "lucide-react";
+import React, { useState } from "react";
+import { Mic, ExternalLink, AlertOctagon, X } from "lucide-react";
 import { SourceCitation, VideoClaim, VideoSpeech } from "../types/verification";
 import { CitedText } from "./CitedText";
+import { falseClaimsByLine, highlightLine } from "../lib/transcriptHighlight";
 
 // m:ss, as the transcript times are shown
 function clock(seconds: number): string {
@@ -199,6 +200,113 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
 };
 
 /**
+ * The transcript's lines, with the exact words of each claim rated Contradicted or Misleading
+ * highlighted in red, underlined and labelled with its verdict. Each highlight is a button:
+ * tapping or focusing it shows the claim's verdict, reasoning and sources under its line.
+ */
+const TranscriptLines: React.FC<{ speech: VideoSpeech; citations: SourceCitation[] }> = ({ speech, citations }) => {
+  const segments = speech.transcript?.segments ?? [];
+  const byLine = falseClaimsByLine<VideoClaim>(speech.claims);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  return (
+    <ol className="space-y-1">
+      {segments.map((seg, i) => {
+        const claim = byLine.get(i);
+        const open = Boolean(claim && activeId === claim.id);
+        const panelId = claim ? `transcript-claim-${claim.id}` : undefined;
+        const sources = claim ? citations.filter((c) => (claim.relevant_sources ?? []).includes(c.number)) : [];
+        return (
+          <li key={i} className="grid grid-cols-[3rem_1fr] gap-2">
+            <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5">{clock(seg.start)}</span>
+            <div className="min-w-0">
+              <span className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">
+                {claim
+                  ? highlightLine(seg.text, claim).map((piece, j) =>
+                      piece.claimId ? (
+                        // A mark, not a button, so the highlight wraps with the line it is in
+                        <mark
+                          key={j}
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={open}
+                          aria-controls={panelId}
+                          aria-label={`"${piece.text}": rated ${claim.verdict}. Show why.`}
+                          // Focus and a tap both open it (a tap focuses first); Close or Escape shuts it
+                          onClick={() => setActiveId(claim.id)}
+                          onFocus={() => setActiveId(claim.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setActiveId(null);
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setActiveId(claim.id);
+                            }
+                          }}
+                          className="bg-rose-500/25 hover:bg-rose-500/35 dark:bg-rose-500/35 dark:hover:bg-rose-500/45 text-rose-950 dark:text-rose-100 underline decoration-rose-600 dark:decoration-rose-400 decoration-2 underline-offset-2 px-1 py-0.5 rounded-xs font-semibold cursor-pointer box-decoration-clone focus:outline-2 focus:outline-offset-1 focus:outline-rose-600 dark:focus:outline-rose-400"
+                        >
+                          {piece.text}
+                          <span className="ml-1 inline-flex items-center gap-0.5 align-[1px] px-1 rounded-xs whitespace-nowrap bg-rose-600 dark:bg-rose-500 text-white text-[9px] font-mono uppercase tracking-wide no-underline">
+                            <AlertOctagon className="w-2.5 h-2.5" aria-hidden="true" />
+                            {claim.verdict}
+                          </span>
+                        </mark>
+                      ) : (
+                        <React.Fragment key={j}>{piece.text}</React.Fragment>
+                      )
+                    )
+                  : seg.text}
+              </span>
+              {claim && open && (
+                <div
+                  id={panelId}
+                  role="region"
+                  aria-label={`Why claim ${claim.id} was rated ${claim.verdict}`}
+                  className="mt-1.5 mb-1 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800/80 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-rose-700 dark:text-rose-300 font-bold text-[11px]">
+                      {claim.id}: rated {claim.verdict}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveId(null)}
+                      className="text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-200 cursor-pointer px-1"
+                      aria-label="Close"
+                      title="Close"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-rose-900 dark:text-rose-100 break-words">{claim.claim}</p>
+                  {claim.reasoning && (
+                    <p className="text-rose-800 dark:text-rose-200 leading-relaxed break-words">
+                      <CitedText text={claim.reasoning} citations={citations} />
+                    </p>
+                  )}
+                  <p className="text-rose-800 dark:text-rose-200 break-words">
+                    Source{sources.length === 1 ? "" : "s"}:{" "}
+                    {sources.length > 0
+                      ? sources.map((src, k) => (
+                          <React.Fragment key={src.number}>
+                            {k > 0 ? ", " : ""}
+                            <a href={src.url} target="_blank" rel="noopener noreferrer" className="underline font-medium hover:text-rose-950 dark:hover:text-white">
+                              [{src.number}] {src.publisher || src.title || src.url}
+                              <ExternalLink className="w-3 h-3 inline ml-0.5 align-[-1px]" aria-hidden="true" />
+                            </a>
+                          </React.Fragment>
+                        ))
+                      : "none listed"}
+                  </p>
+                </div>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+};
+
+/**
  * "Claims made in the video": the claims picked from a linked video's machine transcript, each
  * with its transcript line and time, what was on screen, the article shown (found or not) and
  * its verdict, then the transcript itself, collapsed.
@@ -212,6 +320,7 @@ export const VideoClaimsSection: React.FC<{
   const limits = speech.groq_limits;
   // Checked: rated, with at least one numbered source that speaks to the claim
   const checked = speech.claims.filter((c) => c.verdict && (c.relevant_sources?.length ?? 0) > 0).length;
+  const highlighted = falseClaimsByLine<VideoClaim>(speech.claims).size;
   return (
     <div className="print-flow p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4">
       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
@@ -260,6 +369,12 @@ export const VideoClaimsSection: React.FC<{
             Machine transcript ({transcript.segments.length} line{transcript.segments.length === 1 ? "" : "s"}
             {transcript.language ? `, ${transcript.language}` : ""}
             {transcript.script ? `, ${transcript.script} script` : ""}): may contain errors
+            {highlighted > 0 && (
+              <span className="block sm:inline sm:ml-2 mt-1 sm:mt-0 font-semibold text-rose-700 dark:text-rose-400">
+                <AlertOctagon className="w-3.5 h-3.5 inline mr-1 align-[-2px]" aria-hidden="true" />
+                {highlighted} false statement{highlighted === 1 ? "" : "s"} highlighted
+              </span>
+            )}
           </summary>
           <div className="px-4 pb-4 space-y-1.5">
             <p className={`text-[11px] ${label}`}>
@@ -274,14 +389,12 @@ export const VideoClaimsSection: React.FC<{
                 ? ` ${transcript.dropped_segments} line${transcript.dropped_segments === 1 ? " was" : "s were"} left out because the model marked ${transcript.dropped_segments === 1 ? "it" : "them"} as unlikely speech.`
                 : ""}
             </p>
-            <ol className="space-y-1">
-              {transcript.segments.map((seg, i) => (
-                <li key={i} className="grid grid-cols-[3rem_1fr] gap-2">
-                  <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5">{clock(seg.start)}</span>
-                  <span className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">{seg.text}</span>
-                </li>
-              ))}
-            </ol>
+            {highlighted > 0 && (
+              <p className={`text-[11px] ${label}`}>
+                Red, underlined and labelled: the words of a claim rated Contradicted or Misleading. Tap or focus one to see its verdict and source.
+              </p>
+            )}
+            <TranscriptLines speech={speech} citations={citations} />
           </div>
         </details>
       )}
