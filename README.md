@@ -268,7 +268,7 @@ is logged at startup.
 | `LOG_MODEL_PROMPTS` | Testing switch: log each answering prompt, sources included |
 | `OPENROUTER_MAX_OUTPUT_TOKENS` | Output cap for OpenRouter (default 4000) |
 | `VERIFY_BUDGET_MS` | Time budget for one verification (default 120000) |
-| `SPEECH_STAGE_BUDGET_MS` | Hard limit for the speech and screen check of a linked video (default 25000); when it runs out the verification goes on without it |
+| `SPEECH_STAGE_BUDGET_MS` | Hard limit for the speech and screen check of a video, linked or uploaded (default 25000); when it runs out the verification goes on without it |
 | `TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT` | A video's extra Tavily searches are skipped once this month's Tavily searches reach this number (default 800) |
 | `TAVILY_PLAN_MONTHLY_CREDITS` | Tavily searches the plan allows a month (unset: what Tavily's usage endpoint reports, else 1000); at it, searches go to SerpAPI |
 | `EXTRA_SEARCH_MIN_RELEVANT` | The news, second and mainstream-fallback searches run only below this many relevant non-social sources, or for a recent claim with no fact-checker source (default 3) |

@@ -2698,8 +2698,9 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
 // 3.8 SPEECH AND SCREEN CHECK OF A LINKED VIDEO (see server/videoSpeech.ts)
 // ==============================================================================
 
-// The whole stage (download, audio, transcript, claims and their frames) has this long; when it
-// runs out, the request goes on without what was not finished
+// The whole stage, for a linked or an uploaded video (a linked video's download, then the audio,
+// transcript, claims and their frames), has this long; when it runs out, the request goes on
+// without what was not finished
 const SPEECH_STAGE_BUDGET_MS = envMs("SPEECH_STAGE_BUDGET_MS", 25_000);
 // Largest linked video downloaded for the stage. It is streamed to the request's temp
 // directory, never held in memory; a larger one keeps the ranged frame reads and no speech check.
