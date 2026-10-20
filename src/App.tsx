@@ -49,10 +49,12 @@ export default function App() {
     return [];
   });
 
-  // Persist history to localStorage
+  // Persist history to localStorage. A video played from this browser's copy of an uploaded file
+  // (a blob: link) does not outlive the page, so it is not saved.
   useEffect(() => {
     try {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
+      const saved = history.map((r) => (r.video_url?.startsWith("blob:") ? { ...r, video_url: undefined } : r));
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(saved));
     } catch {
       // ignore storage quota errors
     }
@@ -103,6 +105,10 @@ export default function App() {
         file,
         fastMode,
       });
+      // The server does not send an uploaded video back: it is played from the file itself
+      if (file && file.type.startsWith("video/") && result.is_video && !result.video_url) {
+        result.video_url = URL.createObjectURL(file);
+      }
 
       setCurrentResult(result);
       setHistory((prev) => {

@@ -12,6 +12,7 @@ import exifr from "exifr";
 import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
+import { capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
@@ -1704,6 +1705,28 @@ function resolveBinary(name: string, envVar: string): string | null {
 }
 
 const FFMPEG_BIN = resolveBinary("ffmpeg", "FFMPEG_PATH");
+
+/**
+ * Logs a response's size, and for a response with a video takes data URLs out of it while it is
+ * over VIDEO_RESPONSE_MAX_BYTES (see capResponseMedia), saying what was taken out.
+ */
+function guardResponseSize<T extends Record<string, any>>(result: T): T {
+  const bytes = responseBytes(result);
+  const isVideo = Boolean(result?.is_video);
+  if (isVideo && bytes > VIDEO_RESPONSE_MAX_BYTES) {
+    const removed = capResponseMedia(result);
+    console.warn(`[Response] ${bytes} bytes, over the ${VIDEO_RESPONSE_MAX_BYTES} limit for a video; taken out: ${removed.join(", ") || "nothing"}; now ${responseBytes(result)} bytes.`);
+  } else {
+    console.log(`[Response] ${bytes} bytes${isVideo ? ` (video; limit ${VIDEO_RESPONSE_MAX_BYTES})` : ""}.`);
+  }
+  return result;
+}
+
+// A frame as a small JPEG thumbnail data URL for the response; undefined when none could be made
+async function frameThumbnailUrl(frame: Buffer): Promise<string | undefined> {
+  const thumbnail = await makeThumbnail(FFMPEG_BIN, frame, FFMPEG_THREAD_ARGS);
+  return thumbnail ? jpegDataUrl(thumbnail) : undefined;
+}
 const FFPROBE_BIN = resolveBinary("ffprobe", "FFPROBE_PATH");
 console.log(`[Media] ffmpeg: ${FFMPEG_BIN || "not found"} | ffprobe: ${FFPROBE_BIN || "not found"}`);
 
@@ -2655,7 +2678,8 @@ async function checkVideoFrames(sampled: SampledFrame[], deadlineAt: number, usa
       timestamp,
       ai_generated: check.ai,
       deepfake: check.deepfake,
-      frame_url: `data:image/jpeg;base64,${frame.buffer.toString("base64")}`,
+      // A small thumbnail, not the frame itself (see server/responseMedia.ts)
+      frame_url: await frameThumbnailUrl(frame.buffer),
       buffer: frame.buffer,
     });
   }
@@ -3668,6 +3692,8 @@ interface ResponseExtras {
   hasClaimText?: boolean;
   // ffprobe metadata of an uploaded video (null when ffprobe is missing or failed)
   mediaProbe?: MediaProbe | null;
+  // A small JPEG thumbnail (data URL) of an uploaded video's first sampled frame; null when none was made
+  uploadedVideoThumbnail?: string | null;
   // Dimensions and EXIF read from an uploaded image (null when no image was uploaded)
   imageMetadata?: ImageMetadata | null;
   // What media, if any, was attached to the request the answering model received
@@ -4320,10 +4346,9 @@ function formatVerificationResponse(
   const uploadedBytes = isUploadedMedia && mediaBuffer ? mediaBuffer : null;
   const uploadedSha256 = uploadedBytes ? crypto.createHash("sha256").update(uploadedBytes).digest("hex") : null;
 
-  let mediaPreviewUri: string | undefined = undefined;
-  if (mediaBuffer && mediaMime && mediaBuffer.length <= 15 * 1024 * 1024) {
-    mediaPreviewUri = `data:${mediaMime};base64,${mediaBuffer.toString("base64")}`;
-  }
+  // An uploaded image is shown from the response; an uploaded video never goes back in it (the
+  // browser plays its own copy of the file), only a small thumbnail of one of its frames
+  const mediaPreviewUri = uploadedMediaPreview({ isVideo: isUploadedVideo, buffer: mediaBuffer, mime: mediaMime, videoThumbnail: extras.uploadedVideoThumbnail });
 
   // Image facts: only what was computed or read from the uploaded bytes. This server has no
   // C2PA validator or perceptual hash, so those stay null. File facts are reported for uploads
@@ -4376,10 +4401,7 @@ function formatVerificationResponse(
   // With the media proxy off, a proxy link for a linked video is left out of the result (it
   // would not play); the page shows the thumbnail and a link to the post instead
   const videoProxyOff = isVideo && STREAM_PROXY_DISABLED && Boolean(unfurled?.videoUrl?.startsWith("/api/stream-proxy"));
-  const videoUrl = isVideo ? (
-    (videoProxyOff ? undefined : unfurled?.videoUrl) ||
-    (isUploadedVideo && mediaPreviewUri ? mediaPreviewUri : undefined)
-  ) : undefined;
+  const videoUrl = isVideo ? (videoProxyOff ? undefined : unfurled?.videoUrl) : undefined;
 
   const videoThumbnail = isVideo ? (
     unfurled?.videoThumbnail ||
@@ -6552,6 +6574,9 @@ async function verifyClaimCascade(
   const videoSpeech = await videoSpeechReady;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
+  // The preview of an uploaded video: a small thumbnail of its first sampled frame
+  const firstFrame = isUploadedVideo ? mediaAnalysis?.videoFrames?.[0] : undefined;
+  const uploadedVideoThumbnail = firstFrame ? (await frameThumbnailUrl(firstFrame.buffer)) ?? null : null;
   // The frames of a video that the answering model is sent, in time order
   const modelFrames = spreadPick<SampledFrame>(mediaAnalysis?.videoFrames ?? [], MODEL_VIDEO_FRAMES);
   const modelFrameTimes = modelFrames.map((f) => `${f.seconds.toFixed(1)}s`);
@@ -6745,6 +6770,7 @@ async function verifyClaimCascade(
     // The post's own text, or what the user typed; "" for a file sent with no text
     ownText: unfurled?.verbatimContent ?? userText,
     mediaProbe,
+    uploadedVideoThumbnail,
     imageMetadata,
     factCheckLookup,
     searchStatus,
@@ -7789,12 +7815,12 @@ async function startServer() {
               `${run.misses.length > 0 ? `; ${run.misses.length} not on the tape: ${run.misses.join(" | ")}` : ""}.`
           );
           return res.json({
-            ...run.value,
+            ...guardResponseSize(run.value),
             eval_tape: { mode, file: path.relative(process.cwd(), file), calls: run.calls, misses: run.misses, approximate: run.approximate },
           });
         }
         const result = await verify();
-        return res.json(result);
+        return res.json(guardResponseSize(result));
       } catch (err: any) {
         console.error("[Server Error]", err);
         const safeFallback = formatVerificationResponse(

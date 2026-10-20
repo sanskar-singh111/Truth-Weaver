@@ -950,7 +950,8 @@ Takeaway: ${ov.takeaway}`;
                       /\.(mp4|webm|mov)(\?.*)?$/i.test(actualVideoUrl) ||
                       actualVideoUrl.includes("video.twimg.com") ||
                       actualVideoUrl.includes("/stream-proxy") ||
-                      actualVideoUrl.startsWith("data:video")
+                      actualVideoUrl.startsWith("data:video") ||
+                      actualVideoUrl.startsWith("blob:")
                     )
                   );
                   const isTwitterEmbed = Boolean(
