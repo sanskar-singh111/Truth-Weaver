@@ -18,6 +18,7 @@ import {
   formatClock,
   groupVideoClaims,
   lineAroundQuote,
+  noRelevantSourceReason,
   namesInClaim,
   namesOnScreen,
   readClaimScreens,
@@ -590,4 +591,34 @@ test("a short form in a claim is found where the line says the longer name, so i
   // A short form whose longer name is said nowhere is still uncertain
   const nowhere = checkClaimNames({ claim: "The Valley PWD closed the coast road.", named: [], line: "सड़क बंद कर दी गई", before: [], elsewhere: [], screen: "", post: "" });
   assert.equal(nowhere.uncertain.length, 1);
+});
+
+test("a claim no given source speaks to says whether sources were found but not given", () => {
+  const citations = [
+    { number: 1, source_type: "news" },
+    { number: 2, source_type: "official" },
+  ];
+  const answer = [
+    { claim_id: "V1", verdict: "Unverified", reasoning: "Nothing given speaks to it.", relevant_sources: [] },
+    { claim_id: "V2", verdict: "Supported", reasoning: "It was so [1].", relevant_sources: [1] },
+  ];
+  // The backup model was given 2 of the 9 sources found: the reason says so, and V1 is not checked
+  const cut = [claim("V1"), claim("V2")];
+  applyVideoClaimAnswers(answer, cut, citations, () => null, { found: 9, given: 2, reader: "the backup model" });
+  assert.equal(cut[0].verdict, "Unverified");
+  assert.equal(cut[0].verdict_note, "Sources were found, but the backup model could read only 2 of the 9.");
+  assert.notEqual(cut[0].verdict_note, NO_SOURCE_IN_LIMIT);
+  assert.deepEqual(cut[0].relevant_sources, []);
+  assert.deepEqual(cut[1].relevant_sources, [1]);
+  // Every source found was given, and none speaks to V1: no source found within the limit
+  const all = [claim("V1"), claim("V2")];
+  applyVideoClaimAnswers(answer, all, citations, () => null, { found: 2, given: 2, reader: "the answering model" });
+  assert.equal(all[0].verdict_note, NO_SOURCE_IN_LIMIT);
+  // A decisive rating with nothing given that speaks to it carries the same reason
+  const decisive = [claim("V1")];
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Contradicted", reasoning: "Wrong.", relevant_sources: [] }], decisive, citations, () => null, { found: 5, given: 2, reader: "the backup model" });
+  assert.equal(decisive[0].verdict, "Unverified");
+  assert.ok(decisive[0].verdict_note?.endsWith("Sources were found, but the backup model could read only 2 of the 5."));
+  assert.equal(noRelevantSourceReason(null), NO_SOURCE_IN_LIMIT);
+  assert.equal(noRelevantSourceReason({ found: 0, given: 0, reader: "the backup model" }), NO_SOURCE_IN_LIMIT);
 });

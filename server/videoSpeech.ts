@@ -194,8 +194,29 @@ export const VIDEO_EXTRA_SEARCH_BUDGET = 4;
 export const VIDEO_CLAIMS_MAX = 15;
 // Frames are cut, and the screen read, at this many of the most important claims only
 export const VIDEO_CLAIM_FRAMES_MAX = 8;
-// The reason given for a claim that no numbered source speaks to
+// The reason given for a claim that no numbered source speaks to, when the answering model was
+// given every source found for the video
 export const NO_SOURCE_IN_LIMIT = "No source found within this video's search limit.";
+
+// How many sources that are not social media were found for the video, how many of them the
+// answering model was given, and what to call that model in a reason ("the backup model")
+export interface SourceCoverage {
+  found: number;
+  given: number;
+  reader: string;
+}
+
+/**
+ * Why a claim no numbered source speaks to is Unverified: when the answering model was given
+ * fewer of the video's sources than were found, that it could read only some of them (the
+ * others may have spoken to the claim); otherwise NO_SOURCE_IN_LIMIT.
+ */
+export function noRelevantSourceReason(coverage?: SourceCoverage | null): string {
+  if (coverage && coverage.found > coverage.given) {
+    return `Sources were found, but ${coverage.reader} could read only ${coverage.given} of the ${coverage.found}.`;
+  }
+  return NO_SOURCE_IN_LIMIT;
+}
 const CLAIM_MAX_CHARS = 300;
 const CLAIM_QUERY_MAX_CHARS = 160;
 // The transcript a model is given is cut at this many characters
@@ -547,8 +568,8 @@ function citedIn(text: string): number[] {
 /**
  * Puts the answering model's "video_claims" on the claims, under the same evidence rule as the
  * overall verdict. A claim's relevant sources are the numbered ones, not social media, that the
- * model listed for it or cited; a claim with none is Unverified with NO_SOURCE_IN_LIMIT as the
- * reason. A decisive rating must cite at least one of them, else it is shown as Unverified and
+ * model listed for it or cited; a claim with none is Unverified, with the reason
+ * noRelevantSourceReason gives for `coverage` (sources found but not all given, or none found). A decisive rating must cite at least one of them, else it is shown as Unverified and
  * says why. What is on screen is never a numbered
  * source, so a rating resting on the video alone fails here too. Then the tie its kind needs
  * (see videoClaimTieBreach): a "Supported" claim about what the footage shows, or about what a
@@ -561,7 +582,8 @@ export function applyVideoClaimAnswers(
   answer: unknown,
   claims: VideoClaim[],
   citations: Array<{ number: number; source_type: string }>,
-  source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null
+  source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
+  coverage: SourceCoverage | null = null
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
@@ -583,8 +605,9 @@ export function applyVideoClaimAnswers(
     const usable = (n: number) => citations.some((c) => c.number === n && c.source_type !== "social media");
     claim.relevant_sources = [...new Set<number>([...listed, ...cited])].filter(usable).sort((a, b) => a - b);
     if (claim.relevant_sources.length === 0) {
-      // Nothing found for the video speaks to it: Unverified, whatever the model said
-      claim.verdict_note = verdict !== "Unverified" ? `The model rated this claim "${verdict}" without a numbered source that is not social media. ${NO_SOURCE_IN_LIMIT}` : NO_SOURCE_IN_LIMIT;
+      // Nothing the model was given speaks to it: Unverified, whatever the model said
+      const why = noRelevantSourceReason(coverage);
+      claim.verdict_note = verdict !== "Unverified" ? `The model rated this claim "${verdict}" without a numbered source that is not social media. ${why}` : why;
       claim.verdict = "Unverified";
     } else if (verdict && DECISIVE_VERDICTS.includes(verdict) && !cited.some(usable)) {
       claim.verdict_note = `The model rated this claim "${verdict}" without citing a numbered source that is not social media, so it is shown as Unverified.`;

@@ -3726,7 +3726,16 @@ interface ResponseExtras {
   searchQueries?: string[];
   // How much of the retrieved evidence was actually put into the answering model's prompt
   // (a tier with a small token limit may be given less than was retrieved)
-  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[]; source_texts?: Record<number, string>; video_claims_rated?: number };
+  evidenceGiven?: {
+    search_results: number;
+    fact_checks: number;
+    snippet_chars: number;
+    citations: Citation[];
+    source_texts?: Record<number, string>;
+    video_claims_rated?: number;
+    // Sources that are not social media found for this request, numbered for this tier or not
+    usable_found?: number;
+  };
 }
 
 // One numbered source as the answering model saw it
@@ -4073,7 +4082,14 @@ function formatVerificationResponse(
     // A tier with a small token limit is asked to rate only the most important claims
     const asked = extras.evidenceGiven?.video_claims_rated ?? speech.claims.length;
     const ratedClaims = speech.claims.slice(0, asked);
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor) : [];
+    // How many usable sources the tier was given of those found (see noRelevantSourceReason)
+    const usableGiven = citations.filter((c) => c.source_type !== "social media").length;
+    const coverage = {
+      found: Math.max(usableGiven, extras.evidenceGiven?.usable_found ?? usableGiven),
+      given: usableGiven,
+      reader: extras.answeredBy?.startsWith("Gemini") ? "the answering model" : "the backup model",
+    };
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage) : [];
     if (extras.answeredBy && !mediaCheckOnly) {
       for (const claim of speech.claims.slice(asked)) {
         claim.verdict_note = `Not rated: ${extras.answeredBy} answered this report, and its token limit leaves room to rate the ${asked} most important claims only.`;
@@ -6841,6 +6857,10 @@ async function verifyClaimCascade(
       snippet_chars: limits.snippetChars,
       // How many of the video's claims, most important first, this tier was asked to rate
       video_claims_rated: ratedClaims,
+      // Every usable source found, whether or not this tier was given it
+      usable_found:
+        liveSources.filter((src) => sourceTypeOf(src) !== "social media").length +
+        [...factCheckLookup.items, ...videoFactChecks].filter((fc) => classifySourceType(fc.url, true) !== "social media").length,
       // Each numbered source's text, for the server's own checks; not sent in the response
       source_texts: Object.fromEntries([
         ...search.map((src, i) => [i + 1, `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`]),
