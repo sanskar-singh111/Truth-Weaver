@@ -1,6 +1,6 @@
 // Numbers as Indian speakers say and write them: digits (with Indian or Western commas, and
 // Devanagari digits), Hindi number words in Latin, Devanagari and Urdu script, English number
-// words, and the units hazaar, lakh, crore and arab (and thousand, million, billion). A claim
+// words, and the units hazaar, lakh, crore and arab (and thousand, million, billion, trillion). A claim
 // picked from a video's transcript is checked against its transcript line with these values in
 // code, so a model that converts "nau lakh crore" into the wrong figure is caught.
 
@@ -122,9 +122,12 @@ const unit = (value: number, ...forms: string[]) => forms.forEach((f) => (UNITS[
 unit(100, "sau", "सौ", "سو", "hundred");
 unit(1_000, "hazaar", "hazar", "hajar", "hazaar", "हज़ार", "हजार", "ہزار", "thousand");
 unit(100_000, "lakh", "lac", "lakhs", "lacs", "लाख", "لاکھ");
-unit(1_000_000, "million", "millions");
+// Million, billion and trillion in English, Devanagari and Urdu: 1 million is 10 lakh, 1 billion
+// is 100 crore and 1 trillion is 1 lakh crore
+unit(1_000_000, "million", "millions", "mn", "मिलियन", "ملین");
 unit(10_000_000, "crore", "crores", "karod", "karor", "करोड़", "करोड", "کروڑ");
-unit(1_000_000_000, "arab", "अरब", "ارب", "billion", "billions");
+unit(1_000_000_000, "arab", "अरब", "ارب", "billion", "billions", "bn", "बिलियन", "بلین", "بلئین");
+unit(1_000_000_000_000, "trillion", "trillions", "ट्रिलियन", "ٹریلین");
 
 const PERCENT_WORDS = new Set(["percent", "per cent", "pratishat", "प्रतिशत", "फीसदी", "फ़ीसदी", "فیصد"].map((w) => w.normalize("NFC")));
 
@@ -303,6 +306,35 @@ export function matchingFigure(claim: string, source: string, tolerance: number 
   for (const c of parseNumbers(claim).filter(isFigure)) {
     const match = sourceFigures.find((f) => f.percent === c.percent && Math.abs(f.value - c.value) <= tolerance * Math.max(Math.abs(f.value), Math.abs(c.value)));
     if (match) return { claim: c, source: match };
+  }
+  return null;
+}
+
+// How close a screen figure must come to the claim's figure scaled by a power of ten to be taken
+// as the figure the speaker said: within FIGURE_TOLERANCE, or within MISHEARD_TOLERANCE when both
+// start with the same digit (a speaker rounds 4.38 to "4"; 3.6 is not "4")
+const MISHEARD_TOLERANCE = 0.1;
+const leadingDigit = (value: number) => Number(Math.abs(value).toExponential().charAt(0));
+
+/**
+ * A claim figure that the text on screen at the same moment suggests was misheard: the screen
+ * gives no figure within FIGURE_TOLERANCE of it, but gives one close to it times a power of ten
+ * (see MISHEARD_TOLERANCE) (a unit heard wrong: "4 lakh crore" taken as "4,000,000 crore" while the
+ * screen shows "Rs 4.38 trillion"). Returns the claim's figure and the screen's, or null.
+ */
+export function screenFigureConflict(claim: string, screen: string): { claim: ParsedNumber; screen: ParsedNumber } | null {
+  const shown = parseNumbers(screen).filter(isFigure);
+  if (shown.length === 0) return null;
+  for (const c of parseNumbers(claim).filter(isFigure)) {
+    const close = (a: number, b: number, share: number) => Math.abs(a - b) <= share * Math.max(Math.abs(a), Math.abs(b));
+    if (shown.some((f) => f.percent === c.percent && close(f.value, c.value, FIGURE_TOLERANCE))) continue;
+    for (const f of shown.filter((x) => x.percent === c.percent)) {
+      for (let k = -6; k <= 6; k++) {
+        if (k === 0) continue;
+        const scaled = c.value * 10 ** k;
+        if (close(f.value, scaled, FIGURE_TOLERANCE) || (leadingDigit(f.value) === leadingDigit(scaled) && close(f.value, scaled, MISHEARD_TOLERANCE))) return { claim: c, screen: f };
+      }
+    }
   }
   return null;
 }

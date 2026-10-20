@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareNumbers, indianDigits, numberForms, parseNumbers, matchingFigure, FIGURE_TOLERANCE } from "./indianNumbers";
+import { compareNumbers, indianDigits, numberForms, parseNumbers, matchingFigure, FIGURE_TOLERANCE, screenFigureConflict } from "./indianNumbers";
 
 const values = (text: string) => parseNumbers(text).map((n) => (n.percent ? `${n.value}%` : n.value));
 
@@ -78,4 +78,38 @@ test("figures more than 5% apart, years and small bare numbers do not match", ()
   // A year, or a small number with no unit, is not a figure to match
   assert.equal(matchingFigure("It opened in 2019 after 15 years.", "In 2019, 15 people came."), null);
   assert.equal(FIGURE_TOLERANCE, 0.05);
+});
+
+test("million, billion and trillion in English, Devanagari and Urdu", () => {
+  const value = (text: string) => parseNumbers(text).map((n) => n.value);
+  // 1 trillion is 1 lakh crore, 1 billion is 100 crore, 1 million is 10 lakh
+  assert.deepEqual(value("a Rs 4.38 trillion budget"), [4.38e12]);
+  assert.deepEqual(value("1 trillion"), value("1 lakh crore"));
+  assert.deepEqual(value("1 billion"), value("100 crore"));
+  assert.deepEqual(value("1 million"), value("10 lakh"));
+  assert.deepEqual(value("4.38 ट्रिलियन का बजट"), [4.38e12]);
+  assert.deepEqual(value("1.5 बिलियन डॉलर"), [1.5e9]);
+  assert.deepEqual(value("3 मिलियन लोग"), [3e6]);
+  assert.deepEqual(value("2 ٹریلین"), [2e12]);
+  assert.deepEqual(value("$1.2 bn"), [1.2e9]);
+  // A unit with no number before it is not a figure
+  assert.deepEqual(value("trillions of stars"), []);
+});
+
+test("a claim figure the screen suggests was misheard: a unit off by a power of ten", () => {
+  // "4,000,000 crore" (40 lakh crore) said over a screen showing 4.38 trillion (4.38 lakh crore)
+  const conflict = screenFigureConflict("The valley budget is 4,000,000 crore.", "Minister presents a Rs 4.38 trillion Budget");
+  assert.equal(conflict?.claim.text, "4,000,000 crore");
+  assert.equal(conflict?.screen.text, "4.38 trillion");
+  // The screen agrees with the claim: no conflict
+  assert.equal(screenFigureConflict("The valley budget is 4.4 lakh crore.", "a Rs 4.38 trillion Budget"), null);
+  // A figure on screen that is not the claim's at any scale: no conflict (3.6 is not a rounded "4")
+  assert.equal(screenFigureConflict("The valley budget is 4,000,000 crore.", "Rs 36,000 crore scheme for women"), null);
+  // A rounded figure just under the claim's leading digit still counts within 5%
+  assert.ok(screenFigureConflict("The valley budget is 4,000,000 crore.", "a Rs 3.9 trillion budget"));
+  // No figure on screen, or only a year
+  assert.equal(screenFigureConflict("The valley budget is 4,000,000 crore.", "Budget focuses on industry in 2026"), null);
+  // Percentages only against percentages
+  assert.equal(screenFigureConflict("Growth was 47%.", "Growth 4.7 lakh"), null);
+  assert.ok(screenFigureConflict("Growth was 47%.", "Growth: 4.7%"));
 });

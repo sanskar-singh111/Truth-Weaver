@@ -15,6 +15,7 @@ import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src
 import { createCooldowns } from "./server/cooldowns";
 import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
 import { pickClaimSources, textAround } from "./server/claimEvidence";
+import { screenFigureConflict } from "./server/indianNumbers";
 import { capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
@@ -5928,6 +5929,15 @@ async function verifyClaimCascade(
       claim.claim = named.claim;
       claim.names = named.names;
       claim.uncertain.push(...named.uncertain);
+      // A figure the screen shows at that moment, which the claim's figure looks like a mishearing
+      // of (a unit heard wrong), makes the claim's number unclear (see screenFigureConflict)
+      const shownText = claim.screen ? [claim.screen.headline, claim.screen.slide_text].filter(Boolean).join(" ") : "";
+      const conflict = shownText ? screenFigureConflict(claim.claim, shownText) : null;
+      if (conflict && !claim.uncertain.some((u) => u.startsWith(UNCLEAR_NUMBER))) {
+        const note = `${UNCLEAR_NUMBER}: the text on screen at this moment shows ${conflict.screen.text}, which may be what the speaker said; the claim's ${conflict.claim.text} may be misheard.`;
+        claim.uncertain.push(note);
+        console.warn(`[Speech] ${claim.id}: ${note}`);
+      }
       if (named.names.length > 0 || named.uncertain.length > 0) {
         console.log(
           `[Speech] ${claim.id} names: ${named.names.map((n) => `${n.name} (${n.from ?? "said nowhere"})`).join(", ") || "none"}` +
