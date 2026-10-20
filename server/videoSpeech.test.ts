@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  NO_SOURCE_IN_LIMIT,
   UNCLEAR_NUMBER,
+  VIDEO_CLAIMS_MAX,
   allocateVideoSearches,
   anchorClaimLine,
   applyVideoClaimAnswers,
@@ -11,7 +13,9 @@ import {
   audioOutputFor,
   claimFrameSeconds,
   describeGroqLimits,
+  exactQuote,
   formatClock,
+  groupVideoClaims,
   namesInClaim,
   namesOnScreen,
   readClaimScreens,
@@ -135,9 +139,11 @@ test("readPickedClaims keeps claims on real lines, numbers them V1.., and takes 
   assert.equal(claims[0].transcript_line, SEGMENTS[1].text);
 });
 
-test("readPickedClaims takes at most three, and none from an answer without a usable list", () => {
-  const many = { claims: [0, 1, 2, 3].map((i) => ({ segment: i, claim: `Claim number ${i} about the dam.`, query: `dam claim ${i}` })) };
-  assert.equal(readPickedClaims(many, SEGMENTS).length, 3);
+test("readPickedClaims takes at most fifteen, and none from an answer without a usable list", () => {
+  const lines = Array.from({ length: 17 }, (_, i) => ({ start: i * 5, end: i * 5 + 4, text: `Line ${i} about the dam.` }));
+  const many = { claims: lines.map((_, i) => ({ segment: i, claim: `Claim number ${i} about the dam.`, query: `dam claim ${i}` })) };
+  assert.equal(VIDEO_CLAIMS_MAX, 15);
+  assert.equal(readPickedClaims(many, lines).length, 15);
   assert.deepEqual(readPickedClaims({ claims: [] }, SEGMENTS), []);
   assert.deepEqual(readPickedClaims({ answer: "none" }, SEGMENTS), []);
   // A query left with only one word after redaction is not searched
@@ -169,9 +175,10 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
 // A picked claim with nothing checked yet, as readPickedClaims returns it
 function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
   return {
-    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] }, uncertain: [], named: [], names: null,
+    id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, quote: SEGMENTS[1].text, topic: "dam", group: 1,
+    claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] }, uncertain: [], named: [], names: null,
     kind: "fact", speaker: null, tied_by: null,
-    frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, source_numbers: [], verdict: null, reasoning: null, verdict_note: null,
+    frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, fact_check: null, source_numbers: [], relevant_sources: [], verdict: null, reasoning: null, verdict_note: null,
     ...extra,
   };
 }
@@ -193,8 +200,64 @@ test("applyVideoClaimAnswers keeps a decisive rating only with a cited source th
   );
   assert.deepEqual(verdicts, ["Contradicted", "Unverified", "Unverified"]);
   assert.equal(claims[0].verdict_note, null);
-  assert.match(claims[1].verdict_note ?? "", /without citing a numbered source that is not social media/);
-  assert.match(claims[2].verdict_note ?? "", /shown as Unverified/);
+  assert.deepEqual(claims[0].relevant_sources, [1]);
+  // Only social media, or nothing, speaks to them: no source found within the search limit
+  assert.match(claims[1].verdict_note ?? "", /without a numbered source that is not social media/);
+  assert.ok(claims[1].verdict_note?.endsWith(NO_SOURCE_IN_LIMIT));
+  assert.deepEqual(claims[1].relevant_sources, []);
+  assert.ok(claims[2].verdict_note?.endsWith(NO_SOURCE_IN_LIMIT));
+});
+
+test("a claim's relevant sources are those the model listed or cited, given and not social media", () => {
+  const claims = [claim("V1"), claim("V2"), claim("V3")];
+  const citations = [
+    { number: 1, source_type: "news" },
+    { number: 2, source_type: "social media" },
+    { number: 3, source_type: "fact-checker" },
+  ];
+  applyVideoClaimAnswers(
+    [
+      { claim_id: "V1", verdict: "Unverified", reasoning: "Reports [1] do not settle the figure.", relevant_sources: [3, 2, 9] },
+      // Listed as relevant but not cited: a decisive rating needs a citation
+      { claim_id: "V2", verdict: "Supported", reasoning: "It was so.", relevant_sources: [1] },
+      { claim_id: "V3", verdict: "Unverified", reasoning: "Nothing found on it.", relevant_sources: [] },
+    ],
+    claims,
+    citations
+  );
+  assert.deepEqual(claims[0].relevant_sources, [1, 3]);
+  assert.equal(claims[0].verdict_note, null);
+  assert.equal(claims[1].verdict, "Unverified");
+  assert.deepEqual(claims[1].relevant_sources, [1]);
+  assert.match(claims[1].verdict_note ?? "", /without citing/);
+  assert.equal(claims[2].verdict, "Unverified");
+  assert.equal(claims[2].verdict_note, NO_SOURCE_IN_LIMIT);
+});
+
+test("exactQuote returns the words of the line the quote copies, as the line writes them", () => {
+  const line = "The Rivermouth dam was finished in 1998 and holds 40 million litres.";
+  assert.equal(exactQuote(line, "rivermouth dam was finished in 1998"), "Rivermouth dam was finished in 1998");
+  // Punctuation or a misheard word aside, the stretch holding most of its words
+  assert.equal(exactQuote(line, "holds 40 million liters"), "holds 40 million");
+  assert.equal(exactQuote("बांध 1998 में बना और उसमें 40 करोड़ लीटर पानी है", "बांध 1998 में बना"), "बांध 1998 में बना");
+  // Nothing like it in the line, or no quote: the whole line
+  assert.equal(exactQuote(line, "a bridge over the bay"), line);
+  assert.equal(exactQuote(line, ""), line);
+});
+
+test("groupVideoClaims groups claims by topic and numbers the groups by their most important claim", () => {
+  const claims = [
+    { id: "V1", topic: "Dam opening", group: 0 },
+    { id: "V2", topic: "Water supply", group: 0 },
+    { id: "V3", topic: "dam  opening.", group: 0 },
+    { id: "V4", topic: "", group: 0 },
+  ];
+  assert.deepEqual(groupVideoClaims(claims), [
+    { number: 1, topic: "Dam opening", ids: ["V1", "V3"] },
+    { number: 2, topic: "Water supply", ids: ["V2"] },
+    { number: 3, topic: "", ids: ["V4"] },
+  ]);
+  assert.deepEqual(claims.map((c) => c.group), [1, 2, 1, 3]);
 });
 
 test("applyVideoClaimAnswers keeps shown-article readings only for an article that was found", () => {
@@ -321,24 +384,42 @@ test("scriptOf names the script most letters are in", () => {
   assert.equal(scriptOf(seg("123 ...")), null);
 });
 
-test("one search budget: claims first in order, then shown articles with what is left", () => {
-  const c = (id: string, hasArticle = false) => ({ id, hasArticle });
-  // Three claims use the whole budget; the article waits
-  assert.deepEqual(allocateVideoSearches([c("V1", true), c("V2"), c("V3")], 3), { claimSearches: ["V1", "V2", "V3"], articleSearches: [] });
-  // Two claims leave one slot, which goes to the first article
-  assert.deepEqual(allocateVideoSearches([c("V1"), c("V2", true)], 3), { claimSearches: ["V1", "V2"], articleSearches: ["V2"] });
-  // Two claims with articles: the one slot left goes to the more important claim's article
-  assert.deepEqual(allocateVideoSearches([c("V1", true), c("V2", true)], 3), { claimSearches: ["V1", "V2"], articleSearches: ["V1"] });
-  // One claim with an article leaves two slots; it needs only one
-  assert.deepEqual(allocateVideoSearches([c("V1", true)], 3), { claimSearches: ["V1"], articleSearches: ["V1"] });
+test("one search budget: one per topic group, most important first, then other shown articles", () => {
+  const c = (id: string, group: number, hasArticle = false) => ({ id, group, hasArticle });
+  // Five groups, four searches: the least important group gets none
+  assert.deepEqual(allocateVideoSearches([c("V1", 1), c("V2", 2), c("V3", 1), c("V4", 3), c("V5", 4), c("V6", 5)], 4), {
+    groupSearches: [
+      { group: 1, lead: "V1", for: "claim" },
+      { group: 2, lead: "V2", for: "claim" },
+      { group: 3, lead: "V4", for: "claim" },
+      { group: 4, lead: "V5", for: "claim" },
+    ],
+    articleSearches: [],
+  });
+  // A group whose top claim shows an article searches for the article, with no extra search
+  assert.deepEqual(allocateVideoSearches([c("V1", 1, true), c("V2", 2)], 4), {
+    groupSearches: [
+      { group: 1, lead: "V1", for: "article" },
+      { group: 2, lead: "V2", for: "claim" },
+    ],
+    articleSearches: [],
+  });
+  // The slots no group needs go to the other shown articles, in claim order
+  assert.deepEqual(allocateVideoSearches([c("V1", 1), c("V2", 1, true), c("V3", 2, true), c("V4", 1, true)], 4), {
+    groupSearches: [
+      { group: 1, lead: "V1", for: "claim" },
+      { group: 2, lead: "V3", for: "article" },
+    ],
+    articleSearches: ["V2", "V4"],
+  });
   // No budget (the monthly limit is reached): nothing is searched
-  assert.deepEqual(allocateVideoSearches([c("V1", true)], 0), { claimSearches: [], articleSearches: [] });
+  assert.deepEqual(allocateVideoSearches([c("V1", 1, true)], 0), { groupSearches: [], articleSearches: [] });
   // Never more searches than the budget, whatever is asked
-  const many = allocateVideoSearches([c("V1", true), c("V2", true), c("V3", true), c("V4", true)], 3);
-  assert.equal(many.claimSearches.length + many.articleSearches.length, 3);
+  const many = allocateVideoSearches([c("V1", 1, true), c("V2", 1, true), c("V3", 1, true), c("V4", 1, true), c("V5", 1, true), c("V6", 1, true)], 4);
+  assert.equal(many.groupSearches.length + many.articleSearches.length, 4);
 });
 
-test("readPickedClaims never keeps more claims than the budget can search", () => {
+test("readPickedClaims keeps no more claims than it is allowed", () => {
   const segs = [0, 1, 2, 3].map((i) => ({ start: i * 5, end: i * 5 + 4, text: `Line ${i} about the dam.` }));
   const many = { claims: segs.map((_, i) => ({ segment: i, claim: `Claim ${i} about the dam opening.`, query: `dam claim ${i}` })) };
   assert.equal(readPickedClaims(many, segs, 3).length, 3);

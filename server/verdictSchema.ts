@@ -6,6 +6,8 @@
 // It is sent only to the models GEMINI_JSON_SCHEMA_MODELS names (see geminiSchemaModels), since
 // a model that refused the schema would refuse every request.
 
+import { VIDEO_CLAIMS_MAX } from "./videoSpeech";
+
 const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
 
 const text = { type: "string" };
@@ -51,11 +53,12 @@ export const VERDICT_JSON_SCHEMA = object({
   media_tied_by: { type: "integer", minimum: 0 },
   video_claims: {
     type: "array",
-    maxItems: 3,
+    maxItems: VIDEO_CLAIMS_MAX,
     items: object({
       claim_id: text,
       verdict: { type: "string", enum: ["Supported", "Contradicted", "Misleading", "Unverified"] },
       reasoning: text,
+      relevant_sources: { type: "array", items: { type: "integer" } },
       shown_article_says_claim: { type: "string", enum: ["yes", "partly", "no", "unclear", "not_found"] },
       shown_article_older: { type: "string", enum: ["yes", "no", "unclear", "not_found"] },
       tied_by: { type: "integer", minimum: 0 },

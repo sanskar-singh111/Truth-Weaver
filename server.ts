@@ -74,6 +74,7 @@ import {
   speechSkipReason,
   transcriptForModel,
   VIDEO_CLAIMS_MAX,
+  VIDEO_CLAIM_FRAMES_MAX,
   SPEECH_MAX_VIDEO_SECONDS,
   SHOWN_ARTICLE_NOT_FOUND,
   TRANSCRIBE_MODEL,
@@ -2909,27 +2910,32 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   }
 }
 
-// How many claims a video may have picked: as many as its search budget can search, none when
-// this month's Tavily limit for video searches is reached or no search provider is configured
+// How many claims a video may have picked: up to VIDEO_CLAIMS_MAX, none when this month's
+// Tavily limit for video searches is reached or no search provider is configured
 function claimsTheBudgetCanSearch(): number {
   if (videoSearchesRefused() || (!tavilyPool.hasKeys() && !serpApiPool.hasKeys())) return 0;
-  return Math.min(VIDEO_CLAIMS_MAX, VIDEO_EXTRA_SEARCH_BUDGET);
+  return VIDEO_CLAIMS_MAX;
 }
 
 // Claims are picked by Groq's gpt-oss-20b, so the call does not draw on gpt-oss-120b's
 // per-minute token limit, which the query writer and the Groq answering tier share. When it
-// fails or gives no usable answer, Gemini's lite model is asked once.
+// fails or gives no usable answer, Gemini's lite model is asked once. Groq counts the output
+// room asked for against its per-minute token limit, so the room is what the limit leaves after
+// the prompt, up to CLAIM_PICKER_MAX_TOKENS; with less than CLAIM_PICKER_MIN_TOKENS left (a long
+// Hindi transcript) Groq is not asked and Gemini's lite model picks them.
 const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
-const CLAIM_PICKER_TIMEOUT_MS = 8_000;
-const CLAIM_PICKER_MAX_TOKENS = 1_500;
+const CLAIM_PICKER_TIMEOUT_MS = 10_000;
+const CLAIM_PICKER_MAX_TOKENS = 4_000;
+const CLAIM_PICKER_MIN_TOKENS = 2_500;
 const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
-{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "names": [{"name": "<a name in the claim>", "written": "<as the transcript or post text writes it>"}], "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
+{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "topic": "<topic>", "names": [{"name": "<a name in the claim>", "written": "<as the transcript or post text writes it>"}], "kind": "fact" | "footage" | "attribution", "speaker": "<name, or empty>", "query": "<search query>"}]}
 
 The transcript is machine-made and may have errors. Each line starts with its number in brackets and the time it is said.
-- Pick at most ${VIDEO_CLAIMS_MAX} claims, the most check-worthy first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said.
+- Pick every check-worthy factual claim, at most ${VIDEO_CLAIMS_MAX}, ranked by importance, the most important first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said. The most important are the ones the video's message rests on.
 - Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the speaker's own feelings or plans.
 - "segment": the number in brackets at the start of the line the claim is said in (the first line is [0]).
-- "quote": the words of that line the claim comes from, copied exactly as the transcript writes them, in its own script, at most 20 words.
+- "quote": the words of that line the claim comes from, copied exactly as the transcript writes them, in its own script, at most 20 words. Copy them character for character: they are highlighted in the transcript.
+- "topic": the subject the claim is about, in 1 to 4 English words. Claims about the same event, person, scheme or figure share one topic, written the same way each time.
 - "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the transcript makes it clear. Do not add any fact the transcript does not state.
 - Keep every number exactly as it is said, in the speaker's own units: "nau lakh crore" stays "9 lakh crore", "sattrah hazaar crore" stays "17 hazaar crore". Never convert a number to other units, never round it, and never work one out.
 - "names": every place, person and organisation the claim names, each with "written": that name copied exactly as the transcript (or the post text) writes it, in its own script. Name only what the claim's line says, or what the lines just before it make plain it is about; when a line speaks of "states" or "they" in general, do not put a particular name in its place. Write no "it", "its", "they" or "he" in a claim: say who or what is meant, or leave the claim out.
@@ -2959,14 +2965,21 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     `Posted: ${post.postedMonth ?? "not known"}\n` +
     `Transcript:\n${transcriptForModel(segments)}`;
   const failures: string[] = [];
-  for (const skipGroq of [false, true]) {
+  // The output room Groq's per-minute token limit leaves after the prompt
+  const room = Math.min(CLAIM_PICKER_MAX_TOKENS, GROQ_TPM_LIMIT - estimateTokens(CLAIM_PICKER_INSTRUCTION + input) - GROQ_TOKEN_MARGIN);
+  const tries = room >= CLAIM_PICKER_MIN_TOKENS ? [false, true] : [true];
+  if (room < CLAIM_PICKER_MIN_TOKENS) {
+    failures.push(`Groq not asked: its ${GROQ_TPM_LIMIT} tokens a minute leave ${Math.max(0, room)} for the answer after this transcript`);
+    console.log(`[Speech] Claim picker: ${failures[0]}; Gemini's lite model is asked.`);
+  }
+  for (const skipGroq of tries) {
     const timeoutMs = Math.min(CLAIM_PICKER_TIMEOUT_MS, stage.deadlineAt - Date.now());
     if (timeoutMs <= 500) {
       failures.push("no time left");
       break;
     }
     const answer = await askQuickModel(CLAIM_PICKER_INSTRUCTION, input, {
-      maxTokens: CLAIM_PICKER_MAX_TOKENS,
+      maxTokens: Math.max(CLAIM_PICKER_MIN_TOKENS, room),
       json: true,
       timeoutMs,
       groqModel: CLAIM_PICKER_GROQ_MODEL,
@@ -2982,7 +2995,6 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    // Never more claims than this month's search budget can search (see allocateVideoSearches)
     result.claims = readPickedClaims(parsed, segments, claimsTheBudgetCanSearch());
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
     const firstPass = result.transcript?.first_pass?.segments ?? null;
@@ -3005,7 +3017,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     }
     console.log(
       `[Speech] Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
-        (result.claims.map((c) => `${c.id} at ${c.start.toFixed(1)}s "${clipText(c.claim, 90)}" -> query "${c.query}"`).join(" | ") || "none")
+        (result.claims.map((c) => `${c.id} (group ${c.group} "${c.topic}") at ${c.start.toFixed(1)}s "${clipText(c.claim, 90)}" -> query "${c.query}"`).join(" | ") || "none")
     );
     return;
   }
@@ -3013,28 +3025,59 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   result.reason = `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
 }
 
+// The claim frames stop being cut this long before the stage's limit, so that the stage ends
+// with what was cut instead of running out of time
+const CLAIM_FRAMES_RESERVE_MS = 1_000;
+
 /**
- * Cuts one frame at each claim on `stage.result` (the middle of its line, see claimFrameSeconds)
- * from the downloaded video, as many at once as VIDEO_FRAME_CONCURRENCY allows, and records
- * where each was cut. A frame that cannot be cut is noted on its claim.
+ * Cuts one frame at each of the VIDEO_CLAIM_FRAMES_MAX most important claims on `stage.result`
+ * (the middle of its line, see claimFrameSeconds) from the downloaded video, as many at once as
+ * VIDEO_FRAME_CONCURRENCY allows, and records where each was cut. It stops
+ * CLAIM_FRAMES_RESERVE_MS before the stage's limit: a frame not cut by then, a frame that cannot
+ * be cut and a claim past the first VIDEO_CLAIM_FRAMES_MAX are each noted on their claim as not
+ * read.
  */
 async function cutClaimFrames(video: DownloadedVideo, stage: SpeechStage): Promise<ClaimFrame[]> {
   const claims = stage.result.claims;
   if (claims.length === 0) return [];
   stage.step = "cutting the frames at the claims";
   const startedAt = Date.now();
-  const cut = await mapLimited(claims, VIDEO_FRAME_CONCURRENCY, async (claim) => {
+  const toCut = claims.slice(0, VIDEO_CLAIM_FRAMES_MAX);
+  for (const claim of claims.slice(VIDEO_CLAIM_FRAMES_MAX)) {
+    claim.screen_note = `Not read: frames are cut at the ${VIDEO_CLAIM_FRAMES_MAX} most important claims only.`;
+  }
+  const stop = new AbortController();
+  const onStageAbort = () => stop.abort();
+  stage.signal.addEventListener("abort", onStageAbort);
+  const frames: ClaimFrame[] = [];
+  const work = mapLimited(toCut, VIDEO_FRAME_CONCURRENCY, async (claim) => {
+    if (stop.signal.aborted) return;
     const seconds = claimFrameSeconds(claim, stage.result.video_seconds);
-    const buffer = stage.signal.aborted ? null : await extractFrameWithFfmpeg(video.path, seconds, video.dir, stage.signal);
+    const buffer = await extractFrameWithFfmpeg(video.path, seconds, video.dir, stop.signal);
+    if (stop.signal.aborted) return;
     if (!buffer || buffer.length <= 1000) {
       claim.screen_note = "No frame could be cut at this claim.";
-      return null;
+      return;
     }
     claim.frame_seconds = seconds;
-    return { id: claim.id, seconds, line: claim.transcript_line, buffer };
+    frames.push({ id: claim.id, seconds, line: claim.transcript_line, buffer });
   });
-  const frames = cut.filter((f): f is ClaimFrame => Boolean(f));
-  console.log(`[Speech] ${frames.length} of ${claims.length} claim frame(s) cut in ${secondsSince(startedAt)}s: ${frames.map((f) => `${f.id} at ${f.seconds.toFixed(1)}s`).join(", ") || "none"}.`);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, stage.deadlineAt - CLAIM_FRAMES_RESERVE_MS - Date.now()))));
+  await Promise.race([work, late]);
+  clearTimeout(timer);
+  stop.abort();
+  stage.signal.removeEventListener("abort", onStageAbort);
+  work.catch(() => {});
+  const notCut = toCut.filter((c) => c.frame_seconds === null && !c.screen_note);
+  for (const claim of notCut) claim.screen_note = `Not read: the frame was not cut within the speech check's ${SPEECH_STAGE_BUDGET_MS / 1000} s limit.`;
+  // In claim order, as the visual notes label them
+  frames.sort((a, b) => claims.findIndex((c) => c.id === a.id) - claims.findIndex((c) => c.id === b.id));
+  console.log(
+    `[Speech] ${frames.length} of ${toCut.length} claim frame(s) cut in ${secondsSince(startedAt)}s: ${frames.map((f) => `${f.id} at ${f.seconds.toFixed(1)}s`).join(", ") || "none"}` +
+      `${notCut.length > 0 ? `; not cut in time: ${notCut.map((c) => c.id).join(", ")}` : ""}` +
+      `${claims.length > toCut.length ? `; no frame for ${claims.slice(VIDEO_CLAIM_FRAMES_MAX).map((c) => c.id).join(", ")} (past the first ${VIDEO_CLAIM_FRAMES_MAX})` : ""}.`
+  );
   return frames;
 }
 
@@ -3088,30 +3131,65 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
 }
 
 /**
- * One claim's own search: its query, and up to VIDEO_CLAIM_SOURCES_MAX results that are not
- * social media, each tagged with the claim. Sets claim.search.
+ * A topic group's search: its top claim's query, and up to VIDEO_CLAIM_SOURCES_MAX results that
+ * are not social media, each tagged with every claim in the group. Sets the search on each of
+ * them.
  */
-async function searchVideoClaim(claim: VideoClaim, deadlineAt: number): Promise<any[]> {
+async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlineAt: number): Promise<any[]> {
   const startedAt = Date.now();
-  const results = await runLiveWebSearch(claim.query, DEFAULT_EVIDENCE_LIMITS.maxSources, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
+  const results = await runLiveWebSearch(lead.query, DEFAULT_EVIDENCE_LIMITS.maxSources, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
   const kept = results.filter((r) => classifySourceType(r.url) !== "social media").slice(0, VIDEO_CLAIM_SOURCES_MAX);
-  claim.search = { status: "ran", query: claim.query, reason: null, results: results.length, added: kept.length };
+  for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim" };
   console.log(
-    `[Speech] Search for ${claim.id} in ${secondsSince(startedAt)}s: "${clipText(claim.query, 100)}" returned ${results.length} result(s); ` +
+    `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}" returned ${results.length} result(s); ` +
       `${kept.length} kept: ${kept.map((r) => siteOf(r.url)).join(", ") || "none"}.`
   );
-  return kept.map((r) => ({ ...r, id: `${r.id}-${claim.id.toLowerCase()}`, video_claim: claim.id }));
+  return kept.map((r) => ({ ...r, id: `${r.id}-g${lead.group}`, video_claims: members.map((c) => c.id) }));
+}
+
+// A claim's own Fact Check API lookup keeps this many entries, and a video this many in all
+const VIDEO_CLAIM_FACT_CHECKS_MAX = 2;
+const VIDEO_FACT_CHECKS_MAX = 12;
+
+/**
+ * Each claim's own Google Fact Check API lookup, for its query, all at once: up to
+ * VIDEO_CLAIM_FACT_CHECKS_MAX entries each, VIDEO_FACT_CHECKS_MAX in all, each listed once and
+ * tagged with every claim whose lookup returned it. Sets each claim's fact_check.
+ */
+async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: number): Promise<Array<PublishedFactCheck & { video_claims: string[] }>> {
+  const startedAt = Date.now();
+  const lookups = await Promise.all(claims.map((claim) => lookupPublishedFactChecks(claim.query, Math.min(FACTCHECK_TIMEOUT_MS, deadlineAt - Date.now()))));
+  const found: Array<PublishedFactCheck & { video_claims: string[] }> = [];
+  claims.forEach((claim, i) => {
+    const lookup = lookups[i];
+    claim.fact_check = { query: claim.query, status: lookup.status, hits: lookup.items.length };
+    for (const item of lookup.items.slice(0, VIDEO_CLAIM_FACT_CHECKS_MAX)) {
+      const listed = found.find((f) => urlKey(f.url) === urlKey(item.url));
+      if (listed) {
+        if (!listed.video_claims.includes(claim.id)) listed.video_claims.push(claim.id);
+      } else if (found.length < VIDEO_FACT_CHECKS_MAX) {
+        found.push({ ...item, video_claims: [claim.id] });
+      }
+    }
+  });
+  console.log(
+    `[FactCheck] The video's ${claims.length} claim lookup(s) in ${secondsSince(startedAt)}s: ` +
+      `${claims.map((c) => `${c.id} ${c.fact_check?.status === "error" ? "failed" : `${c.fact_check?.hits ?? 0} hit(s)`}`).join(", ")}; ${found.length} kept.`
+  );
+  return found;
 }
 
 /**
  * The searches a video's claims add, all at once, within its VIDEO_EXTRA_SEARCH_BUDGET (see
- * allocateVideoSearches): one for each claim, in order of importance, then one for each article
- * shown on screen (see searchShownArticle) while the budget lasts. A headline counts as an
+ * allocateVideoSearches): one for each topic group, most important first, for the group's top
+ * claim, or for the article shown at that claim (see searchShownArticle) when one is; then one
+ * for each other article shown on screen while the budget lasts. A headline counts as an
  * article shown on screen only when an outlet or site name was read with it: a headline alone
- * is as likely a slide's title. Every claim says what was done for it. Skipped, with the reason
- * on each claim, when this month's Tavily searches have reached their limit.
+ * is as likely a slide's title. Every claim says what was done for it. The searches are skipped,
+ * with the reason on each claim, when this month's Tavily searches have reached their limit.
+ * Each claim's own Fact Check API lookup runs alongside (see lookupVideoClaimFactChecks).
  */
-async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<any[]> {
+async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
   const refused = videoSearchesRefused();
   if (refused) console.warn(`[Speech] ${refused}`);
   // Each claim with an article on screen that can be searched for
@@ -3138,24 +3216,52 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
     };
     if (headline.split(/\s+/).length < SHOWN_HEADLINE_MIN_WORDS) claim.shown_article.reason = "The headline read on screen is too short to search for.";
   }
+  const budget = refused ? 0 : VIDEO_EXTRA_SEARCH_BUDGET;
   const plan = allocateVideoSearches(
-    speech.claims.map((c) => ({ id: c.id, hasArticle: Boolean(c.shown_article && !c.shown_article.reason) })),
-    refused ? 0 : VIDEO_EXTRA_SEARCH_BUDGET
+    speech.claims.map((c) => ({ id: c.id, group: c.group, hasArticle: Boolean(c.shown_article && !c.shown_article.reason) })),
+    budget
   );
+  const groupCount = new Set(speech.claims.map((c) => c.group)).size;
   console.log(
-    `[Speech] Search budget of ${refused ? 0 : VIDEO_EXTRA_SEARCH_BUDGET}: claims ${plan.claimSearches.join(", ") || "none"}; ` +
-      `shown articles ${plan.articleSearches.join(", ") || "none"}.`
+    `[Speech] Search budget of ${budget} for ${groupCount} topic group(s): ` +
+      `${plan.groupSearches.map((g) => `group ${g.group} (${g.for === "article" ? `article shown at ${g.lead}` : `${g.lead}'s query`})`).join(", ") || "none"}; ` +
+      `other shown articles ${plan.articleSearches.join(", ") || "none"}.`
   );
   const work: Array<Promise<any[]>> = [];
-  for (const claim of speech.claims) {
-    if (plan.claimSearches.includes(claim.id)) work.push(searchVideoClaim(claim, deadlineAt));
-    else claim.search = { status: "skipped", query: claim.query, reason: refused ?? "The video's search budget was used by its other claims.", results: 0, added: 0 };
-    const shown = claim.shown_article;
-    if (!shown || shown.reason) continue;
-    if (plan.articleSearches.includes(claim.id)) work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
-    else shown.reason = refused ?? `The video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to its claims first, so this article was not searched for.`;
+  for (const g of plan.groupSearches) {
+    const members = speech.claims.filter((c) => c.group === g.group);
+    const lead = members.find((c) => c.id === g.lead) as VideoClaim;
+    if (g.for === "claim") {
+      work.push(searchVideoGroup(lead, members, deadlineAt));
+      continue;
+    }
+    // The group's one search looks for the article shown at its top claim
+    const query = [lead.shown_article?.headline, lead.shown_article?.outlet].filter(Boolean).join(" ");
+    work.push(
+      searchShownArticle(lead, postDate, deadlineAt).then((source) => {
+        for (const claim of members) claim.search = { status: "ran", query, reason: null, results: source ? 1 : 0, added: source ? 1 : 0, lead: lead.id, for: "article" };
+        return source ? [{ ...source, video_claims: members.map((c) => c.id) }] : [];
+      })
+    );
   }
-  return (await Promise.all(work)).flat();
+  const searchedGroups = new Set(plan.groupSearches.map((g) => g.group));
+  for (const claim of speech.claims) {
+    if (!searchedGroups.has(claim.group)) {
+      claim.search = {
+        status: "skipped",
+        query: claim.query,
+        reason: refused ?? `No search of its own: the video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to more important topics. It is judged against every source found for the video.`,
+        results: 0,
+        added: 0,
+      };
+    }
+    const shown = claim.shown_article;
+    if (!shown || shown.reason || plan.groupSearches.some((g) => g.lead === claim.id)) continue;
+    if (plan.articleSearches.includes(claim.id)) work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
+    else shown.reason = refused ?? `The video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to its topics first, so this article was not searched for.`;
+  }
+  const [found, factChecks] = await Promise.all([Promise.all(work).then((lists) => lists.flat()), lookupVideoClaimFactChecks(speech.claims, deadlineAt)]);
+  return { sources: found, factChecks };
 }
 
 /**
@@ -3509,6 +3615,7 @@ JSON SCHEMA:
       "claim_id": "V1",
       "verdict": "Supported" | "Contradicted" | "Misleading" | "Unverified",
       "reasoning": "<1 sentence with its source number>",
+      "relevant_sources": [<the numbers of the sources that speak to this claim; [] if none>],
       "shown_article_says_claim": "yes" | "partly" | "no" | "unclear" | "not_found",
       "shown_article_older": "yes" | "no" | "unclear" | "not_found",
       "tied_by": <integer: for a claim marked footage or attribution, the number of the source that ties it, as that section says; else 0>
@@ -3583,7 +3690,7 @@ interface ResponseExtras {
   searchQueries?: string[];
   // How much of the retrieved evidence was actually put into the answering model's prompt
   // (a tier with a small token limit may be given less than was retrieved)
-  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[]; source_texts?: Record<number, string> };
+  evidenceGiven?: { search_results: number; fact_checks: number; snippet_chars: number; citations: Citation[]; source_texts?: Record<number, string>; video_claims_rated?: number };
 }
 
 // One numbered source as the answering model saw it
@@ -3596,8 +3703,9 @@ interface Citation {
   source_type: SourceType;
   // Whether this source can tie a post's image or video to the event (see canTieMedia)
   can_tie_media: boolean;
-  // The video claim whose search found it, and the claim whose shown article it is
-  video_claim?: string;
+  // The video claims whose group search or fact-check lookup found it, and the claim whose
+  // shown article it is
+  video_claims?: string[];
   shown_article_for?: string;
 }
 
@@ -3917,7 +4025,8 @@ function formatVerificationResponse(
       claim.verdict = null;
       claim.reasoning = null;
       claim.verdict_note = null;
-      claim.source_numbers = extras.answeredBy ? citations.filter((c) => c.video_claim === claim.id || c.shown_article_for === claim.id).map((c) => c.number) : [];
+      claim.relevant_sources = [];
+      claim.source_numbers = extras.answeredBy ? citations.filter((c) => c.video_claims?.includes(claim.id) || c.shown_article_for === claim.id).map((c) => c.number) : [];
       if (claim.shown_article) claim.shown_article.source_number = extras.answeredBy ? citations.find((c) => c.shown_article_for === claim.id)?.number ?? null : null;
     }
     const texts = extras.evidenceGiven?.source_texts ?? {};
@@ -3925,8 +4034,22 @@ function formatVerificationResponse(
       const c = citations.find((x) => x.number === n);
       return c ? { source_type: c.source_type, can_tie_media: c.can_tie_media, text: texts[n] ?? `${c.title ?? ""} ${c.publisher ?? ""}`, url: c.url } : null;
     };
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, speech.claims, citations, sourceFor) : [];
-    if (videoVerdicts.length > 0) console.log(`[Evidence] Video claims rated: ${speech.claims.map((c) => `${c.id} ${c.verdict ?? "not rated"}${c.verdict_note ? " (changed: no usable source cited)" : ""}`).join(", ")}.`);
+    // A tier with a small token limit is asked to rate only the most important claims
+    const asked = extras.evidenceGiven?.video_claims_rated ?? speech.claims.length;
+    const ratedClaims = speech.claims.slice(0, asked);
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor) : [];
+    if (extras.answeredBy && !mediaCheckOnly) {
+      for (const claim of speech.claims.slice(asked)) {
+        claim.verdict_note = `Not rated: ${extras.answeredBy} answered this report, and its token limit leaves room to rate the ${asked} most important claims only.`;
+      }
+    }
+    if (videoVerdicts.length > 0) {
+      console.log(
+        `[Evidence] Video claims rated: ${speech.claims
+          .map((c) => `${c.id} ${c.verdict ?? "not rated"}${c.relevant_sources.length > 0 ? ` [${c.relevant_sources.join(", ")}]` : ""}${c.verdict_note ? ` (${clipText(c.verdict_note, 80)})` : ""}`)
+          .join(", ")}.`
+      );
+    }
   }
   delete data.video_claims;
 
@@ -4835,13 +4958,22 @@ interface EvidenceLimits {
   snippetChars: number;
   maxSources: number;
   maxFactChecks: number;
+  // The video's claims the model is asked to rate, most important first, and the fact-checks
+  // their own lookups found that it is given
+  maxVideoClaims: number;
+  maxVideoFactChecks: number;
 }
 const SEARCH_SNIPPET_MAX_CHARS = envMs("SEARCH_SNIPPET_MAX_CHARS", 500);
 const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
   snippetChars: SEARCH_SNIPPET_MAX_CHARS,
   maxSources: 6,
   maxFactChecks: FACTCHECK_MAX_RESULTS,
+  maxVideoClaims: VIDEO_CLAIMS_MAX,
+  maxVideoFactChecks: 12,
 };
+// Groq's answer is capped at GROQ_MAX_OUTPUT_TOKENS, which leaves room to rate this many of a
+// video's claims; the others are shown as not rated when Groq answers
+const GROQ_VIDEO_CLAIMS_MAX = 3;
 
 // Groq enforces two per-minute limits on the free plan: 8,000 tokens in total (TPM) and 1,000
 // output tokens (OTPM). The prompt is sized to the first; the answer is capped under the
@@ -4851,10 +4983,10 @@ const GROQ_MAX_OUTPUT_TOKENS = envMs("GROQ_MAX_OUTPUT_TOKENS", 900);
 const GROQ_TOKEN_MARGIN = 300;
 // Tried in order until the request fits: full evidence first, then progressively less
 const GROQ_EVIDENCE_STEPS: EvidenceLimits[] = [
-  DEFAULT_EVIDENCE_LIMITS,
-  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 5, maxFactChecks: 5 },
-  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3 },
-  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2 },
+  { ...DEFAULT_EVIDENCE_LIMITS, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 3 },
+  { snippetChars: Math.min(300, SEARCH_SNIPPET_MAX_CHARS), maxSources: 5, maxFactChecks: 5, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 3 },
+  { snippetChars: Math.min(160, SEARCH_SNIPPET_MAX_CHARS), maxSources: 4, maxFactChecks: 3, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 2 },
+  { snippetChars: Math.min(100, SEARCH_SNIPPET_MAX_CHARS), maxSources: 3, maxFactChecks: 2, maxVideoClaims: GROQ_VIDEO_CLAIMS_MAX, maxVideoFactChecks: 1 },
 ];
 
 // Rough token count without a tokenizer, by script. English prompts measured 3.9 to 4.1
@@ -5948,11 +6080,12 @@ async function verifyClaimCascade(
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
   // The searches the video's claims add run next to the main ones (see runVideoSearches)
   const postDay = isoDay(unfurled?.publishedDate);
-  const videoSearchWork: Promise<any[]> =
+  const noVideoSearch = { sources: [] as any[], factChecks: [] as Array<PublishedFactCheck & { video_claims: string[] }> };
+  const videoSearchWork =
     speechForQuery && searchConfigured && !opinionNotSearched ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
-      return [];
-    }) : Promise.resolve([]);
+      return noVideoSearch;
+    }) : Promise.resolve(noVideoSearch);
   const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup] = await Promise.all([
     searchNow
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
@@ -6167,17 +6300,26 @@ async function verifyClaimCascade(
   const addedSources = [...assembled.added, ...captionAdded];
   // Then what the video's searches found, on top as well. A result already listed is not added
   // twice: the listed source is tagged with the video claim instead.
-  for (const found of await videoSearchWork) {
+  const videoSearch = await videoSearchWork;
+  for (const found of videoSearch.sources) {
     const listed = [...keptSources, ...addedSources].find((s) => isSameSource(s, found));
     if (listed) {
       if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
-      if (found.video_claim && !listed.video_claim) listed.video_claim = found.video_claim;
+      if (found.video_claims) listed.video_claims = [...new Set([...(listed.video_claims ?? []), ...found.video_claims])];
       if (found.page_excerpt && !listed.page_excerpt) listed.page_excerpt = found.page_excerpt;
       if (found.date && !listed.date) listed.date = found.date;
     } else {
       addedSources.push(found);
     }
   }
+  // The video claims' own fact-check lookups, after the post's; one the post's lookup already
+  // returned is listed once, tagged with those claims
+  const videoFactChecks = videoSearch.factChecks.filter((fc) => {
+    const listed: any = factCheckLookup.items.find((item) => urlKey(item.url) === urlKey(fc.url));
+    if (!listed) return true;
+    listed.video_claims = [...new Set([...(listed.video_claims ?? []), ...fc.video_claims])];
+    return false;
+  });
   const liveSources = [...keptSources, ...addedSources];
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
@@ -6229,11 +6371,14 @@ async function verifyClaimCascade(
   // published fact-checks. The model cites those numbers, and the response returns the same
   // list so the report can link each [n] to its source.
   const numberedEvidence = (limits: EvidenceLimits) => {
+    // The video's claims this tier rates; what only the others' searches found is left out
+    const rated = new Set((speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims).map((c) => c.id));
+    const forRated = (src: any) => !src.video_claims || src.video_claims.some((id: string) => rated.has(id));
     // The tier's source limit applies to what the other searches kept; the mainstream
     // fallback's additions come on top
-    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources];
-    const factChecks = factCheckLookup.items.slice(0, limits.maxFactChecks);
-    return { search, factChecks, firstFactCheckNumber: search.length + 1 };
+    const search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated)];
+    const factChecks = [...factCheckLookup.items.slice(0, limits.maxFactChecks), ...videoFactChecks.filter(forRated).slice(0, limits.maxVideoFactChecks)];
+    return { search, factChecks, firstFactCheckNumber: search.length + 1, ratedClaims: rated.size };
   };
 
   // Search results as prompt text. Each snippet is capped: a search API can return pages of
@@ -6304,22 +6449,25 @@ async function verifyClaimCascade(
   // The claims the video's speaker makes, for the answering model, with the numbers of the
   // sources found for each (its own search, and the article shown on screen when it was found)
   const buildVideoClaimsBlock = (limits: EvidenceLimits): string => {
-    const claims = speechForQuery?.claims ?? [];
+    const claims = (speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims);
     if (claims.length === 0) return "";
-    const { search } = numberedEvidence(limits);
+    const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     const numbers = (pick: (s: any) => boolean) => search.map((src, i) => (pick(src) ? i + 1 : 0)).filter((n) => n > 0);
+    const factCheckNumbers = (id: string) => factChecks.map((fc: any, i) => (fc.video_claims?.includes(id) ? firstFactCheckNumber + i : 0)).filter((n) => n > 0);
     const quoted = (label: string, value: string | null) => (value ? `${label} "${value}"` : null);
     let block =
       "\n\nCLAIMS MADE IN THE VIDEO (picked from a machine transcript of the video's speech, which may have errors; rate each in \"video_claims\"):\n";
     for (const claim of claims) {
       const screen = claim.screen;
       const onScreen = screen ? [quoted("headline", screen.headline), quoted("outlet", screen.outlet), quoted("date", screen.date), quoted("slide text", screen.slide_text)].filter(Boolean).join(", ") : "";
-      const own = numbers((src) => src.video_claim === claim.id);
+      const own = numbers((src) => Boolean(src.video_claims?.includes(claim.id)));
+      const ownFactChecks = factCheckNumbers(claim.id);
       const shown = claim.shown_article;
       const shownNumber = numbers((src) => src.shown_article_for === claim.id)[0];
       block +=
         `- ${claim.id}, said at ${formatClock(claim.start)}: "${clipText(claim.transcript_line, 300)}"\n` +
         `  Claim: "${claim.claim}"\n` +
+        `  Topic: ${claim.topic || "none given"} (group ${claim.group})\n` +
         `  Kind: ${
           claim.kind === "footage"
             ? "says what the footage shows; give in \"tied_by\" the number of a source that ties this video to it, or 0"
@@ -6334,7 +6482,8 @@ async function verifyClaimCascade(
               .join("; ")}\n`
           : "") +
         (claim.uncertain.length > 0 ? `  Uncertain, found by a check in code (this claim cannot be rated Supported, Contradicted or Misleading): ${claim.uncertain.join(" ")}\n` : "") +
-        `  Sources from this claim's own search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (no search of its own)")}\n` +
+        `  Sources from its topic's search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (its topic had no search of its own)")}` +
+        `; from its own fact-check lookup: ${ownFactChecks.map((n) => `[${n}]`).join(", ") || "none"}\n` +
         `  Article shown on screen: ${
           !shown
             ? "none"
@@ -6348,8 +6497,9 @@ async function verifyClaimCascade(
         }\n`;
     }
     block +=
-      "Rules for \"video_claims\": one entry per claim above, with its \"claim_id\". \"verdict\" is Supported, Contradicted, Misleading or Unverified, by the same rules as the overall verdict, and \"reasoning\" cites the numbered sources it rests on, like [3]. " +
-      "What the video shows on screen, a screenshot of an article included, is never evidence by itself: only a numbered source is. A claim no numbered source speaks to is Unverified. " +
+      "Rules for \"video_claims\": one entry per claim above, with its \"claim_id\". Judge each claim against every numbered source above, not only the ones found for it. \"verdict\" is Supported, Contradicted, Misleading or Unverified, by the same rules as the overall verdict, and \"reasoning\" cites the numbered sources it rests on, like [3]. " +
+      "\"relevant_sources\" lists the numbers of the sources that speak to that claim itself (they report on what it states), or [] when none does. " +
+      "What the video shows on screen, a screenshot of an article included, is never evidence by itself: only a numbered source is. A claim no numbered source speaks to is Unverified, with \"relevant_sources\" []. " +
       "\"shown_article_says_claim\": for a claim whose shown article was found, whether that article says what the speaker claims (yes, partly, no or unclear); else \"not_found\". " +
       "\"shown_article_older\": for a claim whose shown article was found, \"yes\" when it is older than the video presents it (for example the speaker presents it as recent news, but it was published long before the post), \"no\" or \"unclear\"; else \"not_found\". " +
       "An article that was not found does not by itself make the claim false. " +
@@ -6579,11 +6729,13 @@ async function verifyClaimCascade(
       namesAccount: namesAccount(text, unfurled?.authorHandle),
     });
   const evidenceGivenWith = (limits: EvidenceLimits) => {
-    const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
+    const { search, factChecks, firstFactCheckNumber, ratedClaims } = numberedEvidence(limits);
     return {
       search_results: search.length,
       fact_checks: factChecks.length,
       snippet_chars: limits.snippetChars,
+      // How many of the video's claims, most important first, this tier was asked to rate
+      video_claims_rated: ratedClaims,
       // Each numbered source's text, for the server's own checks; not sent in the response
       source_texts: Object.fromEntries([
         ...search.map((src, i) => [i + 1, `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`]),
@@ -6599,8 +6751,8 @@ async function verifyClaimCascade(
           title: src.title ?? null,
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
-          // Found by a video claim's own search, or the article shown on screen at a claim
-          ...(src.video_claim ? { video_claim: src.video_claim } : {}),
+          // Found by a video topic group's search (tagged with its claims), or the article shown on screen at a claim
+          ...(src.video_claims ? { video_claims: src.video_claims } : {}),
           ...(src.shown_article_for ? { shown_article_for: src.shown_article_for } : {}),
         })),
         ...factChecks.map((fc, i) => {
@@ -6615,6 +6767,8 @@ async function verifyClaimCascade(
             title: fc.title,
             source_type: classifySourceType(fc.url, true),
             can_tie_media: tieCheck(text, true, asResult),
+            // Found by these video claims' own lookups
+            ...((fc as any).video_claims ? { video_claims: (fc as any).video_claims } : {}),
           };
         }),
       ],
@@ -6850,7 +7004,7 @@ async function verifyClaimCascade(
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), [...factCheckLookup.items, ...videoFactChecks]),
         `Tier 1: Google Gemini (${answer.model}${groundingLabel})`,
         duration,
         isMedia,
@@ -6974,7 +7128,7 @@ async function verifyClaimCascade(
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(groqEvidence).citations), factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(groqEvidence).citations), [...factCheckLookup.items, ...videoFactChecks]),
         `Tier 2: Groq (${answer.model}${groundingLabel})`,
         duration,
         isMedia,
@@ -7087,7 +7241,7 @@ async function verifyClaimCascade(
       return formatVerificationResponse(
         fingerprint,
         answer.parsed,
-        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), factCheckLookup.items),
+        mergeSources(liveSources, sourcesByNumber(answer.parsed.sources, evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS).citations), [...factCheckLookup.items, ...videoFactChecks]),
         `Tier 3: OpenRouter (${answer.model.id}${groundingLabel})`,
         duration,
         isMedia,

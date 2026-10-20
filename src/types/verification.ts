@@ -280,6 +280,11 @@ export interface VideoClaim {
   start: number;
   end: number;
   transcript_line: string;
+  // The words of the line the claim comes from, exactly as the line writes them; absent in older results
+  quote?: string;
+  // The topic the claim was grouped under, and its group's number (group 1 holds the most important claim)
+  topic?: string;
+  group?: number;
   claim: string;
   query: string;
   // "fact": no tie needed; "footage": needs a source tying the video to it; "attribution":
@@ -298,8 +303,13 @@ export interface VideoClaim {
   screen: VideoClaimScreen | null;
   screen_note: string | null;
   shown_article: VideoShownArticle | null;
-  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number } | null;
+  // Its topic group's search: for the query of `lead` (the group's top claim), or for the article shown at it
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article" } | null;
+  // Its own Google Fact Check API lookup; null or absent when none was made
+  fact_check?: { query: string; status: string; hits: number } | null;
   source_numbers: number[];
+  // The numbered sources, not social media, the answering model said speak to this claim; absent in older results
+  relevant_sources?: number[];
   verdict: "Supported" | "Contradicted" | "Misleading" | "Unverified" | null;
   reasoning: string | null;
   verdict_note: string | null;

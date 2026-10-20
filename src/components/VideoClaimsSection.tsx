@@ -156,10 +156,14 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
       <ScreenText claim={claim} />
       <ShownArticle claim={claim} />
       <div className="space-y-1">
-        <span className={`${label} font-medium block`}>Search for this claim</span>
+        <span className={`${label} font-medium block`}>
+          Search{claim.topic ? <> for its topic, &ldquo;{claim.topic}&rdquo;</> : " for this claim"}
+        </span>
         <p className={`${label} break-words`}>
           {claim.search?.status === "ran" ? (
             <>
+              {claim.search.for === "article" ? "For the article shown at " : claim.search.lead && claim.search.lead !== claim.id ? `Shared with ${claim.search.lead}, ` : ""}
+              {claim.search.for === "article" ? `${claim.search.lead}: ` : ""}
               &ldquo;{claim.search.query}&rdquo;: {claim.search.results} result{claim.search.results === 1 ? "" : "s"},{" "}
               {claim.search.added} added to the sources
               {claim.source_numbers.length > 0 ? <span className="font-mono"> ({claim.source_numbers.map((n) => `[${n}]`).join(", ")})</span> : null}.
@@ -168,6 +172,17 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
             claim.search?.reason || "No search of its own."
           )}
         </p>
+        {claim.fact_check && (
+          <p className={`${label} break-words`}>
+            Its own fact-check lookup (Google Fact Check API):{" "}
+            {claim.fact_check.status === "error" ? "failed" : claim.fact_check.status === "not_configured" ? "not configured on this server" : `${claim.fact_check.hits} found`}.
+          </p>
+        )}
+        {claim.relevant_sources && claim.relevant_sources.length > 0 && (
+          <p className={`${label} break-words`}>
+            Sources that speak to it: <span className="font-mono">{claim.relevant_sources.map((n) => `[${n}]`).join(", ")}</span>
+          </p>
+        )}
       </div>
       {(claim.reasoning || claim.verdict_note) && (
         <div className="pt-2 border-t border-[#E6E1DA]/60 dark:border-[#2C2824] space-y-1 leading-relaxed">

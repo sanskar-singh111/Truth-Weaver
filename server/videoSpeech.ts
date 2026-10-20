@@ -186,24 +186,35 @@ export function readWhisperSegments(body: any): { language: string | null; segme
 // Claims picked from the transcript
 // ------------------------------------------------------------------------------
 
-// The extra searches a video may make: its claims' own searches and its shown articles' share
-// one budget (see allocateVideoSearches)
-export const VIDEO_EXTRA_SEARCH_BUDGET = 3;
-// Never more claims than the budget can search
-export const VIDEO_CLAIMS_MAX = VIDEO_EXTRA_SEARCH_BUDGET;
+// The extra searches a video may make: one for each topic its claims are grouped under, most
+// important topic first, and the shown articles share the same budget (see allocateVideoSearches)
+export const VIDEO_EXTRA_SEARCH_BUDGET = 4;
+// Claims picked from a video at most. Each is judged against every source found for the video,
+// so a claim whose topic gets no search of its own can still be rated.
+export const VIDEO_CLAIMS_MAX = 15;
+// Frames are cut, and the screen read, at this many of the most important claims only
+export const VIDEO_CLAIM_FRAMES_MAX = 8;
+// The reason given for a claim that no numbered source speaks to
+export const NO_SOURCE_IN_LIMIT = "No source found within this video's search limit.";
 const CLAIM_MAX_CHARS = 300;
 const CLAIM_QUERY_MAX_CHARS = 160;
 // The transcript a model is given is cut at this many characters
 export const CLAIM_PICKER_INPUT_MAX_CHARS = 6000;
 
 export interface VideoClaim {
-  // "V1", "V2", "V3": how the answering model and the report refer to it
+  // "V1", "V2", ...: how the answering model and the report refer to it, most important first
   id: string;
   // The transcript line the claim is said in (its index in transcript.segments), and its times
   segment: number;
   start: number;
   end: number;
   transcript_line: string;
+  // The words of that line the claim comes from, exactly as the line writes them (see exactQuote)
+  quote: string;
+  // The topic the picker put the claim under, and its group's number: groups are numbered by
+  // their most important claim, and each of the first VIDEO_EXTRA_SEARCH_BUDGET gets a search
+  topic: string;
+  group: number;
   // The claim as one sentence, in the picking model's words
   claim: string;
   // The search query for it, with personal details removed (see cleanNoteText) and its amounts
@@ -232,10 +243,17 @@ export interface VideoClaim {
   screen_note: string | null;
   // The article shown on screen at the claim; null when no headline was read there
   shown_article: ShownArticle | null;
-  // This claim's own search (see allocateVideoSearches)
-  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number } | null;
-  // The numbered sources found for this claim (its own search and its shown article)
+  // Its group's search (see allocateVideoSearches): for the claim query of the group's top claim,
+  // or for the article shown at that claim; `lead` is that claim's id
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article" } | null;
+  // This claim's own Google Fact Check API lookup; null when none was made
+  fact_check: { query: string; status: string; hits: number } | null;
+  // The numbered sources found for this claim (its group's search, its shown article and its
+  // own fact-check lookup)
   source_numbers: number[];
+  // The numbered sources, not social media, that the answering model said speak to this claim
+  // or cited for it; empty when none did
+  relevant_sources: number[];
   // The answering model's rating, after the evidence rule; null when no model rated it
   verdict: "Supported" | "Contradicted" | "Misleading" | "Unverified" | null;
   reasoning: string | null;
@@ -243,8 +261,8 @@ export interface VideoClaim {
   verdict_note: string | null;
 }
 
-// Results a claim's search adds to the sources, at most
-export const VIDEO_CLAIM_SOURCES_MAX = 2;
+// Results a group's search adds to the sources, at most
+export const VIDEO_CLAIM_SOURCES_MAX = 3;
 
 // An article or headline shown on screen, and what a search found for it (see server/shownArticle.ts)
 export interface ShownArticle {
@@ -300,7 +318,8 @@ export function transcriptForModel(segments: TranscriptSegment[], maxChars: numb
 /**
  * The claims in a picking model's answer that can be used: each names a transcript line that
  * exists, says something, and has a query. At most VIDEO_CLAIMS_MAX, one per line, in the
- * model's order. The query passes through the notes' redaction (no phone numbers, email
+ * model's order (most important first), each with the words it quotes from its line and its
+ * topic group (see groupVideoClaims). The query passes through the notes' redaction (no phone numbers, email
  * addresses or long digit runs go to a search engine).
  */
 const quoteWords = (text: string) => text.normalize("NFC").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length > 1);
@@ -349,6 +368,61 @@ function readNamed(value: unknown): Array<{ name: string; written: string }> {
     .slice(0, 8);
 }
 
+// A line's words with where each starts and ends, for exactQuote
+function wordSpans(text: string): Array<{ word: string; start: number; end: number }> {
+  return [...text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)].map((m) => ({ word: m[0].normalize("NFC").toLowerCase(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+}
+
+/**
+ * The words of `line` that `quote` copies, as the line itself writes them: the quote when the
+ * line holds it as it is (case aside), else the shortest stretch of the line that holds most of
+ * the quote's words (at least 60%), else the whole line. The transcript is highlighted with it,
+ * so it is always a piece of the line.
+ */
+export function exactQuote(line: string, quote: string): string {
+  const wanted = quote.replace(/\s+/g, " ").trim();
+  if (!wanted) return line;
+  const at = line.toLowerCase().indexOf(wanted.toLowerCase());
+  if (at !== -1 && line.toLowerCase().length === line.length) return line.slice(at, at + wanted.length);
+  const quoteSet = new Set(quoteWords(wanted));
+  if (quoteSet.size === 0) return line;
+  const spans = wordSpans(line);
+  let best: { from: number; to: number; found: number } | null = null;
+  for (let i = 0; i < spans.length; i++) {
+    if (!quoteSet.has(spans[i].word)) continue;
+    const seen = new Set<string>();
+    for (let j = i; j < spans.length && j - i < quoteSet.size * 2; j++) {
+      if (!quoteSet.has(spans[j].word)) continue;
+      seen.add(spans[j].word);
+      if (!best || seen.size > best.found || (seen.size === best.found && j - i < best.to - best.from)) best = { from: i, to: j, found: seen.size };
+    }
+  }
+  if (!best || best.found / quoteSet.size < 0.6) return line;
+  return line.slice(spans[best.from].start, spans[best.to].end);
+}
+
+const topicKey = (topic: string) => topic.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+
+/**
+ * Puts each claim in a group by its topic (case and punctuation aside; a claim without one is a
+ * group of its own) and numbers the groups by their most important claim, so group 1 holds V1.
+ * Returns the groups in that order with their claims' ids, most important first.
+ */
+export function groupVideoClaims(claims: Array<{ id: string; topic: string; group: number }>): Array<{ number: number; topic: string; ids: string[] }> {
+  const groups: Array<{ number: number; topic: string; key: string; ids: string[] }> = [];
+  for (const claim of claims) {
+    const key = topicKey(claim.topic) || `#${claim.id}`;
+    let group = groups.find((g) => g.key === key);
+    if (!group) {
+      group = { number: groups.length + 1, topic: claim.topic, key, ids: [] };
+      groups.push(group);
+    }
+    group.ids.push(claim.id);
+    claim.group = group.number;
+  }
+  return groups.map(({ number, topic, ids }) => ({ number, topic, ids }));
+}
+
 export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max: number = VIDEO_CLAIMS_MAX): VideoClaim[] {
   const raw: any[] = Array.isArray(parsed?.claims) ? parsed.claims : [];
   const claims: VideoClaim[] = [];
@@ -376,6 +450,9 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       start: seg.start,
       end: seg.end,
       transcript_line: seg.text,
+      quote: exactQuote(seg.text, typeof entry?.quote === "string" ? entry.quote : ""),
+      topic: typeof entry?.topic === "string" ? entry.topic.replace(/\s+/g, " ").trim().slice(0, 60) : "",
+      group: 0,
       claim,
       query,
       number_check: numberCheck,
@@ -390,12 +467,15 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       screen_note: null,
       shown_article: null,
       search: null,
+      fact_check: null,
       source_numbers: [],
+      relevant_sources: [],
       verdict: null,
       reasoning: null,
       verdict_note: null,
     });
   }
+  groupVideoClaims(claims);
   return claims;
 }
 
@@ -449,8 +529,10 @@ function citedIn(text: string): number[] {
 
 /**
  * Puts the answering model's "video_claims" on the claims, under the same evidence rule as the
- * overall verdict: a decisive rating must cite at least one numbered source that is not social
- * media, else it is shown as Unverified and says why. What is on screen is never a numbered
+ * overall verdict. A claim's relevant sources are the numbered ones, not social media, that the
+ * model listed for it or cited; a claim with none is Unverified with NO_SOURCE_IN_LIMIT as the
+ * reason. A decisive rating must cite at least one of them, else it is shown as Unverified and
+ * says why. What is on screen is never a numbered
  * source, so a rating resting on the video alone fails here too. Then the tie its kind needs
  * (see videoClaimTieBreach): a "Supported" claim about what the footage shows, or about what a
  * named person said, without the source that ties it, is shown as Unverified too. The
@@ -477,13 +559,19 @@ export function applyVideoClaimAnswers(
     claim.verdict = verdict;
     const tied = Number(entry.tied_by);
     claim.tied_by = Number.isInteger(tied) && tied > 0 ? tied : null;
-    if (verdict && DECISIVE_VERDICTS.includes(verdict)) {
-      const cited = citedIn(claim.reasoning ?? "");
-      const usable = citations.filter((c) => cited.includes(c.number) && c.source_type !== "social media");
-      if (usable.length === 0) {
-        claim.verdict_note = `The model rated this claim "${verdict}" without citing a numbered source that is not social media, so it is shown as Unverified.`;
-        claim.verdict = "Unverified";
-      }
+    // The sources that speak to this claim: those the model listed, and those its reasoning
+    // cites, when they were given and are not social media
+    const cited = citedIn(claim.reasoning ?? "");
+    const listed = (Array.isArray(entry.relevant_sources) ? entry.relevant_sources : []).map(Number).filter((n: number) => Number.isInteger(n));
+    const usable = (n: number) => citations.some((c) => c.number === n && c.source_type !== "social media");
+    claim.relevant_sources = [...new Set<number>([...listed, ...cited])].filter(usable).sort((a, b) => a - b);
+    if (claim.relevant_sources.length === 0) {
+      // Nothing found for the video speaks to it: Unverified, whatever the model said
+      claim.verdict_note = verdict !== "Unverified" ? `The model rated this claim "${verdict}" without a numbered source that is not social media. ${NO_SOURCE_IN_LIMIT}` : NO_SOURCE_IN_LIMIT;
+      claim.verdict = "Unverified";
+    } else if (verdict && DECISIVE_VERDICTS.includes(verdict) && !cited.some(usable)) {
+      claim.verdict_note = `The model rated this claim "${verdict}" without citing a numbered source that is not social media, so it is shown as Unverified.`;
+      claim.verdict = "Unverified";
     }
     const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null);
     if (tieBreach) {
@@ -541,17 +629,30 @@ export function scriptOf(segments: TranscriptSegment[]): "Devanagari" | "Arabic"
 // ------------------------------------------------------------------------------
 
 /**
- * Which of a video's claims and shown articles get one of its `budget` extra searches: the
- * claims first, in the order they were picked (most check-worthy first), then the shown
- * articles, in the same order, with whatever is left. A slot an article does not need goes to a
- * claim; there are never more claims than the budget, so every claim is searched.
+ * Which of a video's topic groups and shown articles get one of its `budget` extra searches.
+ * The groups come first, most important first (see groupVideoClaims), one search each. A group
+ * whose top claim has an article shown on screen searches for that article instead of the
+ * claim's query: one search, no extra credit. The slots no group needs go to the other shown
+ * articles, in claim order. A group past the budget gets no search; its claims are still judged
+ * against every source the others found.
  */
-export function allocateVideoSearches(claims: Array<{ id: string; hasArticle: boolean }>, budget: number): { claimSearches: string[]; articleSearches: string[] } {
+export function allocateVideoSearches(
+  claims: Array<{ id: string; group: number; hasArticle: boolean }>,
+  budget: number
+): { groupSearches: Array<{ group: number; lead: string; for: "claim" | "article" }>; articleSearches: string[] } {
   const slots = Math.max(0, Math.floor(budget));
-  const claimSearches = claims.slice(0, slots).map((c) => c.id);
-  const left = slots - claimSearches.length;
-  const articleSearches = claims.filter((c) => c.hasArticle).slice(0, left).map((c) => c.id);
-  return { claimSearches, articleSearches };
+  const groupSearches: Array<{ group: number; lead: string; for: "claim" | "article" }> = [];
+  for (const claim of claims) {
+    if (groupSearches.length >= slots) break;
+    if (groupSearches.some((g) => g.group === claim.group)) continue;
+    groupSearches.push({ group: claim.group, lead: claim.id, for: claim.hasArticle ? "article" : "claim" });
+  }
+  const leads = new Set(groupSearches.map((g) => g.lead));
+  const articleSearches = claims
+    .filter((c) => c.hasArticle && !leads.has(c.id))
+    .slice(0, slots - groupSearches.length)
+    .map((c) => c.id);
+  return { groupSearches, articleSearches };
 }
 
 // ------------------------------------------------------------------------------
