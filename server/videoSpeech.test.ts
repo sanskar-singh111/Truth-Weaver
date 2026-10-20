@@ -19,6 +19,7 @@ import {
   groupVideoClaims,
   lineAroundQuote,
   noRelevantSourceReason,
+  THIN_SOURCES_REASON,
   namesInClaim,
   namesOnScreen,
   readClaimScreens,
@@ -621,4 +622,36 @@ test("a claim no given source speaks to says whether sources were found but not 
   assert.ok(decisive[0].verdict_note?.endsWith("Sources were found, but the backup model could read only 2 of the 5."));
   assert.equal(noRelevantSourceReason(null), NO_SOURCE_IN_LIMIT);
   assert.equal(noRelevantSourceReason({ found: 0, given: 0, reader: "the backup model" }), NO_SOURCE_IN_LIMIT);
+});
+
+test("a backup model that saw a cited source trimmed below 200 characters cannot decide a claim", () => {
+  const citations = [
+    { number: 1, source_type: "news" },
+    { number: 2, source_type: "news" },
+  ];
+  // [1] was trimmed to 120 characters; [2] was shown in full
+  const isThin = (n: number) => n === 1;
+  const answer = [
+    { claim_id: "V1", verdict: "Contradicted", reasoning: "The figure was lower [1].", relevant_sources: [1] },
+    { claim_id: "V2", verdict: "Supported", reasoning: "It was so [2].", relevant_sources: [2] },
+    { claim_id: "V3", verdict: "Supported", reasoning: "It was so [2].", relevant_sources: [1, 2] },
+    { claim_id: "V4", verdict: "Unverified", reasoning: "Not settled [1].", relevant_sources: [1] },
+  ];
+  const backup = [claim("V1"), claim("V2"), claim("V3"), claim("V4")];
+  applyVideoClaimAnswers(answer, backup, citations, () => null, null, { backup: true, isThin });
+  assert.equal(backup[0].verdict, "Unverified");
+  assert.ok(backup[0].verdict_note?.includes("saw too little of the sources to decide"), backup[0].verdict_note ?? "");
+  assert.equal(backup[1].verdict, "Supported");
+  // A thin source among those it lists as relevant counts too
+  assert.equal(backup[2].verdict, "Unverified");
+  // An Unverified rating stays as it is, with no note
+  assert.equal(backup[3].verdict, "Unverified");
+  assert.equal(backup[3].verdict_note, null);
+  // Thin sources still count as relevant: the claim was looked at, only not decided
+  assert.deepEqual(backup[0].relevant_sources, [1]);
+  // The answering model (Gemini) is not held to it
+  const gemini = [claim("V1")];
+  applyVideoClaimAnswers([answer[0]], gemini, citations, () => null, null, { backup: false, isThin });
+  assert.equal(gemini[0].verdict, "Contradicted");
+  assert.equal(THIN_SOURCES_REASON, "The backup model saw too little of the sources to decide.");
 });

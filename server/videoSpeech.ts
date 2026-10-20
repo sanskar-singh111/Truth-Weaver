@@ -206,6 +206,17 @@ export interface SourceCoverage {
   reader: string;
 }
 
+// A source the backup model saw less than this many characters of, after it was trimmed, is too
+// little to decide a claim on
+export const THIN_SOURCE_CHARS = 200;
+export const THIN_SOURCES_REASON = "The backup model saw too little of the sources to decide.";
+
+// For a backup tier: whether a numbered source was trimmed to fewer than THIN_SOURCE_CHARS
+export interface ThinSourceCheck {
+  backup: boolean;
+  isThin: (n: number) => boolean;
+}
+
 /**
  * Why a claim no numbered source speaks to is Unverified: when the answering model was given
  * fewer of the video's sources than were found, that it could read only some of them (the
@@ -583,7 +594,8 @@ export function applyVideoClaimAnswers(
   claims: VideoClaim[],
   citations: Array<{ number: number; source_type: string }>,
   source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
-  coverage: SourceCoverage | null = null
+  coverage: SourceCoverage | null = null,
+  thin: ThinSourceCheck | null = null
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
@@ -616,6 +628,11 @@ export function applyVideoClaimAnswers(
     const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null);
     if (tieBreach) {
       claim.verdict_note = tieBreach;
+      claim.verdict = "Unverified";
+    }
+    // A backup tier that saw a source it rests on trimmed to a few lines cannot decide on it
+    if (thin?.backup && claim.verdict && DECISIVE_VERDICTS.includes(claim.verdict) && [...cited, ...claim.relevant_sources].some((n) => thin.isThin(n))) {
+      claim.verdict_note = `The model rated this claim "${claim.verdict}", but ${THIN_SOURCES_REASON.charAt(0).toLowerCase()}${THIN_SOURCES_REASON.slice(1)}`;
       claim.verdict = "Unverified";
     }
     // A claim the code found uncertain (an unclear number, name or reference) is never decisive

@@ -94,6 +94,7 @@ import {
   checkClaimNames,
   factCheckQueryFor,
   lineAroundQuote,
+  THIN_SOURCE_CHARS,
   unclearNumbers,
   type ClaimScreen,
   type ShownArticle,
@@ -3595,6 +3596,9 @@ interface Citation {
   // The video claims whose group search or fact-check lookup found it, and the claim whose
   // shown article it is
   video_claims?: string[];
+  // For a search result: how many characters of it the model saw, and whether it was trimmed
+  seen_chars?: number;
+  trimmed?: boolean;
   shown_article_for?: string;
 }
 
@@ -3933,7 +3937,12 @@ function formatVerificationResponse(
       given: usableGiven,
       reader: extras.answeredBy?.startsWith("Gemini") ? "the answering model" : "the backup model",
     };
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage) : [];
+    // A backup tier (not Gemini) cannot decide a claim on a source it saw only a few lines of
+    const thin = {
+      backup: !extras.answeredBy?.startsWith("Gemini"),
+      isThin: (n: number) => citations.some((c) => c.number === n && c.trimmed === true && (c.seen_chars ?? 0) < THIN_SOURCE_CHARS),
+    };
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage, thin) : [];
     if (extras.answeredBy && !mediaCheckOnly) {
       for (const claim of speech.claims.slice(asked)) {
         claim.verdict_note = `Not rated: ${extras.answeredBy} answered this report, and its token limit leaves room to rate the ${asked} most important claims only.`;
@@ -6319,6 +6328,22 @@ async function verifyClaimCascade(
     return { search, factChecks, firstFactCheckNumber: search.length + 1, ratedClaims: rated.size };
   };
 
+  // What the model is shown of a search result: a compact tier's text around the claims' words,
+  // or the snippet and the page's matching sentences, each cut to the tier's length. `seen` is
+  // how many characters of it the model got, and `trimmed` whether there was more.
+  const shownSourceText = (s: any, limits: EvidenceLimits): { text: string; seen: number; trimmed: boolean } => {
+    const snippet = String(s.snippet ?? "").replace(/\s+/g, " ").trim();
+    const page = String(s.page_excerpt ?? "").replace(/\s+/g, " ").trim();
+    if (s.compact_text) {
+      const seen = String(s.compact_text).replace(/…/g, "").length;
+      return { text: s.compact_text, seen, trimmed: seen < `${s.title ?? ""} ${snippet} ${page}`.trim().length };
+    }
+    const fromPage = page ? ` From the page itself: "${clipText(page, limits.snippetChars)}"` : "";
+    const shownSnippet = clipText(snippet, limits.snippetChars);
+    const seen = Math.min(snippet.length, limits.snippetChars) + Math.min(page.length, limits.snippetChars);
+    return { text: `${shownSnippet}${fromPage}`, seen, trimmed: snippet.length > limits.snippetChars || page.length > limits.snippetChars };
+  };
+
   // Search results as prompt text. Each snippet is capped: a search API can return pages of
   // text per result, which costs tokens and time without adding much evidence.
   const buildSearchContextBlock = (limits: EvidenceLimits): string => {
@@ -6326,13 +6351,7 @@ async function verifyClaimCascade(
     if (search.length === 0) return "";
     let block = "\n\nLIVE SEARCH RETRIEVAL CONTEXT:\n";
     search.forEach((s, i) => {
-      // A compact tier's source: only the text around the words of the claims it was picked for
-      if (s.compact_text) {
-        block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${s.compact_text} (URL: ${s.url})\n`;
-        return;
-      }
-      const fromPage = s.page_excerpt ? ` From the page itself: "${clipText(s.page_excerpt, limits.snippetChars)}"` : "";
-      block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${clipText(s.snippet, limits.snippetChars)}${fromPage} (URL: ${s.url})\n`;
+      block += `- [${i + 1}] (${sourceTypeOf(s)}) ${s.publisher}: ${shownSourceText(s, limits).text} (URL: ${s.url})\n`;
     });
     return block;
   };
@@ -6735,6 +6754,9 @@ async function verifyClaimCascade(
           title: src.title ?? null,
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
+          // How much of it the model saw (see shownSourceText)
+          seen_chars: shownSourceText(src, limits).seen,
+          trimmed: shownSourceText(src, limits).trimmed,
           // Found by a video topic group's search (tagged with its claims), or the article shown on screen at a claim
           ...(src.video_claims ? { video_claims: src.video_claims } : {}),
           ...(src.shown_article_for ? { shown_article_for: src.shown_article_for } : {}),
