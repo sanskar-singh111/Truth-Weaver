@@ -129,7 +129,7 @@ unit(10_000_000, "crore", "crores", "karod", "karor", "करोड़", "कर
 unit(1_000_000_000, "arab", "अरब", "ارب", "billion", "billions", "bn", "बिलियन", "بلین", "بلئین");
 unit(1_000_000_000_000, "trillion", "trillions", "ट्रिलियन", "ٹریلین");
 
-const PERCENT_WORDS = new Set(["percent", "per cent", "pratishat", "प्रतिशत", "फीसदी", "फ़ीसदी", "فیصد"].map((w) => w.normalize("NFC")));
+const PERCENT_WORDS = new Set(["percent", "pratishat", "प्रतिशत", "फीसदी", "फ़ीसदी", "فیصد"].map((w) => w.normalize("NFC")));
 
 // Devanagari and Arabic-Indic digits as ASCII
 function asciiDigits(text: string): string {
@@ -145,7 +145,8 @@ type Token = { kind: "number" | "unit" | "percent" | "other"; value: number; tex
 const TOKEN = /(\d[\d,]*(?:\.\d+)?)|(%)|([\p{L}\p{M}]+)/gu;
 
 function tokenize(text: string): Token[] {
-  const normalized = asciiDigits(text.normalize("NFC"));
+  // "per cent" is one percent word; written as "percent " it keeps every position in the text
+  const normalized = asciiDigits(text.normalize("NFC")).replace(/\bper cent\b/gi, "percent ");
   const tokens: Token[] = [];
   for (const m of normalized.matchAll(TOKEN)) {
     const start = m.index ?? 0;
@@ -337,6 +338,58 @@ export function screenFigureConflict(claim: string, screen: string): { claim: Pa
     }
   }
   return null;
+}
+
+// ------------------------------------------------------------------------------
+// A claim's key figures, and whether a text gives them
+// ------------------------------------------------------------------------------
+
+// Currency words after a number, and signs before it, each with the currency it names
+const CURRENCY_AFTER: Record<string, string> = {
+  paise: "paise", paisa: "paise", पैसे: "paise", पैसा: "paise", پیسے: "paise",
+  rupees: "rupees", rupee: "rupees", rs: "rupees", inr: "rupees", रुपये: "rupees", रुपए: "rupees", रुपया: "rupees", روپے: "rupees",
+  dollars: "dollars", dollar: "dollars", usd: "dollars", डॉलर: "dollars", ڈالر: "dollars",
+};
+const CURRENCY_BEFORE: Array<[RegExp, string]> = [
+  [/(?:₹|\brs\.?|\binr)\s*$/i, "rupees"],
+  [/(?:\$|\busd|\bus\$)\s*$/i, "dollars"],
+];
+// The multiplier units: a figure written with one is large enough to compare by value alone
+const MULTIPLIER = /(hazaar|hazar|hajar|thousand|lakh|lac|million|mn|crore|karod|karor|arab|billion|bn|trillion|हज़ार|हजार|लाख|करोड़|करोड|अरब|मिलियन|बिलियन|ट्रिलियन|ہزار|لاکھ|کروڑ|ارب|ملین|بلین|ٹریلین)/i;
+
+export interface KeyFigure {
+  figure: ParsedNumber;
+  // The currency it is in ("paise", "rupees", "dollars"); null for a percentage or an amount
+  // with a multiplier unit, which are compared by value
+  currency: string | null;
+}
+
+/**
+ * The key figures of a text: percentages, amounts with a multiplier unit ("17,000 crore",
+ * "4.38 trillion") and amounts in a currency ("99 paise", "₹500", "$2"), of any size. A bare
+ * number (a year, a count) is not one.
+ */
+export function keyFigures(text: string): KeyFigure[] {
+  const plain = text.normalize("NFC");
+  const out: KeyFigure[] = [];
+  for (const n of parseNumbers(text)) {
+    const after = plain.slice(n.end).match(/^\s*([\p{L}\p{M}]+)/u)?.[1]?.toLowerCase() ?? "";
+    const before = plain.slice(Math.max(0, n.start - 6), n.start);
+    const currency = CURRENCY_AFTER[after] ?? CURRENCY_BEFORE.find(([re]) => re.test(before))?.[1] ?? null;
+    if (n.percent || MULTIPLIER.test(n.text)) out.push({ figure: n, currency: n.percent ? null : currency && !MULTIPLIER.test(n.text) ? currency : null });
+    else if (currency) out.push({ figure: n, currency });
+  }
+  return out;
+}
+
+/**
+ * Whether `text` gives `key` within FIGURE_TOLERANCE: a percentage as a percentage, an amount in
+ * a currency as an amount in the same currency, any other key figure by value.
+ */
+export function textHasFigure(key: KeyFigure, text: string): boolean {
+  const near = (n: ParsedNumber) => n.percent === key.figure.percent && Math.abs(n.value - key.figure.value) <= FIGURE_TOLERANCE * Math.max(Math.abs(n.value), Math.abs(key.figure.value));
+  if (key.currency) return keyFigures(text).some((k) => k.currency === key.currency && near(k.figure));
+  return parseNumbers(text).some(near);
 }
 
 export interface NumberCheck {

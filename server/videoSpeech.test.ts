@@ -719,3 +719,26 @@ test("a number the first transcript heard in a line it left out still makes the 
   assert.equal(unclear.length, 1);
   assert.match(unclear[0], /4,000,000 crore.*chaar lakh crore/);
 });
+
+test("on every tier, a Supported claim whose key figure no given source text holds is shown as Unverified", () => {
+  const citations = [{ number: 1, source_type: "news" }, { number: 2, source_type: "news" }];
+  const given: Record<number, string> = {
+    1: "Officials say the state has large tracts of cheaper land for industry near its hubs.",
+    2: "Plots in the valley park are leased at 99 paise per acre to new factories.",
+  };
+  const answer = [{ claim_id: "V1", verdict: "Supported", reasoning: "Reports confirm cheap land [1].", relevant_sources: [1] }];
+  const landClaim = (id: string) => claim(id, { claim: "Some states offer land at 99 paise to attract companies." });
+  // Only [1] was given: it never says 99 paise
+  const thin = [landClaim("V1")];
+  applyVideoClaimAnswers(answer, thin, [citations[0]], () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(thin[0].verdict, "Unverified");
+  assert.match(thin[0].verdict_note ?? "", /99 paise is in no source text given to the model/);
+  // [2] was given and holds 99 paise: Supported stays
+  const held = [landClaim("V1")];
+  applyVideoClaimAnswers(answer, held, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(held[0].verdict, "Supported");
+  // A claim with no key figure is not touched
+  const plain = [claim("V1", { claim: "The dam opened to traffic." })];
+  applyVideoClaimAnswers([{ ...answer[0] }], plain, [citations[0]], () => null, null, null, (n) => given[n] ?? null);
+  assert.equal(plain[0].verdict, "Supported");
+});

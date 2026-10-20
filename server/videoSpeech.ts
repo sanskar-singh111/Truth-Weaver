@@ -5,7 +5,7 @@
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
-import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, type NumberCheck } from "./indianNumbers";
+import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, keyFigures, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, textHasFigure, type NumberCheck } from "./indianNumbers";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -604,7 +604,8 @@ export function applyVideoClaimAnswers(
   citations: Array<{ number: number; source_type: string }>,
   source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
   coverage: SourceCoverage | null = null,
-  thin: ThinSourceCheck | null = null
+  thin: ThinSourceCheck | null = null,
+  givenText: ((n: number) => string | null) | null = null
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
@@ -661,6 +662,16 @@ export function applyVideoClaimAnswers(
           `so the claim's figure is not shown to be false.`;
         claim.verdict = "Unverified";
         break;
+      }
+    }
+    // On every tier: a claim is not Supported when a key figure of it (a percentage, or an
+    // amount with a unit or a currency) is in no text the model was given (see keyFigures)
+    if (claim.verdict === "Supported" && givenText) {
+      const missing = keyFigures(claim.claim).filter((key) => !citations.some((c) => textHasFigure(key, givenText(c.number) ?? "")));
+      if (missing.length > 0) {
+        const figures = missing.map((k) => `${k.figure.text}${k.figure.percent ? "%" : ""}${k.currency && !k.figure.text.toLowerCase().includes(k.currency) ? ` ${k.currency}` : ""}`).join(", ");
+        claim.verdict_note = `The model rated this claim "Supported", but ${figures} is in no source text given to the model, so the claim's figure is not shown to be right.`;
+        claim.verdict = "Unverified";
       }
     }
     // A claim the code found uncertain (an unclear number, name or reference) is never decisive

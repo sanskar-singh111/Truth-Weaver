@@ -3583,6 +3583,8 @@ interface ResponseExtras {
     video_claims_rated?: number;
     // Sources that are not social media found for this request, numbered for this tier or not
     usable_found?: number;
+    // The text of each numbered source as the model was shown it
+    given_texts?: Record<number, string>;
   };
 }
 
@@ -3945,7 +3947,9 @@ function formatVerificationResponse(
       backup: !extras.answeredBy?.startsWith("Gemini"),
       isThin: (n: number) => citations.some((c) => c.number === n && c.trimmed === true && (c.seen_chars ?? 0) < THIN_SOURCE_CHARS),
     };
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage, thin) : [];
+    const givenTexts = extras.evidenceGiven?.given_texts ?? null;
+    const givenText = givenTexts ? (n: number) => givenTexts[n] ?? null : null;
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage, thin, givenText) : [];
     if (extras.answeredBy && !mediaCheckOnly) {
       for (const claim of speech.claims.slice(asked)) {
         claim.verdict_note = `Not rated: ${extras.answeredBy} answered this report, and its token limit leaves room to rate the ${asked} most important claims only.`;
@@ -6754,6 +6758,11 @@ async function verifyClaimCascade(
       snippet_chars: limits.snippetChars,
       // How many of the video's claims, most important first, this tier was asked to rate
       video_claims_rated: ratedClaims,
+      // What the model was shown of each numbered source (see shownSourceText)
+      given_texts: Object.fromEntries([
+        ...search.map((src, i) => [i + 1, shownSourceText(src, limits).text]),
+        ...factChecks.map((fc, i) => [firstFactCheckNumber + i, `${fc.title ?? ""} ${fc.claim_text ?? ""} ${fc.textual_rating ?? ""}`]),
+      ]) as Record<number, string>,
       // Every usable source found, whether or not this tier was given it
       usable_found:
         liveSources.filter((src) => sourceTypeOf(src) !== "social media").length +

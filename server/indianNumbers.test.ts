@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareNumbers, indianDigits, numberForms, parseNumbers, matchingFigure, FIGURE_TOLERANCE, screenFigureConflict } from "./indianNumbers";
+import { compareNumbers, indianDigits, numberForms, parseNumbers, matchingFigure, FIGURE_TOLERANCE, screenFigureConflict, keyFigures, textHasFigure } from "./indianNumbers";
 
 const values = (text: string) => parseNumbers(text).map((n) => (n.percent ? `${n.value}%` : n.value));
 
@@ -112,4 +112,33 @@ test("a claim figure the screen suggests was misheard: a unit off by a power of 
   // Percentages only against percentages
   assert.equal(screenFigureConflict("Growth was 47%.", "Growth 4.7 lakh"), null);
   assert.ok(screenFigureConflict("Growth was 47%.", "Growth: 4.7%"));
+});
+
+test("a text's key figures are percentages, amounts with a unit and amounts in a currency, of any size", () => {
+  const keys = (text: string) => keyFigures(text).map((k) => [k.figure.value, k.figure.percent, k.currency]);
+  assert.deepEqual(keys("Land is offered at 99 paise an acre."), [[99, false, "paise"]]);
+  assert.deepEqual(keys("जमीन 99 पैसे में दी जा रही है"), [[99, false, "paise"]]);
+  assert.deepEqual(keys("a ₹500 fine and a $2 fee"), [[500, false, "rupees"], [2, false, "dollars"]]);
+  assert.deepEqual(keys("The valley drew 17,000 crore."), [[1.7e11, false, null]]);
+  assert.deepEqual(keys("It grew 4.7% a year."), [[4.7, true, null]]);
+  // Years and counts are not key figures
+  assert.deepEqual(keys("Three seats were won in 2019 by 15 people."), []);
+});
+
+test("a key figure is found by value, a currency amount only in the same currency", () => {
+  const paise = keyFigures("Land is offered at 99 paise an acre.")[0];
+  assert.equal(textHasFigure(paise, "Plots go for 99 paise per acre in the scheme."), true);
+  assert.equal(textHasFigure(paise, "भूखंड 99 पैसे प्रति एकड़ में"), true);
+  // 100 acres is near 99 but not an amount in paise; no figure at all is no match
+  assert.equal(textHasFigure(paise, "The scheme covers 100 acres."), false);
+  assert.equal(textHasFigure(paise, "The state offers cheaper land near its hubs."), false);
+  // An amount with a unit is found by value, in any unit or script
+  const crore = keyFigures("The valley drew 17,000 crore.")[0];
+  assert.equal(textHasFigure(crore, "Inflows stood at Rs. 16,949.75 crore."), true);
+  assert.equal(textHasFigure(crore, "Inflows stood at ₹13,945.50 crore."), false);
+  assert.equal(textHasFigure(keyFigures("a 4.4 lakh crore budget")[0], "a Rs 4.38 trillion budget"), true);
+  // A percentage only as a percentage
+  const pct = keyFigures("It grew 4.7% a year.")[0];
+  assert.equal(textHasFigure(pct, "growth of 4.7 per cent"), true);
+  assert.equal(textHasFigure(pct, "4.7 million people"), false);
 });
