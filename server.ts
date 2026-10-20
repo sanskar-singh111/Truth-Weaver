@@ -2930,7 +2930,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
     model: TRANSCRIBE_MODEL,
     // The kept transcript's language: the Hindi one when it replaced the Urdu one
     language: keptHindi ? read.language ?? "Hindi" : detected,
-    first_pass: keptHindi ? { language: detected, segments: firstRead.segments } : null,
+    first_pass: keptHindi ? { language: detected, segments: firstRead.segments, left_out: firstRead.left_out } : null,
     detected_language: detected,
     asked_language: asked,
     script: scriptOf(read.segments),
@@ -3032,7 +3032,9 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     }
     result.claims = readPickedClaims(parsed, segments, claimsTheBudgetCanSearch());
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
-    const firstPass = result.transcript?.first_pass?.segments ?? null;
+    // The first transcript's lines, those it left out included (see unclearNumbers)
+    const first = result.transcript?.first_pass ?? null;
+    const firstPass = first ? [...first.segments, ...(first.left_out ?? [])].sort((a, b) => a.start - b.start) : null;
     if (firstPass) {
       for (const claim of result.claims) {
         const unclear = unclearNumbers(claim, firstPass);

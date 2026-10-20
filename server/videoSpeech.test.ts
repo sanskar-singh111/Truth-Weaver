@@ -79,16 +79,21 @@ test("readWhisperSegments keeps spoken segments and drops ones Whisper marks as 
     { start: 15, end: 18, text: "It cost two crore." },
   ]);
   assert.equal(read.dropped, 4);
+  // The left-out lines with text and times in order are kept aside, for comparing numbers only
+  assert.deepEqual(
+    read.left_out.map((seg) => seg.start),
+    [4.2, 9]
+  );
 });
 
 test("readWhisperSegments drops a line with no letter or digit", () => {
   const read = readWhisperSegments({ segments: [{ start: 0, end: 2, text: " . ", no_speech_prob: 0.1, avg_logprob: -0.3, compression_ratio: 1 }] });
-  assert.deepEqual(read, { language: null, segments: [], dropped: 1 });
+  assert.deepEqual(read, { language: null, segments: [], dropped: 1, left_out: [] });
 });
 
 test("readWhisperSegments copes with an answer without segments", () => {
-  assert.deepEqual(readWhisperSegments({ text: "hello" }), { language: null, segments: [], dropped: 0 });
-  assert.deepEqual(readWhisperSegments(null), { language: null, segments: [], dropped: 0 });
+  assert.deepEqual(readWhisperSegments({ text: "hello" }), { language: null, segments: [], dropped: 0, left_out: [] });
+  assert.deepEqual(readWhisperSegments(null), { language: null, segments: [], dropped: 0, left_out: [] });
 });
 
 test("readGroqLimits keeps every x-ratelimit header and Retry-After, as sent", () => {
@@ -702,4 +707,15 @@ test("on every tier, a Contradicted claim whose figure a given source also gives
   const supported = [figure("V1")];
   applyVideoClaimAnswers([{ ...answer[0], verdict: "Supported", reasoning: "It was so [2]." }], supported, citations, source, null, null);
   assert.equal(supported[0].verdict, "Supported");
+});
+
+test("a number the first transcript heard in a line it left out still makes the claim's number unclear", () => {
+  const claimAt = { claim: "The Rivermouth budget is 4,000,000 crore.", start: 33.5, end: 39.9 };
+  // The first transcript kept no line at that time, but left out one that heard "chaar lakh crore"
+  const kept = [{ start: 0, end: 5, text: "The dam opened in 1998." }];
+  const leftOut = [{ start: 33.5, end: 36.6, text: "Rivermouth ka budget chaar lakh crore hai" }];
+  assert.deepEqual(unclearNumbers(claimAt, kept), []);
+  const unclear = unclearNumbers(claimAt, [...kept, ...leftOut].sort((a, b) => a.start - b.start));
+  assert.equal(unclear.length, 1);
+  assert.match(unclear[0], /4,000,000 crore.*chaar lakh crore/);
 });

@@ -100,8 +100,9 @@ export interface Transcript {
   // The script most of the kept transcript's letters are in (see scriptOf)
   script?: "Devanagari" | "Arabic" | "Latin" | "other" | null;
   // When the Hindi transcript replaced the first one: the first, kept to compare numbers with
-  // (see unclearNumbers)
-  first_pass?: { language: string | null; segments: TranscriptSegment[] } | null;
+  // (see unclearNumbers), with the lines it left out as unlikely speech or repetition: a number
+  // heard there still shows the two transcripts disagree
+  first_pass?: { language: string | null; segments: TranscriptSegment[]; left_out?: TranscriptSegment[] } | null;
   segments: TranscriptSegment[];
   // Segments left out because the model marked them as unlikely to be speech, or as text
   // that repeats itself (see readWhisperSegments)
@@ -153,9 +154,11 @@ const TRANSCRIPT_MAX_SEGMENTS = 200;
  * and not marked by the model as unlikely speech (no_speech_prob over 0.6 with avg_logprob under
  * -1) or repeating itself (compression_ratio over 2.4).
  */
-export function readWhisperSegments(body: any): { language: string | null; segments: TranscriptSegment[]; dropped: number } {
+export function readWhisperSegments(body: any): { language: string | null; segments: TranscriptSegment[]; dropped: number; left_out: TranscriptSegment[] } {
   const raw: any[] = Array.isArray(body?.segments) ? body.segments : [];
   const segments: TranscriptSegment[] = [];
+  // The lines with text and times that were left out as unlikely speech or repetition
+  const leftOut: TranscriptSegment[] = [];
   let dropped = 0;
   for (const seg of raw) {
     const text = typeof seg?.text === "string" ? seg.text.replace(/\s+/g, " ").trim() : "";
@@ -169,6 +172,9 @@ export function readWhisperSegments(body: any): { language: string | null; segme
     // A line with no letter or digit (".", "...") is not speech
     const saysNothing = !/[\p{L}\p{N}]/u.test(text);
     if (!text || saysNothing || !Number.isFinite(start) || !Number.isFinite(end) || end < start || unlikelySpeech || repeats) {
+      if (text && !saysNothing && Number.isFinite(start) && Number.isFinite(end) && end >= start && leftOut.length < TRANSCRIPT_MAX_SEGMENTS) {
+        leftOut.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), text: text.slice(0, SEGMENT_MAX_CHARS) });
+      }
       dropped++;
       continue;
     }
@@ -179,7 +185,7 @@ export function readWhisperSegments(body: any): { language: string | null; segme
     segments.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)), text: text.slice(0, SEGMENT_MAX_CHARS) });
   }
   const language = typeof body?.language === "string" && body.language.trim() ? body.language.trim() : null;
-  return { language, segments, dropped };
+  return { language, segments, dropped, left_out: leftOut };
 }
 
 // ------------------------------------------------------------------------------
@@ -756,7 +762,8 @@ export const UNCLEAR_NUMBER = "The spoken number is unclear in the audio";
 /**
  * The numbers in a claim that the first transcript heard differently, when a second (Hindi)
  * transcript replaced it: in the first transcript's lines that overlap the claim's time (with
- * a second either side) there is a number, and none of them is the claim's. Which reading is
+ * a second either side), those it kept and those it left out as unlikely speech or repetition
+ * alike, there is a number, and none of them is the claim's. Which reading is
  * right is not guessed. Nothing is reported when the first transcript has no number there: a
  * reading that could not be parsed is not a different one.
  */
