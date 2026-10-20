@@ -21,8 +21,10 @@ import {
   mediaTieBreach,
   namesAccount,
   saysWhatFootageShows,
-  verdictFromVideoClaims,
+  falseVideoClaimBlocksSupported,
+  verdictFromRankedVideoClaims,
   verdictRestsOnVideoClaims,
+  VIDEO_VERDICT_TOP_CLAIMS,
 } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
@@ -4052,9 +4054,17 @@ function formatVerificationResponse(
     }
   }
   delete data.video_claims;
+  // The claims' ratings, most important first (null for one not rated), and as "V1 Supported"
+  const rankedVideo = speech ? speech.claims.map((c) => c.verdict) : [];
+  const rankedList = (speech?.claims ?? []).filter((c) => c.verdict).map((c) => `${c.id} ${c.verdict}`).join(", ");
+  if (speech && speech.claims.length > 0) {
+    const checked = speech.claims.filter((c) => c.verdict && c.relevant_sources.length > 0).length;
+    console.log(`[Evidence] Video claims: ${speech.claims.length} found, ${checked} checked (rated with at least one relevant source).`);
+  }
 
   // A post whose text is only an opinion takes its overall verdict from its video's claims
-  // (see verdictFromVideoClaims), when the model rated any. The model says whether the text is
+  // (see verdictFromRankedVideoClaims: the 3 most important by the atomic rule, and any other
+  // rated false stops it from being Supported), when the model rated any of the 3. The model says whether the text is
   // only an opinion ("post_text_is_opinion"), or rated the post "Opinion".
   // A post text that says what its video shows presents the video as showing it, so it is never
   // taken as only an opinion here (see verdictRestsOnVideoClaims)
@@ -4065,11 +4075,11 @@ function formatVerificationResponse(
       postText: extras.ownText ?? unfurled?.verbatimContent ?? extras.claimText ?? "",
       modelSaysOpinion: data.post_text_is_opinion === true,
       modelLabel: reportedVerdict.verdict_label,
-      videoVerdicts,
+      videoVerdicts: rankedVideo,
     });
   delete data.post_text_is_opinion;
   if (verdictFromVideo) {
-    const fromVideo = verdictFromVideoClaims(videoVerdicts) as string;
+    const fromVideo = verdictFromRankedVideoClaims(rankedVideo) as string;
     const original = reportedVerdict.verdict_label;
     // A video sent with no text at all has no text of its own to be an opinion
     const noText = !(extras.ownText ?? "").trim();
@@ -4077,14 +4087,14 @@ function formatVerificationResponse(
       verdictAdjustment = {
         original_verdict: original,
         reason: isMostlyDevanagari(extras.claimText ?? "")
-          ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${videoVerdicts.join(", ")}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
+          ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${rankedList}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
           : noText
-          ? `No text was sent with this video, so its own claims were rated (${videoVerdicts.join(", ")}); the overall verdict follows them: ${fromVideo}.`
-          : `The post's text is an opinion, but its video makes factual claims, rated ${videoVerdicts.join(", ")}; the overall verdict follows them: ${fromVideo}.`,
+          ? `No text was sent with this video, so its own claims were rated (${rankedList}); the overall verdict follows them: ${fromVideo}.`
+          : `The post's text is an opinion, but its video makes factual claims, rated ${rankedList}; the overall verdict follows them: ${fromVideo}.`,
       };
-      console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${videoVerdicts.join(", ")}.`);
+      console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${rankedList}.`);
     } else {
-      console.log(`[Evidence] The post's text is an opinion; the overall verdict ${fromVideo} follows its video's claims (${videoVerdicts.join(", ")}).`);
+      console.log(`[Evidence] The post's text is an opinion; the overall verdict ${fromVideo} follows its video's claims (${rankedList}).`);
     }
     reportedVerdict.verdict_label = fromVideo;
   }
@@ -4117,14 +4127,19 @@ function formatVerificationResponse(
     console.log(`[Evidence] Speaker attribution to ${speakerName}: ${tied ? `tied by [${tiedBy}]` : `not tied${tiedBy !== null ? ` ([${tiedBy}] does not name them, or is social media that is not their own upload)` : ""}`}.`);
   }
 
-  // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported,
-  // the video's claims included (see atomicConsistency in server/evidenceRule.ts); otherwise
-  // Mixed or Unverified
+  // Atomic consistency: "Supported" only when every sub-claim the model rated is Supported
+  // (see atomicConsistency in server/evidenceRule.ts); otherwise Mixed or Unverified. When the
+  // verdict rests on the video's claims, its 3 most important claims count as sub-claims, and
+  // any other claim only when it is rated false; when the post's own text makes the claim, the
+  // video's claims are left to the step after this one.
+  const videoForAtomic = verdictFromVideo
+    ? [...rankedVideo.slice(0, VIDEO_VERDICT_TOP_CLAIMS), ...rankedVideo.slice(VIDEO_VERDICT_TOP_CLAIMS).filter((v) => v === "Contradicted" || v === "Misleading")].filter(Boolean)
+    : [];
   const atomic =
     extras.answeredBy && !breach
       ? atomicConsistency(reportedVerdict.verdict_label, [
           ...(Array.isArray(data.atomic_claims) ? data.atomic_claims : []),
-          ...videoVerdicts.map((verdict) => ({ verdict })),
+          ...videoForAtomic.map((verdict) => ({ verdict })),
           ...(speakerAttribution ? [{ verdict: speakerAttribution.tied ? "Supported" : "Unverified" }] : []),
         ])
       : null;
@@ -4139,6 +4154,22 @@ function formatVerificationResponse(
     };
     reportedVerdict.verdict_label = atomic.label;
     console.warn(`[Evidence] Verdict changed from ${original} to ${atomic.label}: the claim's parts were rated ${list}.`);
+  }
+
+  // A post whose own text makes the claim: a video claim rated false stops it from being Supported
+  // (see falseVideoClaimBlocksSupported)
+  const blocked = extras.answeredBy && !breach && !verdictFromVideo ? falseVideoClaimBlocksSupported(reportedVerdict.verdict_label, rankedVideo) : null;
+  if (blocked) {
+    const original = reportedVerdict.verdict_label;
+    const falseOnes = (speech?.claims ?? []).filter((c) => c.verdict === "Contradicted" || c.verdict === "Misleading").map((c) => `${c.id} ${c.verdict}`).join(", ");
+    verdictAdjustment = {
+      original_verdict: verdictAdjustment?.original_verdict ?? original,
+      reason: isMostlyDevanagari(extras.claimText ?? "")
+        ? `पोस्ट का दावा Supported आँका गया, पर उसके वीडियो के दावे ${falseOnes} आँके गए, इसलिए यह नतीजा Mixed दिखाया गया है।`
+        : `The post's claim was rated Supported, but claims made in its video were rated ${falseOnes}, so this result is shown as Mixed.`,
+    };
+    reportedVerdict.verdict_label = blocked;
+    console.warn(`[Evidence] Verdict changed from ${original} to Mixed: the video's claims ${falseOnes} were rated false.`);
   }
 
   // Media rule: a post's image or video is not shown to depict an event by reports that the

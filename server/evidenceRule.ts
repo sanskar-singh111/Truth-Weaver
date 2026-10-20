@@ -154,6 +154,31 @@ export function verdictFromVideoClaims(verdicts: string[]): "Supported" | "Contr
   return "Unverified";
 }
 
+// The overall verdict from a video's claims rests on this many of its most important ones
+export const VIDEO_VERDICT_TOP_CLAIMS = 3;
+const isFalseVerdict = (v: string | null) => v === "Contradicted" || v === "Misleading";
+
+/**
+ * The overall verdict from a video's claims, given their ratings most important first (null for
+ * a claim not rated): the VIDEO_VERDICT_TOP_CLAIMS most important by the atomic rule (see
+ * verdictFromVideoClaims), then any other claim rated Contradicted or Misleading stops the
+ * verdict from being Supported: it becomes Mixed. Another claim rated Unverified changes
+ * nothing. null when none of the most important claims was rated.
+ */
+export function verdictFromRankedVideoClaims(ranked: Array<string | null>): "Supported" | "Contradicted" | "Misleading" | "Mixed" | "Unverified" | null {
+  const top = verdictFromVideoClaims(ranked.slice(0, VIDEO_VERDICT_TOP_CLAIMS).filter((v): v is string => typeof v === "string"));
+  if (top === "Supported" && ranked.slice(VIDEO_VERDICT_TOP_CLAIMS).some(isFalseVerdict)) return "Mixed";
+  return top;
+}
+
+/**
+ * For a post whose own text makes a claim: an overall Supported becomes Mixed when any of its
+ * video's claims was rated Contradicted or Misleading. Returns "Mixed" then, else null.
+ */
+export function falseVideoClaimBlocksSupported(verdictLabel: string, videoVerdicts: Array<string | null>): "Mixed" | null {
+  return verdictLabel === "Supported" && videoVerdicts.some(isFalseVerdict) ? "Mixed" : null;
+}
+
 // ------------------------------------------------------------------------------
 // Claims a video's speaker makes: which tie each needs
 // ------------------------------------------------------------------------------
@@ -262,10 +287,11 @@ export function videoClaimTieBreach(
  * only when its own text is only an opinion (the model says so, or rated it "Opinion") or there
  * is no text at all (a video uploaded with none), that
  * text does not say what the video shows (then the post presents the video as showing it, and
- * the media rule applies), and the model rated at least one of the video's claims.
+ * the media rule applies), and the model rated at least one of the video's most important
+ * claims (see verdictFromRankedVideoClaims). `videoVerdicts` are the ratings, most important first.
  */
-export function verdictRestsOnVideoClaims(input: { postText: string; modelSaysOpinion: boolean; modelLabel: string; videoVerdicts: string[] }): boolean {
+export function verdictRestsOnVideoClaims(input: { postText: string; modelSaysOpinion: boolean; modelLabel: string; videoVerdicts: Array<string | null> }): boolean {
   // No text at all (a video uploaded on its own) has nothing of its own to rate either
   const opinion = !input.postText.trim() || input.modelSaysOpinion || input.modelLabel === "Opinion";
-  return opinion && !saysWhatFootageShows(input.postText) && verdictFromVideoClaims(input.videoVerdicts) !== null;
+  return opinion && !saysWhatFootageShows(input.postText) && verdictFromRankedVideoClaims(input.videoVerdicts) !== null;
 }

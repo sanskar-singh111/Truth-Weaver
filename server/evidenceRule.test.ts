@@ -13,6 +13,8 @@ import {
   mentionsMedia,
   namesAccount,
   namesSpeaker,
+  falseVideoClaimBlocksSupported,
+  verdictFromRankedVideoClaims,
   verdictFromVideoClaims,
   verdictRestsOnVideoClaims,
   videoClaimKind,
@@ -141,6 +143,30 @@ test("an opinion post's verdict follows its video's claims", () => {
   assert.equal(verdictFromVideoClaims(["Supported", "Unverified"]), "Unverified");
   assert.equal(verdictFromVideoClaims(["Opinion"]), null);
   assert.equal(verdictFromVideoClaims([]), null);
+});
+
+test("a video's overall verdict comes from its 3 most important claims, and a false one elsewhere blocks Supported", () => {
+  assert.equal(verdictFromRankedVideoClaims(["Supported", "Supported", "Supported", "Unverified", null]), "Supported");
+  // Another claim rated false: Supported becomes Mixed
+  assert.equal(verdictFromRankedVideoClaims(["Supported", "Supported", "Supported", "Unverified", "Contradicted"]), "Mixed");
+  assert.equal(verdictFromRankedVideoClaims(["Supported", "Supported", "Supported", "Misleading"]), "Mixed");
+  // The atomic rule on the 3: one unverified among them keeps it from Supported
+  assert.equal(verdictFromRankedVideoClaims(["Supported", "Unverified", "Supported", "Supported"]), "Unverified");
+  assert.equal(verdictFromRankedVideoClaims(["Contradicted", "Supported", "Supported"]), "Mixed");
+  // A claim not rated is left out of the 3
+  assert.equal(verdictFromRankedVideoClaims(["Supported", null, "Supported", "Contradicted"]), "Mixed");
+  // Other claims change nothing but Supported
+  assert.equal(verdictFromRankedVideoClaims(["Contradicted", "Contradicted", "Contradicted", "Supported"]), "Contradicted");
+  // None of the 3 rated: no verdict from the video
+  assert.equal(verdictFromRankedVideoClaims([null, null, null, "Contradicted"]), null);
+  assert.equal(verdictFromRankedVideoClaims([]), null);
+});
+
+test("a post's own Supported claim becomes Mixed when a claim in its video is rated false", () => {
+  assert.equal(falseVideoClaimBlocksSupported("Supported", ["Supported", null, "Misleading"]), "Mixed");
+  assert.equal(falseVideoClaimBlocksSupported("Supported", ["Supported", "Unverified", null]), null);
+  assert.equal(falseVideoClaimBlocksSupported("Unverified", ["Contradicted"]), null);
+  assert.equal(falseVideoClaimBlocksSupported("Supported", []), null);
 });
 
 // The names, places and sites in these tests are made up

@@ -210,12 +210,24 @@ export const VideoClaimsSection: React.FC<{
 }> = ({ speech, citations, speakerAttribution }) => {
   const transcript = speech.transcript;
   const limits = speech.groq_limits;
+  // Checked: rated, with at least one numbered source that speaks to the claim
+  const checked = speech.claims.filter((c) => c.verdict && (c.relevant_sources?.length ?? 0) > 0).length;
   return (
     <div className="print-flow p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4">
       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
         <Mic className="w-4 h-4 text-violet-500" />
-        Claims made in the video{speech.claims.length > 0 ? ` (${speech.claims.length})` : ""}
+        Claims made in the video
       </h3>
+
+      {speech.claims.length > 0 && (
+        <p className="text-sm font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
+          {speech.claims.length} claim{speech.claims.length === 1 ? "" : "s"} found, {checked} checked
+          <span className={`block text-[11px] font-normal leading-relaxed ${label}`}>
+            Checked means rated with at least one source that speaks to the claim. When the overall verdict rests on the video, it comes from the 3 most
+            important claims; any other claim rated Contradicted or Misleading stops it from being Supported.
+          </span>
+        </p>
+      )}
 
       <p className={`text-[11px] leading-relaxed ${label}`}>
         {transcript
