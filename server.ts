@@ -5021,7 +5021,8 @@ function groqReasoningParams(model: string): Record<string, string> {
 // ==============================================================================
 
 // Testing switch: FORCE_TIER=2 or 3 skips the tiers before it, so a later tier can be
-// exercised on demand. Unset (or 1) runs the normal cascade.
+// exercised on demand; Gemini is then skipped for the visual notes too, so their fallback runs.
+// Unset (or 1) runs the normal cascade.
 const FORCE_TIER = [1, 2, 3].includes(Number(process.env.FORCE_TIER)) ? Number(process.env.FORCE_TIER) : 0;
 
 // Testing switch: LOG_MODEL_PROMPTS=true logs the user part of each answering prompt (the post,
@@ -5411,6 +5412,10 @@ export interface VisualNotes {
   // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
   status: "made" | "failed";
   model: string;
+  // Who ran the model: Gemini, or OpenRouter when Gemini wrote no notes (see writeVisualNotesLive)
+  provider: "Gemini" | "OpenRouter";
+  // Why Gemini wrote no notes, when OpenRouter wrote them; null otherwise
+  gemini_error: string | null;
   // What the notes were written from
   media: "post_image" | "video_frames";
   // How many images the model was shown (0 when the call was not made)
@@ -5424,7 +5429,7 @@ export interface VisualNotes {
   // Other readable text
   other_text: string[];
   objects: string[];
-  // Token use as Gemini reported it; null when it reported none or no call was made
+  // Token use as the provider reported it; null when it reported none or no call was made
   tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
   seconds: number | null;
   error: string | null;
@@ -5448,14 +5453,19 @@ function writeVisualNotes(
   return tapedModel(key, () => writeVisualNotesLive(images, media, claimFrameIds));
 }
 
-async function writeVisualNotesLive(
-  images: Array<{ buffer: Buffer; mime: string; label: string }>,
-  media: VisualNotes["media"],
-  claimFrameIds: string[] = []
-): Promise<VisualNotes> {
-  const notes: VisualNotes = {
+// When Gemini writes no notes, OpenRouter's free vision models are tried in this order. Both
+// accept several images in one request, and OpenRouter serves their free variants through
+// Google AI Studio. Groq's vision model is not used: it takes at most 3 images, at 2,048 tokens
+// each, which the free plan's 8,000 tokens a minute (shared with the answering model) cannot fit.
+const VISUAL_NOTES_FALLBACK_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"];
+const VISUAL_NOTES_FALLBACK_MAX_TOKENS = 2_000;
+
+function emptyNotes(media: VisualNotes["media"], model: string, provider: VisualNotes["provider"]): VisualNotes {
+  return {
     status: "failed",
-    model: VISUAL_NOTES_MODEL,
+    model,
+    provider,
+    gemini_error: null,
     media,
     images: 0,
     place: null,
@@ -5470,6 +5480,64 @@ async function writeVisualNotesLive(
     query_writer: null,
     claim_frames: [],
   };
+}
+
+/**
+ * Fills `notes` from a model's answer text and marks them made; false (with notes.error set)
+ * when the answer holds no JSON object. Every field passes through cleanNoteText, which removes
+ * email addresses and long runs of digits (phone numbers, PIN codes, ID numbers) before the
+ * notes are used anywhere.
+ */
+function readNotesAnswer(notes: VisualNotes, text: string, claimFrameIds: string[]): boolean {
+  const parsed = cleanLlmJson(text);
+  if (!parsed || typeof parsed !== "object") {
+    // The answer is a reading of the media too, so it is filtered like the notes
+    notes.error = `${notes.model} gave no JSON; answer began: "${redactNoteText(clipText(text, 120))}"`;
+    return false;
+  }
+  const list = (value: unknown, maxChars: number, maxEntries: number) =>
+    [...new Set((Array.isArray(value) ? value : []).map((v: unknown) => cleanNoteText(v, maxChars)).filter((v): v is string => Boolean(v)))].slice(0, maxEntries);
+  notes.place = cleanNoteText(parsed.place, 80);
+  notes.subject = cleanNoteText(parsed.subject, VISUAL_NOTES_SUBJECT_MAX_CHARS);
+  notes.names = list(parsed.names, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_NAMES);
+  notes.dates = list(parsed.dates, 40, VISUAL_NOTES_MAX_DATES);
+  notes.other_text = list(parsed.other_text, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_OTHER_TEXT);
+  notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
+  // The text on each claim frame, through the same filter
+  notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
+  notes.status = "made";
+  return true;
+}
+
+/**
+ * The notes from Gemini, else from OpenRouter's free vision models (see
+ * VISUAL_NOTES_FALLBACK_MODELS), which are given the same images, instruction and time. Notes
+ * written by the fallback say why Gemini wrote none (gemini_error).
+ */
+async function writeVisualNotesLive(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[] = []
+): Promise<VisualNotes> {
+  const gemini = await writeVisualNotesWithGemini(images, media, claimFrameIds);
+  if (gemini.status === "made" || !openrouterPool.hasKeys()) return gemini;
+  console.warn(`[Search] Gemini wrote no visual notes (${gemini.error}); trying OpenRouter's free vision models.`);
+  const fallback = await writeVisualNotesWithOpenRouter(images, media, claimFrameIds);
+  fallback.gemini_error = gemini.error;
+  if (fallback.status === "made") return fallback;
+  return { ...gemini, error: `${gemini.error}; then OpenRouter: ${fallback.error}`, seconds: gemini.seconds !== null || fallback.seconds !== null ? Number(((gemini.seconds ?? 0) + (fallback.seconds ?? 0)).toFixed(2)) : null };
+}
+
+async function writeVisualNotesWithGemini(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[]
+): Promise<VisualNotes> {
+  const notes = emptyNotes(media, VISUAL_NOTES_MODEL, "Gemini");
+  if (FORCE_TIER > 1) {
+    notes.error = `FORCE_TIER=${FORCE_TIER} skips Gemini (testing switch)`;
+    return notes;
+  }
   const keyIdx = geminiPool.keys.findIndex((_key, i) => !activeCooldown("gemini", VISUAL_NOTES_MODEL, i));
   if (keyIdx === -1) {
     notes.error = geminiPool.hasKeys() ? `every Gemini key is cooling down for ${VISUAL_NOTES_MODEL}` : "no Gemini key is set";
@@ -5501,25 +5569,7 @@ async function writeVisualNotesLive(
     if (typeof usage.promptTokenCount === "number") {
       notes.tokens = { prompt: count(usage.promptTokenCount), output: count(usage.candidatesTokenCount), thinking: count(usage.thoughtsTokenCount) };
     }
-    const parsed = cleanLlmJson(response.text || "");
-    if (!parsed || typeof parsed !== "object") {
-      // The answer is a reading of the media too, so it is filtered like the notes
-      notes.error = `${VISUAL_NOTES_MODEL} gave no JSON; answer began: "${redactNoteText(clipText(response.text || "", 120))}"`;
-      return notes;
-    }
-    // Every field passes through cleanNoteText, which removes email addresses and long runs of
-    // digits (phone numbers, PIN codes, ID numbers) before the notes are used anywhere
-    const list = (value: unknown, maxChars: number, maxEntries: number) =>
-      [...new Set((Array.isArray(value) ? value : []).map((v: unknown) => cleanNoteText(v, maxChars)).filter((v): v is string => Boolean(v)))].slice(0, maxEntries);
-    notes.place = cleanNoteText(parsed.place, 80);
-    notes.subject = cleanNoteText(parsed.subject, VISUAL_NOTES_SUBJECT_MAX_CHARS);
-    notes.names = list(parsed.names, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_NAMES);
-    notes.dates = list(parsed.dates, 40, VISUAL_NOTES_MAX_DATES);
-    notes.other_text = list(parsed.other_text, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_OTHER_TEXT);
-    notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
-    // The text on each claim frame, through the same filter
-    notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
-    notes.status = "made";
+    readNotesAnswer(notes, response.text || "", claimFrameIds);
     return notes;
   } catch (err: any) {
     notes.seconds = Number(secondsSince(startedAt));
@@ -5527,6 +5577,87 @@ async function writeVisualNotesLive(
     coolGeminiAfter429(VISUAL_NOTES_MODEL, keyIdx, err);
     return notes;
   }
+}
+
+// One OpenRouter key, the fallback models in order, all within the time the Gemini call gets
+async function writeVisualNotesWithOpenRouter(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[]
+): Promise<VisualNotes> {
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME;
+  const failures: string[] = [];
+  let last = emptyNotes(media, VISUAL_NOTES_FALLBACK_MODELS[0], "OpenRouter");
+  const content: any[] = images.flatMap((image) => [
+    { type: "text", text: image.label },
+    { type: "image_url", image_url: { url: `data:${image.mime};base64,${image.buffer.toString("base64")}` } },
+  ]);
+  content.push({ type: "text", text: "List what is visible in the images above, as instructed." });
+  for (const model of VISUAL_NOTES_FALLBACK_MODELS) {
+    const keyIdx = openrouterPool.keys.findIndex((_key, i) => !activeCooldown("openrouter", model, i));
+    if (keyIdx === -1) {
+      failures.push(`${model}: cooling down`);
+      continue;
+    }
+    const timeoutMs = deadlineAt - Date.now();
+    if (timeoutMs < 2_000) {
+      failures.push(`${model}: no time left`);
+      break;
+    }
+    const notes = emptyNotes(media, model, "OpenRouter");
+    notes.images = images.length;
+    last = notes;
+    const calledAt = Date.now();
+    try {
+      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openrouterPool.keys[keyIdx]}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "http://localhost:3000",
+          "X-Title": "Truth Weaver OSINT",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : "") },
+            { role: "user", content },
+          ],
+          temperature: 0,
+          response_format: { type: "json_object" },
+          max_tokens: VISUAL_NOTES_FALLBACK_MAX_TOKENS,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      notes.seconds = Number(secondsSince(calledAt));
+      if (resp.status !== 200) {
+        const detail = await describeLlmHttpError(resp);
+        if (resp.status === 429) setCooldown("openrouter", model, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
+        failures.push(`${model}: ${detail}`);
+        continue;
+      }
+      const body = await resp.json();
+      // OpenRouter can report an upstream provider failure inside a 200 response
+      if (body?.error) {
+        failures.push(`${model}: HTTP ${Number(body.error.code) || 502}: ${clipText(body.error.message ?? "upstream error", 200)}`);
+        continue;
+      }
+      const usage = body.usage || {};
+      if (typeof usage.prompt_tokens === "number") {
+        notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
+      }
+      if (readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds)) return notes;
+      failures.push(notes.error ?? `${model}: no usable answer`);
+    } catch (err: any) {
+      notes.seconds = Number(secondsSince(calledAt));
+      failures.push(`${model}: ${describeLlmError(err, timeoutMs)}`);
+    }
+  }
+  last.status = "failed";
+  last.error = failures.join("; ") || "no OpenRouter model could be tried";
+  last.seconds = Number(secondsSince(startedAt));
+  return last;
 }
 
 /** The notes on a post's media as one line for the logs */
@@ -5559,23 +5690,7 @@ async function visualNotesForPost(
   // and screen stage ends (which has its own hard limit)
   claimFramesReady: Promise<ClaimFrame[]> | null = null
 ): Promise<VisualNotes> {
-  const failed = (error: string): VisualNotes => ({
-    status: "failed",
-    model: VISUAL_NOTES_MODEL,
-    media,
-    images: 0,
-    place: null,
-    subject: null,
-    names: [],
-    dates: [],
-    other_text: [],
-    objects: [],
-    tokens: null,
-    seconds: null,
-    error,
-    query_writer: null,
-    claim_frames: [],
-  });
+  const failed = (error: string): VisualNotes => ({ ...emptyNotes(media, VISUAL_NOTES_MODEL, "Gemini"), error });
   // With the speech check on, the video is downloaded before its frames are cut, and the notes
   // wait for the claim frames as well; both are bounded by the stage's own limit
   const waitMs = claimFramesReady ? Math.max(VISUAL_NOTES_MEDIA_WAIT_MS, SPEECH_STAGE_BUDGET_MS + 2_000) : VISUAL_NOTES_MEDIA_WAIT_MS;
@@ -5625,7 +5740,7 @@ interface ClaimFrame {
 
 function logNotes(notes: VisualNotes): VisualNotes {
   const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : "the post's image";
-  if (notes.status === "made") console.log(`[Search] Visual notes by Gemini (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
+  if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else console.warn(`[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). The query is written without them.`);
   return notes;
 }

@@ -3,4 +3,4 @@
 export const CONTACT_EMAIL = "";
 
 // Date shown at the top of the privacy policy and the terms. Change it with their text.
-export const LEGAL_LAST_UPDATED = "18 October 2026";
+export const LEGAL_LAST_UPDATED = "21 October 2026";

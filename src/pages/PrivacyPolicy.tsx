@@ -25,7 +25,7 @@ const PROVIDERS: Provider[] = [
         addresses, ID or account numbers or number plates, and before the notes are logged, used, saved or shown
         the server removes email addresses and any run of six or more digits (phone numbers, PIN codes, ID numbers),
         so these personal details are left out of the notes. For a linked or uploaded video whose speech is checked (see Groq), that
-        model is also sent up to three more frames, each cut at a moment the speaker makes a claim and labelled with
+        model is also sent up to five more frames (as this service is set up), each cut at a moment the speaker makes a claim and labelled with
         that line of the machine transcript, to read the headline, outlet or site name, date and slide text shown
         on screen, under the same filter. The answering model is then sent those claims: their transcript lines,
         times and the text read on screen. When no Groq key can be used, that model is also sent the text of a
@@ -82,7 +82,11 @@ const PROVIDERS: Provider[] = [
       <>
         When Gemini and Groq do not answer: the same text as above, a video&apos;s claims with their transcript lines
         and on-screen text included. An uploaded image, or the first image of a
-        linked social post, is sent to the models that accept images. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
+        linked social post, is sent to the models that accept images. When Gemini&apos;s smallest model writes no
+        notes on a post&apos;s image or a video&apos;s frames (see Google Gemini API), the same images with the same
+        labels (the post&apos;s image, or up to four frames of the video and the frames cut at its claims with their
+        transcript lines) are sent to OpenRouter&apos;s free Gemma 4 models for those notes, under the same
+        instruction and the same filter. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
       </>
     ),
     terms: (

@@ -228,6 +228,10 @@ export interface VisualNotes {
   // "failed": no notes were made (see error), and the search went ahead without them
   status: "made" | "failed";
   model: string;
+  // Gemini, or OpenRouter when Gemini wrote no notes; absent in results saved before the fallback
+  provider?: "Gemini" | "OpenRouter";
+  // Why Gemini wrote no notes, when OpenRouter wrote them
+  gemini_error?: string | null;
   media: "post_image" | "video_frames";
   images: number;
   place: string | null;

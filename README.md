@@ -70,7 +70,11 @@ this browser, and which services the server has keys for, as reported by `GET /a
   subject line or a screenshot's headline, the people and organisations named, the dates, the
   kind of place, up to five other pieces of readable text (signs, captions, letterheads), all
   copied exactly as written, and notable objects. The query writer gets the subject line and
-  the names first.
+  the names first. When Gemini writes no notes (an error, a timeout, a cooldown), the same
+  images and instruction go to OpenRouter's free Gemma 4 models (gemma-4-31b-it, then
+  gemma-4-26b-a4b-it) within the same time limit, and the report names the model and why
+  Gemini wrote none. Groq's vision model is not used: it takes 3 images at most, at 2,048
+  tokens each, more than the free plan's 8,000 tokens a minute leave beside the answer.
   The query writer gets the notes as clues for anchors and for choosing between readings of a
   name, never as facts about what happened. The model is told not to copy phone numbers, email
   addresses, street addresses, ID or account numbers or number plates, and the server removes
