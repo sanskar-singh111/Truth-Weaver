@@ -210,6 +210,9 @@ export interface SourceCoverage {
 // little to decide a claim on
 export const THIN_SOURCE_CHARS = 200;
 export const THIN_SOURCES_REASON = "The backup model saw too little of the sources to decide.";
+// A backup tier (Groq, OpenRouter) is not trusted to find a video claim false: on two replays of
+// one video it called a claim false that its own cited source supported
+export const BACKUP_CONTRADICTION_REASON = "The backup model's contradiction couldn't be confirmed.";
 
 // For a backup tier: whether a numbered source was trimmed to fewer than THIN_SOURCE_CHARS
 export interface ThinSourceCheck {
@@ -628,6 +631,11 @@ export function applyVideoClaimAnswers(
     const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null);
     if (tieBreach) {
       claim.verdict_note = tieBreach;
+      claim.verdict = "Unverified";
+    }
+    // A backup tier cannot find a claim false: its Contradicted or Misleading is not shown
+    if (thin?.backup && (claim.verdict === "Contradicted" || claim.verdict === "Misleading")) {
+      claim.verdict_note = `The model rated this claim "${claim.verdict}". ${BACKUP_CONTRADICTION_REASON}`;
       claim.verdict = "Unverified";
     }
     // A backup tier that saw a source it rests on trimmed to a few lines cannot decide on it

@@ -20,6 +20,7 @@ import {
   lineAroundQuote,
   noRelevantSourceReason,
   THIN_SOURCES_REASON,
+  BACKUP_CONTRADICTION_REASON,
   namesInClaim,
   namesOnScreen,
   readClaimScreens,
@@ -640,10 +641,10 @@ test("a backup model that saw a cited source trimmed below 200 characters cannot
   const backup = [claim("V1"), claim("V2"), claim("V3"), claim("V4")];
   applyVideoClaimAnswers(answer, backup, citations, () => null, null, { backup: true, isThin });
   assert.equal(backup[0].verdict, "Unverified");
-  assert.ok(backup[0].verdict_note?.includes("saw too little of the sources to decide"), backup[0].verdict_note ?? "");
   assert.equal(backup[1].verdict, "Supported");
   // A thin source among those it lists as relevant counts too
   assert.equal(backup[2].verdict, "Unverified");
+  assert.ok(backup[2].verdict_note?.includes("saw too little of the sources to decide"), backup[2].verdict_note ?? "");
   // An Unverified rating stays as it is, with no note
   assert.equal(backup[3].verdict, "Unverified");
   assert.equal(backup[3].verdict_note, null);
@@ -654,4 +655,24 @@ test("a backup model that saw a cited source trimmed below 200 characters cannot
   applyVideoClaimAnswers([answer[0]], gemini, citations, () => null, null, { backup: false, isThin });
   assert.equal(gemini[0].verdict, "Contradicted");
   assert.equal(THIN_SOURCES_REASON, "The backup model saw too little of the sources to decide.");
+});
+
+test("a backup model's Contradicted or Misleading is shown as Unverified; its Supported and Gemini's ratings stay", () => {
+  const citations = [{ number: 1, source_type: "news" }];
+  const full = { backup: true, isThin: () => false };
+  const answer = [
+    { claim_id: "V1", verdict: "Contradicted", reasoning: "The figure was lower [1].", relevant_sources: [1] },
+    { claim_id: "V2", verdict: "Misleading", reasoning: "It leaves out the year [1].", relevant_sources: [1] },
+    { claim_id: "V3", verdict: "Supported", reasoning: "It was so [1].", relevant_sources: [1] },
+  ];
+  const backup = [claim("V1"), claim("V2"), claim("V3")];
+  applyVideoClaimAnswers(answer, backup, citations, () => null, null, full);
+  assert.deepEqual(backup.map((c) => c.verdict), ["Unverified", "Unverified", "Supported"]);
+  assert.equal(backup[0].verdict_note, `The model rated this claim "Contradicted". ${BACKUP_CONTRADICTION_REASON}`);
+  assert.equal(backup[1].verdict_note, `The model rated this claim "Misleading". ${BACKUP_CONTRADICTION_REASON}`);
+  // Still rated with a relevant source: it counts as checked
+  assert.deepEqual(backup[0].relevant_sources, [1]);
+  const gemini = [claim("V1"), claim("V2")];
+  applyVideoClaimAnswers(answer.slice(0, 2), gemini, citations, () => null, null, { backup: false, isThin: () => false });
+  assert.deepEqual(gemini.map((c) => c.verdict), ["Contradicted", "Misleading"]);
 });
