@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimWords, deniesInHeadline, pickClaimSources, sourceScore, textAround } from "./claimEvidence";
+import { claimWords, deniesInHeadline, keepSearchResults, pickClaimSources, sourceScore, textAround, withBothSides } from "./claimEvidence";
 import type { SourceType } from "./sourceOrder";
 
 const DAM = { id: "V1", claim: "The Rivermouth dam holds 90 million litres of water.", query: "Rivermouth dam capacity 90 million litres" };
@@ -114,4 +114,46 @@ test("a denial in a headline is read in English and Hindi, a quoted denial in th
   for (const title of ["Officer confirms 85,000 forms", "Rebuttal ends up confirming the figures", "Factory output rises", "Falsetto singers gather"]) {
     assert.equal(deniesInHeadline(title), false, title);
   }
+});
+
+test("a denial found by the claim's own search counts as about it, though it words things differently", () => {
+  const officer = { id: "V2", claim: "The Chief Engineer of Rivermouth acknowledged the leak", query: "Chief Engineer Rivermouth acknowledged dam leak" };
+  const reports: Typed[] = [
+    { url: "r1", type: "other", title: "Chief Engineer of Rivermouth acknowledges dam leak", text: "The Chief Engineer of Rivermouth acknowledged the dam leak on Monday." },
+    { url: "r2", type: "other", title: "Rivermouth Chief Engineer on the dam leak", text: "The Chief Engineer of Rivermouth acknowledged a leak at the dam." },
+  ];
+  const denial: Typed = { url: "d1", type: "other", title: "Fake news: RCE rejects leak claim", text: "The RCE said there is no leak at the dam." };
+  const words = claimWords(officer);
+  assert.ok(sourceScore(`${denial.title} ${denial.text}`, words) * 2 < sourceScore(`${reports[0].title} ${reports[0].text}`, words));
+  const ownSearch = (s: Typed) => (s.url === "d1" ? ["V2"] : []);
+  const picked = pickClaimSources([officer], [...reports, denial], typedText, 2, { ...typed, foundFor: ownSearch }).map((p) => p.source.url);
+  assert.deepEqual(picked, ["r1", "d1"]);
+  // Found by another claim's search only, it is not about this one
+  const notOwn = pickClaimSources([officer], [...reports, denial], typedText, 2, { ...typed, foundFor: () => ["V9"] }).map((p) => p.source.url);
+  assert.deepEqual(notOwn, ["r1", "r2"]);
+});
+
+test("a claim's own search keeps preferred types first, in search order, and both sides", () => {
+  const results = [
+    { url: "o1", type: "other" as SourceType, title: "Report one" },
+    { url: "o2", type: "other" as SourceType, title: "Report two" },
+    { url: "n1", type: "news" as SourceType, title: "News report" },
+    { url: "o3", type: "other" as SourceType, title: "Report three" },
+    { url: "d1", type: "other" as SourceType, title: "'Fake news': officer rejects the report" },
+  ];
+  const kept = keepSearchResults(results, 3, (r) => r.type, (r) => r.title).map((r) => r.url);
+  assert.deepEqual(kept, ["n1", "o1", "d1"]);
+  // No denial among the results: preferred first, then the search's order
+  assert.deepEqual(keepSearchResults(results.slice(0, 4), 3, (r) => r.type, (r) => r.title).map((r) => r.url), ["n1", "o1", "o2"]);
+  assert.deepEqual(keepSearchResults([], 3, (r: { type: SourceType }) => r.type, () => ""), []);
+});
+
+test("withBothSides swaps the last place only when a side is missing", () => {
+  const isDenial = (x: string) => x.startsWith("d");
+  assert.deepEqual(withBothSides(["a", "b", "d"], 2, isDenial), ["a", "d"]);
+  assert.deepEqual(withBothSides(["d1", "d2", "a"], 2, isDenial), ["d1", "a"]);
+  assert.deepEqual(withBothSides(["a", "d", "b"], 2, isDenial), ["a", "d"]);
+  assert.deepEqual(withBothSides(["a", "b", "d"], 1, isDenial), ["a"]);
+  // An item that is not eligible does not take a place
+  assert.deepEqual(withBothSides(["a", "b", "d"], 2, isDenial, (x) => x !== "d"), ["a", "b"]);
 });

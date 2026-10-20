@@ -91,16 +91,50 @@ export interface ClaimSourceOptions<S> {
   typeOf?: (source: S) => SourceType;
   // The source's headline, read for words that deny (see deniesInHeadline)
   titleOf?: (source: S) => string;
+  // The claims whose own search found the source: it counts as about them whatever its score,
+  // since a denial can name the same thing in other words ("UP CEO" for "the Chief Electoral
+  // Officer of Uttar Pradesh")
+  foundFor?: (source: S) => string[];
+}
+
+/**
+ * The first `count` of `ranked`. When the eligible ones include items that deny and items that
+ * do not, and there are two places or more, the best eligible item of a side missing from the
+ * first `count` takes the last place.
+ */
+export function withBothSides<T>(ranked: T[], count: number, denies: (item: T) => boolean, eligible: (item: T) => boolean = () => true): T[] {
+  const chosen = ranked.slice(0, Math.max(0, count));
+  const pool = ranked.filter(eligible);
+  if (count < 2 || !pool.some(denies) || !pool.some((x) => !denies(x))) return chosen;
+  for (const side of [true, false]) {
+    if (chosen.some((x) => denies(x) === side)) continue;
+    const other = pool.find((x) => denies(x) === side);
+    if (other) chosen[chosen.length - 1] = other;
+  }
+  return chosen;
+}
+
+/**
+ * The `max` results a claim's own search adds to the sources: fact-checkers, official sites and
+ * news first, then the rest, each in the search's order, with both sides when some headlines
+ * deny and others do not (see withBothSides).
+ */
+export function keepSearchResults<S>(results: S[], max: number, typeOf: (source: S) => SourceType, titleOf: (source: S) => string): S[] {
+  const ranked = results
+    .map((source, index) => ({ source, index, preferred: PREFERRED_TYPES.has(typeOf(source)) }))
+    .sort((a, b) => Number(b.preferred) - Number(a.preferred) || a.index - b.index)
+    .map((r) => r.source);
+  return withBothSides(ranked, max, (source) => deniesInHeadline(titleOf(source)));
 }
 
 /**
  * For each claim, in order, its `perClaim` best sources among `sources` (at least one claim word
  * in common). The sources about the claim (scoring at least half its best source's score, see
- * sourceScore) come first, fact-checkers, official sites and news before the rest; then the
- * others; each by score, ties keeping the sources' order. When the sources about the claim
- * include headlines that deny and headlines that do not, at least one of each is picked (with
- * two or more picks). A source picked for two claims is listed once, with both. Returns the
- * picks in the order they were made.
+ * sourceScore, or found by its own search) come first, fact-checkers, official sites and news
+ * before the rest; then the others; each by score, ties keeping the sources' order. When the
+ * sources about the claim include headlines that deny and headlines that do not, at least one of
+ * each is picked (see withBothSides). A source picked for two claims is listed once, with both.
+ * Returns the picks in the order they were made.
  */
 export function pickClaimSources<S>(
   claims: Array<{ id: string; claim: string; query?: string }>,
@@ -110,7 +144,6 @@ export function pickClaimSources<S>(
   options: ClaimSourceOptions<S> = {}
 ): Array<{ source: S; claimIds: string[]; words: string[] }> {
   const picks: Array<{ source: S; claimIds: string[]; words: string[] }> = [];
-  const count = Math.max(0, perClaim);
   for (const claim of claims) {
     const words = claimWords(claim);
     const scored = sources
@@ -119,22 +152,13 @@ export function pickClaimSources<S>(
     const best = Math.max(0, ...scored.map((r) => r.score));
     const ranked = scored
       .map((r) => {
-        const about = r.score >= best * ABOUT_CLAIM_SHARE;
+        const about = r.score >= best * ABOUT_CLAIM_SHARE || Boolean(options.foundFor?.(r.source).includes(claim.id));
         const preferred = !options.typeOf || PREFERRED_TYPES.has(options.typeOf(r.source));
         const denies = options.titleOf ? deniesInHeadline(options.titleOf(r.source)) : false;
         return { ...r, about, denies, rank: about ? (preferred ? 0 : 1) : 2 };
       })
       .sort((a, b) => a.rank - b.rank || b.score - a.score || a.index - b.index);
-    const chosen = ranked.slice(0, count);
-    // Both sides: the best source about the claim from the side not yet picked takes the last place
-    const about = ranked.filter((r) => r.about);
-    if (count >= 2 && about.some((r) => r.denies) && about.some((r) => !r.denies)) {
-      for (const side of [true, false]) {
-        if (chosen.some((r) => r.denies === side)) continue;
-        const other = about.find((r) => r.denies === side);
-        if (other) chosen[chosen.length - 1] = other;
-      }
-    }
+    const chosen = withBothSides(ranked, perClaim, (r) => r.denies, (r) => r.about);
     for (const { source } of chosen) {
       const listed = picks.find((p) => p.source === source);
       if (listed) {

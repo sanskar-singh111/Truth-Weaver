@@ -14,7 +14,7 @@ import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
 import { createCooldowns } from "./server/cooldowns";
 import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
-import { pickClaimSources, textAround } from "./server/claimEvidence";
+import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
 import { capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
@@ -3211,13 +3211,19 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
 
 /**
  * A topic group's search: its top claim's query, and up to VIDEO_CLAIM_SOURCES_MAX results that
- * are not social media, each tagged with every claim in the group. Sets the search on each of
- * them.
+ * are not social media (see keepSearchResults), each tagged with every claim in the group. Sets
+ * the search on each of them.
  */
 async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlineAt: number): Promise<any[]> {
   const startedAt = Date.now();
   const results = await runLiveWebSearch(lead.query, DEFAULT_EVIDENCE_LIMITS.maxSources, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
-  const kept = results.filter((r) => classifySourceType(r.url) !== "social media").slice(0, VIDEO_CLAIM_SOURCES_MAX);
+  // Fact-checkers, official sites and news first, and both sides when some headlines deny
+  const kept = keepSearchResults(
+    results.filter((r) => classifySourceType(r.url) !== "social media"),
+    VIDEO_CLAIM_SOURCES_MAX,
+    (r) => classifySourceType(r.url),
+    (r) => String(r.title ?? "")
+  );
   for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim" };
   console.log(
     `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}" returned ${results.length} result(s); ` +
@@ -6497,6 +6503,7 @@ async function verifyClaimCascade(
       const picks = pickClaimSources(ratedList, candidates, textOf, limits.compact.sourcesPerClaim, {
         typeOf: sourceTypeOf,
         titleOf: (src: any) => String(src.title ?? ""),
+        foundFor: (src: any) => (Array.isArray(src.video_claims) ? src.video_claims : []),
       });
       search = post.map((src) => ({ ...src, video_claims: undefined as string[] | undefined }));
       for (const pick of picks) {
