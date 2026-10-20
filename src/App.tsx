@@ -7,8 +7,9 @@ import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
 import { VerificationResult } from "./types/verification";
 import { verifyCustomClaim, getEngineInfo, EngineInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
-import { AlertCircle, Terminal } from "lucide-react";
+import { AlertCircle, Smartphone, Terminal } from "lucide-react";
 import { useDarkMode } from "./lib/theme";
+import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./lib/instagram";
 
 // Result of the last GET /api/engine. "checking" until the first response comes back.
 type ServerStatus =
@@ -26,6 +27,8 @@ export default function App() {
   const [currentResult, setCurrentResult] = useState<VerificationResult | null>(null);
   const [isInvestigating, setIsInvestigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Shown instead of a request when an Instagram link is sent without a file (see src/lib/instagram.ts)
+  const [instagramNotice, setInstagramNotice] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerStatus>({ state: "checking" });
 
   // Sidebar state
@@ -80,6 +83,17 @@ export default function App() {
     fastMode: boolean;
   }) => {
     setError(null);
+    setInstagramNotice(false);
+    // Instagram is never fetched: without a file nothing is sent, and the steps to upload the
+    // reel are shown; with one, the link is left out and the file is checked
+    if (isInstagramUrl(targetUrl) || firstInstagramUrl(claimText)) {
+      if (!file) {
+        setInstagramNotice(true);
+        return;
+      }
+      if (isInstagramUrl(targetUrl)) targetUrl = "";
+      claimText = withoutInstagramUrls(claimText);
+    }
     setIsInvestigating(true);
 
     try {
@@ -245,6 +259,34 @@ export default function App() {
                       </div>
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* An Instagram link: nothing was sent; how to upload the reel instead */}
+            {instagramNotice && !isInvestigating && (
+              <div
+                role="status"
+                className="w-full max-w-3xl mt-6 p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-[#5A4318] dark:text-amber-200 flex items-start gap-3 shadow-xs"
+              >
+                <Smartphone className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="flex-1 space-y-2 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-semibold text-sm text-[#3F2E0E] dark:text-amber-100 leading-snug">{INSTAGRAM_NOTICE}</p>
+                    <button
+                      type="button"
+                      onClick={() => setInstagramNotice(false)}
+                      className="text-amber-800 hover:text-amber-950 dark:text-amber-400 dark:hover:text-amber-200 text-[11px] cursor-pointer shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
+                    {INSTAGRAM_PHONE_STEPS.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">Nothing was sent to Instagram or checked.</p>
                 </div>
               </div>
             )}

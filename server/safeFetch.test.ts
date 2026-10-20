@@ -175,6 +175,26 @@ test("checks the host allowlist on every redirect", async () => {
   );
 });
 
+test("never fetches Instagram, not even its name, directly or after a redirect", async () => {
+  const resolved: string[] = [];
+  const policy: SafeFetchPolicy = { ...testPolicy, resolve: async (host) => (resolved.push(host), testPolicy.resolve!(host)) };
+  for (const url of ["https://www.instagram.com/reel/AbC123/", "https://instagr.am/p/XyZ", "http://m.instagram.com/"]) {
+    await assert.rejects(safeFetch(url, {}, policy), isBlocked, url);
+  }
+  await withServer(
+    (_req, res) => {
+      res.writeHead(302, { Location: "https://www.instagram.com/reel/AbC123/" });
+      res.end();
+    },
+    async (port, hits) => {
+      await assert.rejects(safeFetch(`http://site.public.test:${port}/go`, {}, policy), isBlocked);
+      assert.deepEqual(hits, ["/go"]);
+    }
+  );
+  // No Instagram host was even looked up
+  assert.deepEqual(resolved.filter((h) => h.includes("instagr")), []);
+});
+
 test("caps the body size and honours a timeout", async () => {
   await withServer(
     (req, res) => {

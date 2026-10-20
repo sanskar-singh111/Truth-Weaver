@@ -15,6 +15,7 @@ import https from "https";
 import net from "net";
 import zlib from "zlib";
 import { Readable, Transform, pipeline } from "stream";
+import { isInstagramHost } from "../src/lib/instagram";
 
 export class BlockedUrlError extends Error {
   code = "BLOCKED_URL";
@@ -150,8 +151,8 @@ function hostOf(url: URL): string {
 
 /**
  * Throws BlockedUrlError when a URL may not be fetched before any connection is made: a scheme
- * other than http or https, a port other than the scheme's default, credentials in the URL, or
- * a host that is an IP address in a refused range. Host names are checked when they resolve.
+ * other than http or https, a port other than the scheme's default, credentials in the URL, an
+ * Instagram host, or a host that is an IP address in a refused range. Host names are checked when they resolve.
  */
 export function checkUrl(raw: string | URL, policy: SafeFetchPolicy = {}): URL {
   let url: URL;
@@ -167,6 +168,8 @@ export function checkUrl(raw: string | URL, policy: SafeFetchPolicy = {}): URL {
   if (url.username || url.password) throw new BlockedUrlError("URLs with credentials are not fetched");
   const host = hostOf(url);
   if (!host) throw new BlockedUrlError("The URL has no host");
+  // Instagram does not let apps read its pages or videos, so nothing is fetched from it
+  if (isInstagramHost(host)) throw new BlockedUrlError(`Instagram is never fetched (${host})`);
   if (net.isIP(host) && (policy.isBlockedAddress ?? isBlockedAddress)(host)) {
     throw new BlockedUrlError(`Refused to fetch a private, local or reserved address (${host})`);
   }

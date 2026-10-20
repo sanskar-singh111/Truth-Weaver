@@ -12,6 +12,7 @@ import exifr from "exifr";
 import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
+import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
   atomicConsistency,
@@ -7745,6 +7746,20 @@ async function startServer() {
           return res.status(400).json({
             detail: "Please provide a claim_text, url, or media_file to verify.",
           });
+        }
+
+        // An Instagram link is never fetched (see src/lib/instagram.ts). Sent alone, it is
+        // refused with the steps to upload the reel instead; sent with a file, the link is
+        // taken out and the file is checked.
+        const instagramUrl = isInstagramUrl(targetUrl) ? targetUrl : firstInstagramUrl(claimText);
+        if (instagramUrl) {
+          if (!req.file) {
+            console.log("[Unfurl] Instagram link refused without a request to Instagram: the user is asked to upload the reel.");
+            return res.status(422).json({ detail: INSTAGRAM_NOTICE, instagram: true, steps: INSTAGRAM_PHONE_STEPS });
+          }
+          console.log("[Unfurl] Instagram link sent with a file: the link is not fetched, the file is checked.");
+          if (isInstagramUrl(targetUrl)) targetUrl = "";
+          claimText = withoutInstagramUrls(claimText);
         }
 
         const verify = () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname);
