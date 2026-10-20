@@ -4883,15 +4883,20 @@ const DEFAULT_EVIDENCE_LIMITS: EvidenceLimits = {
   maxVideoClaims: VIDEO_CLAIMS_MAX,
   maxVideoFactChecks: 12,
 };
-// Groq's answer is capped at GROQ_MAX_OUTPUT_TOKENS, which leaves room to rate this many of a
-// video's claims; the others are shown as not rated when Groq answers
+// Groq's answer has room to rate this many of a video's claims; the others are shown as not
+// rated when Groq answers
 const GROQ_VIDEO_CLAIMS_MAX = 3;
 
-// Groq enforces two per-minute limits on the free plan: 8,000 tokens in total (TPM) and 1,000
-// output tokens (OTPM). The prompt is sized to the first; the answer is capped under the
-// second, which is why the JSON schema above is kept short. Reasoning tokens count as output.
+// Groq's per-minute limit for these models is 8,000 tokens (TPM; its docs list no separate
+// output limit, and the 429s seen were on TPM, or on qwen's 7,000 input tokens). The prompt must
+// leave at least GROQ_MIN_OUTPUT_TOKENS for the answer; each call then gets as much output room
+// as the budget leaves after its prompt (see GROQ_PROMPT_BUDGET_TOKENS), at most
+// GROQ_OUTPUT_CAP_TOKENS. Reasoning tokens count as output.
 const GROQ_TPM_LIMIT = envMs("GROQ_TPM_LIMIT", 8000);
-const GROQ_MAX_OUTPUT_TOKENS = envMs("GROQ_MAX_OUTPUT_TOKENS", 900);
+const GROQ_MIN_OUTPUT_TOKENS = envMs("GROQ_MIN_OUTPUT_TOKENS", envMs("GROQ_MAX_OUTPUT_TOKENS", 900));
+const GROQ_OUTPUT_CAP_TOKENS = envMs("GROQ_OUTPUT_CAP_TOKENS", 2000);
+// Output room for a call whose prompt alone is over the budget: enough for the shorter answer
+const GROQ_OUTPUT_FLOOR_TOKENS = 450;
 const GROQ_TOKEN_MARGIN = 300;
 // What the answering prompt and its output room may come to, estimated (see estimateTokens),
 // with GROQ_PROMPT_MARGIN of it kept free: the estimate can be off, and the system prompt alone
@@ -4991,7 +4996,7 @@ const GEMINI_MODELS = [
 ];
 const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 // Groq models skipped when the answer must rate a video's claims: qwen's answer ran past the
-// GROQ_MAX_OUTPUT_TOKENS cap every time it had video claims to rate (3 of 3 runs, while it
+// 900-token output cap every time it had video claims to rate (3 of 3 runs, while it
 // answered posts without them in 715 to 863 tokens), and the retry with the shorter output spec
 // then went over its own 7,000 input tokens a minute (HTTP 429)
 const GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS = ["qwen/qwen3.8-27b"];
@@ -7050,17 +7055,19 @@ async function verifyClaimCascade(
       groqStep = i + 1;
       groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
       groqPromptTokens = estimateTokens(groqSystemPrompt + groqPrompt);
-      if (groqPromptTokens + GROQ_MAX_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN)) break;
+      if (groqPromptTokens + GROQ_MIN_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN)) break;
     }
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 2 Groq (user part, ${groqPrompt.length} chars): ${groqPrompt.replace(/\s+/g, " ")}`);
     // Same cap for every Groq model, including gpt-oss, whose reasoning tokens count as output
-    const groqMaxCompletionTokens = GROQ_MAX_OUTPUT_TOKENS;
     const groqLimit = Math.floor(GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN));
-    const groqFits = groqPromptTokens + groqMaxCompletionTokens <= groqLimit;
+    // A call's output room: what the budget leaves after its prompt, at most GROQ_OUTPUT_CAP_TOKENS
+    const outputRoom = (promptTokens: number) => Math.max(GROQ_OUTPUT_FLOOR_TOKENS, Math.min(GROQ_OUTPUT_CAP_TOKENS, groqLimit - promptTokens));
+    const groqMaxCompletionTokens = outputRoom(groqPromptTokens);
+    const groqFits = groqPromptTokens + GROQ_MIN_OUTPUT_TOKENS <= groqLimit;
     const groqGiven = numberedEvidence(groqEvidence);
     console.info(
       `[Tier 2: Groq] Prompt size: ${groqSystemPrompt.length + groqPrompt.length} chars (~${groqPromptTokens} tokens estimated, of which the ${groqRatesVideo ? "compact " : ""}system prompt ~${estimateTokens(groqSystemPrompt)}), ` +
-        `max_completion_tokens ${groqMaxCompletionTokens}: ~${groqPromptTokens + groqMaxCompletionTokens} of ${groqLimit} (the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%; limit ${GROQ_TPM_LIMIT} tokens/min). ` +
+        `output cap ${groqMaxCompletionTokens}: ~${groqPromptTokens + groqMaxCompletionTokens} of ${groqLimit} (the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%; limit ${GROQ_TPM_LIMIT} tokens/min). ` +
         `Evidence step ${groqStep} of ${GROQ_EVIDENCE_STEPS.length}: ${groqGiven.search.length} search result(s) at up to ${groqEvidence.snippetChars} chars (${groqEvidence.compact ? `${groqEvidence.compact.sourcesPerClaim} per video claim` : "top results"}), ` +
         `${groqGiven.factChecks.length} fact-check(s), ${Math.min(groqGiven.ratedClaims, speechForQuery?.claims.length ?? 0)} video claim(s) with lines of up to ${groqEvidence.compact?.claimLineChars ?? "all"} chars.` +
         (groqFits ? "" : " WARNING: still over the budget after trimming evidence; the request may be rejected.")
@@ -7070,7 +7077,7 @@ async function verifyClaimCascade(
     const ratesVideoClaims = Math.min(groqGiven.ratedClaims, speechForQuery?.claims.length ?? 0) > 0;
     const groqModels = ratesVideoClaims ? GROQ_MODELS.filter((m) => !GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS.includes(m)) : GROQ_MODELS;
     if (groqModels.length < GROQ_MODELS.length) {
-      console.info(`[Tier 2: Groq] Skipped for this answer, which rates video claims: ${GROQ_MODELS.filter((m) => !groqModels.includes(m)).join(", ")} (its answers with video claims ran past ${GROQ_MAX_OUTPUT_TOKENS} output tokens).`);
+      console.info(`[Tier 2: Groq] Skipped for this answer, which rates video claims: ${GROQ_MODELS.filter((m) => !groqModels.includes(m)).join(", ")} (its answers with video claims ran past a 900-token output cap).`);
     }
 
     const answer = await runTier<string>({
@@ -7087,8 +7094,10 @@ async function verifyClaimCascade(
           // After a cut-off answer: the same evidence, with the shorter output spec added
           const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
           const estimated = estimateTokens(groqSystemPrompt + prompt);
+          const maxCompletion = outputRoom(estimated);
           console.info(
-            `[Tier 2: Groq] Call to ${model}${shorter ? " (shorter output spec)" : ""}: ~${estimated} prompt tokens estimated + ${groqMaxCompletionTokens} output = ~${estimated + groqMaxCompletionTokens} (${groqLimit} allowed: the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%).`
+            `[Tier 2: Groq] Call to ${model}${shorter ? " (shorter output spec)" : ""}: ~${estimated} prompt tokens estimated, output cap ${maxCompletion} ` +
+              `(${groqLimit} allowed, the ${GROQ_PROMPT_BUDGET_TOKENS} budget less ${GROQ_PROMPT_MARGIN * 100}%, minus the prompt; at most ${GROQ_OUTPUT_CAP_TOKENS}).`
           );
           const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
@@ -7104,7 +7113,7 @@ async function verifyClaimCascade(
               ],
               temperature: 0.1,
               response_format: { type: "json_object" },
-              max_completion_tokens: groqMaxCompletionTokens,
+              max_completion_tokens: maxCompletion,
               ...groqReasoningParams(model),
             }),
             signal: AbortSignal.timeout(timeoutMs),
@@ -7115,7 +7124,7 @@ async function verifyClaimCascade(
             // In JSON mode Groq answers 400 when the output is not complete JSON, which is
             // what reaching the output cap in the middle of an answer produces
             if (resp.status === 400 && /failed to generate json|json_validate_failed/i.test(detail)) {
-              return { kind: "truncated", detail: `${detail} (max_completion_tokens ${groqMaxCompletionTokens})` };
+              return { kind: "truncated", detail: `${detail} (max_completion_tokens ${maxCompletion})` };
             }
             return { kind: "http", status: resp.status, detail, retryAfterMs: retryAfterHeaderMs(resp) };
           }
@@ -7132,7 +7141,7 @@ async function verifyClaimCascade(
           if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) {
             return {
               kind: "truncated",
-              detail: `the answer stopped before it was complete (max_completion_tokens ${groqMaxCompletionTokens}) ${usageNote}`.trim(),
+              detail: `the answer stopped before it was complete (max_completion_tokens ${maxCompletion}) ${usageNote}`.trim(),
             };
           }
           const read = readVerdictJson(content);

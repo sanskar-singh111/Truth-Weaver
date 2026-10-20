@@ -274,7 +274,7 @@ is logged at startup.
 | `EXTRA_SEARCH_MIN_RELEVANT` | The news, second and mainstream-fallback searches run only below this many relevant non-social sources, or for a recent claim with no fact-checker source (default 3) |
 | `EVAL_TAPES_ENABLED` | Lets `npm run eval -- --record` save each item's search, fact-check and page-read answers, and `--replay=<results file>` run on them with no search calls (local evaluation only) |
 | `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS`, `GEMINI_TIMEOUT_COOLDOWN_MS` | How long a rate-limited, failing or timed-out model is skipped |
-| `GROQ_TPM_LIMIT`, `GROQ_MAX_OUTPUT_TOKENS` | Groq prompt and answer sizing for your plan |
+| `GROQ_TPM_LIMIT`, `GROQ_PROMPT_BUDGET_TOKENS`, `GROQ_MIN_OUTPUT_TOKENS`, `GROQ_OUTPUT_CAP_TOKENS` | Groq prompt and answer sizing for your plan: prompt and output stay within the budget less 10%, and each answer gets what is left after its prompt, at most the cap |
 | `SEARCH_SNIPPET_MAX_CHARS` | Longest snippet put into a prompt (default 500) |
 | `FORCE_TIER` | Testing only: skip to tier 2 or 3 |
 | `VERIFY_RATE_LIMIT_PER_MINUTE`, `VERIFY_RATE_LIMIT_PER_DAY`, `VERIFY_GLOBAL_LIMIT_PER_DAY` | Rate limits (defaults 3, 10, 25) |
