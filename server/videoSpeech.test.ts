@@ -14,6 +14,7 @@ import {
   claimFrameSeconds,
   describeGroqLimits,
   exactQuote,
+  factCheckQueryFor,
   formatClock,
   groupVideoClaims,
   namesInClaim,
@@ -551,4 +552,11 @@ test("namesOnScreen skips sentence-start words, and gives none for Title Case te
   assert.deepEqual(namesOnScreen("What is driving Coastline Province's rise as an investment hub"), ["Coastline Province"]);
   assert.deepEqual(namesOnScreen("Half Of The Money Went To Two States This Year"), []);
   assert.deepEqual(namesOnScreen("Ministers in Valley State and Hilltop Province came under fire."), ["Valley State", "Hilltop Province"]);
+});
+
+test("a claim's fact-check query is its search query without numbers or amount words", () => {
+  assert.equal(factCheckQueryFor("Rivermouth dam budget 17,000 crore 2019 17 hazaar crore"), "Rivermouth dam budget");
+  assert.equal(factCheckQueryFor("Valley state growth 4.7% 15 years"), "Valley state growth years");
+  // Too little left: the query as it is
+  assert.equal(factCheckQueryFor("dam 40 lakh"), "dam 40 lakh");
 });

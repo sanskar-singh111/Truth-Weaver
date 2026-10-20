@@ -596,6 +596,19 @@ export function applyVideoClaimAnswers(
   return claims.map((c) => c.verdict).filter((v): v is NonNullable<VideoClaim["verdict"]> => Boolean(v));
 }
 
+// Words for amounts that a claim's query carries next to its numbers (see queryWithNumbers)
+const AMOUNT_WORDS = /^(lakh|lakhs|lac|crore|crores|hazaar|hazar|thousand|million|millions|billion|billions|trillion|percent|per|cent|rs|inr|rupees?)$/i;
+
+/**
+ * A claim's query for Google's Fact Check API: its search query without numbers or amount words.
+ * The API matches the words of the claims fact-checkers reviewed, and a figure written two ways
+ * (as the search query has it) matches none of them; the names and the subject can.
+ */
+export function factCheckQueryFor(query: string): string {
+  const words = query.split(/\s+/).filter((w) => w && !/\d/.test(w) && !AMOUNT_WORDS.test(w.replace(/[^\p{L}]/gu, "")));
+  return (words.length >= 2 ? words.join(" ") : query).trim();
+}
+
 // ------------------------------------------------------------------------------
 // Hindi that Whisper hears as Urdu
 // ------------------------------------------------------------------------------

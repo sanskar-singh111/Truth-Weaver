@@ -88,6 +88,7 @@ import {
   formatClock,
   UNCLEAR_NUMBER,
   checkClaimNames,
+  factCheckQueryFor,
   unclearNumbers,
   type ClaimScreen,
   type ShownArticle,
@@ -3156,17 +3157,19 @@ const VIDEO_CLAIM_FACT_CHECKS_MAX = 2;
 const VIDEO_FACT_CHECKS_MAX = 12;
 
 /**
- * Each claim's own Google Fact Check API lookup, for its query, all at once: up to
+ * Each claim's own Google Fact Check API lookup, for its query without numbers (see
+ * factCheckQueryFor), all at once: up to
  * VIDEO_CLAIM_FACT_CHECKS_MAX entries each, VIDEO_FACT_CHECKS_MAX in all, each listed once and
  * tagged with every claim whose lookup returned it. Sets each claim's fact_check.
  */
 async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: number): Promise<Array<PublishedFactCheck & { video_claims: string[] }>> {
   const startedAt = Date.now();
-  const lookups = await Promise.all(claims.map((claim) => lookupPublishedFactChecks(claim.query, Math.min(FACTCHECK_TIMEOUT_MS, deadlineAt - Date.now()))));
+  const queries = claims.map((claim) => factCheckQueryFor(claim.query));
+  const lookups = await Promise.all(queries.map((query) => lookupPublishedFactChecks(query, Math.min(FACTCHECK_TIMEOUT_MS, deadlineAt - Date.now()))));
   const found: Array<PublishedFactCheck & { video_claims: string[] }> = [];
   claims.forEach((claim, i) => {
     const lookup = lookups[i];
-    claim.fact_check = { query: claim.query, status: lookup.status, hits: lookup.items.length };
+    claim.fact_check = { query: queries[i], status: lookup.status, hits: lookup.items.length };
     for (const item of lookup.items.slice(0, VIDEO_CLAIM_FACT_CHECKS_MAX)) {
       const listed = found.find((f) => urlKey(f.url) === urlKey(item.url));
       if (listed) {
@@ -5422,8 +5425,11 @@ function cleanNeutralQuery(value: unknown, hindi: boolean): { query: string | nu
 // They describe the media only: they go to the query writer, never to the answering model,
 // and no verdict rests on them.
 const VISUAL_NOTES_MODEL = "gemini-3.5-flash-lite";
-// Gemini's minimum deadline: it refuses a shorter one
+// Gemini's minimum deadline: it refuses a shorter one. Each claim frame adds
+// VISUAL_NOTES_MS_PER_CLAIM_FRAME: with 4 sampled frames and 7 claim frames the call took more
+// than the minimum, and every reading of the screen was lost.
 const VISUAL_NOTES_TIMEOUT_MS = GEMINI_MIN_DEADLINE_MS;
+const VISUAL_NOTES_MS_PER_CLAIM_FRAME = 1_500;
 // Longest the search waits for the media the notes are written from (the post's image, or
 // frames cut from its video); after that it goes ahead without notes
 const VISUAL_NOTES_MEDIA_WAIT_MS = 12_000;
@@ -5527,6 +5533,7 @@ async function writeVisualNotesLive(
   }
   notes.images = images.length;
   const startedAt = Date.now();
+  const timeoutMs = VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME;
   try {
     const contents: any[] = [];
     for (const image of images) {
@@ -5534,7 +5541,7 @@ async function writeVisualNotesLive(
       contents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
     }
     contents.push("List what is visible in the images above, as instructed.");
-    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(VISUAL_NOTES_TIMEOUT_MS) } });
+    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
     const response = await ai.models.generateContent({
       model: VISUAL_NOTES_MODEL,
       contents,
@@ -5572,7 +5579,7 @@ async function writeVisualNotesLive(
     return notes;
   } catch (err: any) {
     notes.seconds = Number(secondsSince(startedAt));
-    notes.error = describeLlmError(err, VISUAL_NOTES_TIMEOUT_MS);
+    notes.error = describeLlmError(err, timeoutMs);
     coolGeminiAfter429(VISUAL_NOTES_MODEL, keyIdx, err);
     return notes;
   }
