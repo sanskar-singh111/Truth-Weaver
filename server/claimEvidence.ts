@@ -1,6 +1,9 @@
 // The evidence a model with a small token budget is given for a video's claims: for each claim,
-// the sources found for the video that share most of its words, each cut to the stretch of its
-// text around those words (see pickClaimSources and textAround).
+// the sources found for the video that share most of its words, fact-checkers, official sites
+// and news first, with both sides when some deny what others report, each cut to the stretch of
+// its text around those words (see pickClaimSources and textAround).
+
+import type { SourceType } from "./sourceOrder";
 
 const STOP_WORDS = new Set(
   (
@@ -67,26 +70,72 @@ export function textAround(text: string, words: string[], maxChars: number): str
   return `${from > 0 ? "…" : ""}${clean.slice(from, to).trim()}${to < clean.length ? "…" : ""}`;
 }
 
+// Words in a headline that deny or debunk what it is about. A heading is read, not the snippet:
+// a report that quotes the denial it answers ("called our report misleading, but confirmed its
+// findings") says so in its text, not its headline.
+const DENIAL_WORDS =
+  /(?<![\p{L}\p{M}])(fake|false|falsely|misleading|baseless|hoax|debunk\w*|rejects?|rejected|denies|denied|refutes?|refuted|untrue|rumou?rs?|fact[\s-]?checks?|no such|not true|फर्जी|फ़र्ज़ी|झूठ\p{L}*|भ्रामक|गलत|ग़लत|अफवाह|अफ़वाह|फेक|खंडन)(?![\p{L}\p{M}])/iu;
+
+/** True when a source's headline denies or debunks something (see DENIAL_WORDS) */
+export function deniesInHeadline(title: string): boolean {
+  return DENIAL_WORDS.test(normalize(title));
+}
+
+// The types preferred for a claim's evidence; "other" and social media come after them
+const PREFERRED_TYPES = new Set<SourceType>(["fact-checker", "official", "news"]);
+// A source counts as about a claim when it scores at least this share of the claim's best source
+const ABOUT_CLAIM_SHARE = 0.5;
+
+export interface ClaimSourceOptions<S> {
+  // The source's type: a preferred type about the claim goes before "other" and social media
+  typeOf?: (source: S) => SourceType;
+  // The source's headline, read for words that deny (see deniesInHeadline)
+  titleOf?: (source: S) => string;
+}
+
 /**
- * For each claim, in order, its `perClaim` best sources among `sources` by sourceScore (at
- * least one claim word in common; ties keep the sources' order). A source picked for two claims
- * is listed once, with both. Returns the picks in the order they were made.
+ * For each claim, in order, its `perClaim` best sources among `sources` (at least one claim word
+ * in common). The sources about the claim (scoring at least half its best source's score, see
+ * sourceScore) come first, fact-checkers, official sites and news before the rest; then the
+ * others; each by score, ties keeping the sources' order. When the sources about the claim
+ * include headlines that deny and headlines that do not, at least one of each is picked (with
+ * two or more picks). A source picked for two claims is listed once, with both. Returns the
+ * picks in the order they were made.
  */
 export function pickClaimSources<S>(
   claims: Array<{ id: string; claim: string; query?: string }>,
   sources: S[],
   textOf: (source: S) => string,
-  perClaim: number
+  perClaim: number,
+  options: ClaimSourceOptions<S> = {}
 ): Array<{ source: S; claimIds: string[]; words: string[] }> {
   const picks: Array<{ source: S; claimIds: string[]; words: string[] }> = [];
+  const count = Math.max(0, perClaim);
   for (const claim of claims) {
     const words = claimWords(claim);
-    const ranked = sources
+    const scored = sources
       .map((source, index) => ({ source, index, score: sourceScore(textOf(source), words) }))
-      .filter((r) => r.score > 0)
-      .sort((a, b) => b.score - a.score || a.index - b.index)
-      .slice(0, Math.max(0, perClaim));
-    for (const { source } of ranked) {
+      .filter((r) => r.score > 0);
+    const best = Math.max(0, ...scored.map((r) => r.score));
+    const ranked = scored
+      .map((r) => {
+        const about = r.score >= best * ABOUT_CLAIM_SHARE;
+        const preferred = !options.typeOf || PREFERRED_TYPES.has(options.typeOf(r.source));
+        const denies = options.titleOf ? deniesInHeadline(options.titleOf(r.source)) : false;
+        return { ...r, about, denies, rank: about ? (preferred ? 0 : 1) : 2 };
+      })
+      .sort((a, b) => a.rank - b.rank || b.score - a.score || a.index - b.index);
+    const chosen = ranked.slice(0, count);
+    // Both sides: the best source about the claim from the side not yet picked takes the last place
+    const about = ranked.filter((r) => r.about);
+    if (count >= 2 && about.some((r) => r.denies) && about.some((r) => !r.denies)) {
+      for (const side of [true, false]) {
+        if (chosen.some((r) => r.denies === side)) continue;
+        const other = about.find((r) => r.denies === side);
+        if (other) chosen[chosen.length - 1] = other;
+      }
+    }
+    for (const { source } of chosen) {
       const listed = picks.find((p) => p.source === source);
       if (listed) {
         if (!listed.claimIds.includes(claim.id)) listed.claimIds.push(claim.id);

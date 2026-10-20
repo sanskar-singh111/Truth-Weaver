@@ -6372,13 +6372,17 @@ async function verifyClaimCascade(
     let search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated)];
     // A compact tier with video claims: the post's own sources up to the limit, then for each
     // claim it rates the sourcesPerClaim sources found for the video that share most of its
-    // words, each cut to snippetChars around them (see server/claimEvidence.ts)
+    // words, fact-checkers, official sites and news first, and both sides when some headlines
+    // deny what others report, each cut to snippetChars around them (see server/claimEvidence.ts)
     const ratedList = (speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims);
     if (limits.compact && ratedList.length > 0) {
       const post = keptSources.slice(0, limits.maxSources);
       const candidates = [...keptSources, ...addedSources].filter((src) => sourceTypeOf(src) !== "social media");
       const textOf = (src: any) => `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`;
-      const picks = pickClaimSources(ratedList, candidates, textOf, limits.compact.sourcesPerClaim);
+      const picks = pickClaimSources(ratedList, candidates, textOf, limits.compact.sourcesPerClaim, {
+        typeOf: sourceTypeOf,
+        titleOf: (src: any) => String(src.title ?? ""),
+      });
       search = post.map((src) => ({ ...src, video_claims: undefined as string[] | undefined }));
       for (const pick of picks) {
         const listed = search.find((src) => isSameSource(src, pick.source));

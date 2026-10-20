@@ -3,7 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimWords, pickClaimSources, sourceScore, textAround } from "./claimEvidence";
+import { claimWords, deniesInHeadline, pickClaimSources, sourceScore, textAround } from "./claimEvidence";
+import type { SourceType } from "./sourceOrder";
 
 const DAM = { id: "V1", claim: "The Rivermouth dam holds 90 million litres of water.", query: "Rivermouth dam capacity 90 million litres" };
 const BRIDGE = { id: "V2", claim: "The Harbour bridge opened in 2011.", query: "Harbour bridge opening 2011" };
@@ -62,4 +63,55 @@ test("a source's text is cut to the stretch around the claim's words, at word bo
   // A short text is kept whole; a text without the words starts at its beginning
   assert.equal(textAround("Short text.", ["dam"], 250), "Short text.");
   assert.ok(textAround(long, ["bridge"], 100).startsWith("The valley council"));
+});
+
+// A claim about the dam, and sources of each type and side; every one shares most of its words
+type Typed = { url: string; title: string; text: string; type: SourceType };
+const DAM_SOURCES: Typed[] = [
+  { url: "blog1", type: "other", title: "Rivermouth dam holds 90 million litres", text: "Rivermouth dam holds 90 million litres of water, the blog says." },
+  { url: "blog2", type: "other", title: "Inside the Rivermouth dam", text: "The Rivermouth dam holds 90 million litres of water." },
+  { url: "news1", type: "news", title: "Rivermouth dam reaches capacity", text: "The Rivermouth dam capacity of 90 million litres was reached." },
+  { url: "gov1", type: "official", title: "Rivermouth dam fact sheet", text: "Rivermouth dam: capacity 90 million litres." },
+  { url: "deny1", type: "other", title: "Fake: Rivermouth dam does not hold 90 million litres", text: "Rivermouth dam holds 60 million litres, not 90 million." },
+  { url: "post1", type: "social media", title: "Rivermouth dam!!", text: "Rivermouth dam holds 90 million litres of water #wow" },
+];
+const typed = { typeOf: (s: Typed) => s.type, titleOf: (s: Typed) => s.title };
+const typedText = (s: Typed) => `${s.title} ${s.text}`;
+
+test("fact-checkers, official sites and news about the claim come before other sites and social media", () => {
+  const agree = DAM_SOURCES.filter((s) => s.url !== "deny1");
+  const picked = pickClaimSources([DAM], agree, typedText, 2, typed).map((p) => p.source.url);
+  assert.deepEqual(picked.sort(), ["gov1", "news1"]);
+  // Without types, the best scores win, as before
+  const untyped = pickClaimSources([DAM], agree, typedText, 2).map((p) => p.source.url);
+  assert.ok(untyped.includes("blog1") || untyped.includes("post1"), untyped.join());
+});
+
+test("a preferred type that barely touches the claim does not push out a source about it", () => {
+  const weak: Typed = { url: "news2", type: "news", title: "Weekend in the valley", text: "Water levels were normal this week." };
+  const picked = pickClaimSources([DAM], [DAM_SOURCES[0], DAM_SOURCES[1], weak], typedText, 2, typed).map((p) => p.source.url);
+  assert.deepEqual(picked, ["blog1", "blog2"]);
+});
+
+test("when some headlines deny what others report, a claim gets at least one of each", () => {
+  const picked = pickClaimSources([DAM], DAM_SOURCES, typedText, 2, typed).map((p) => p.source.url);
+  assert.equal(picked.length, 2);
+  assert.ok(picked.includes("deny1"), picked.join());
+  assert.ok(picked.some((u) => u === "news1" || u === "gov1"), picked.join());
+  // Only deniers among the preferred: one report that does not deny still gets in
+  const denyNews: Typed = { url: "deny2", type: "news", title: "Rivermouth dam claim is false, officials say", text: "Rivermouth dam holds 60 million litres, not 90 million, officials said." };
+  const denyCheck: Typed = { url: "deny3", type: "fact-checker", title: "Fact check: the Rivermouth dam figure", text: "The Rivermouth dam holds 60 million litres; the 90 million litres claim is wrong." };
+  const mostlyDenials = pickClaimSources([DAM], [denyNews, denyCheck, DAM_SOURCES[0]], typedText, 2, typed).map((p) => p.source.url);
+  assert.ok(mostlyDenials.includes("blog1"), mostlyDenials.join());
+  // With one place there is no room for both sides: the best source is kept
+  assert.equal(pickClaimSources([DAM], DAM_SOURCES, typedText, 1, typed).length, 1);
+});
+
+test("a denial in a headline is read in English and Hindi, a quoted denial in the text is not", () => {
+  for (const title of ["'Fake news': officer rejects claim", "Claim is false", "Officer fact checks viral claim", "No such order was issued", "वायरल दावा फर्जी है", "भ्रामक है यह वीडियो"]) {
+    assert.equal(deniesInHeadline(title), true, title);
+  }
+  for (const title of ["Officer confirms 85,000 forms", "Rebuttal ends up confirming the figures", "Factory output rises", "Falsetto singers gather"]) {
+    assert.equal(deniesInHeadline(title), false, title);
+  }
 });
