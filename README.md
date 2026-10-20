@@ -263,6 +263,7 @@ is logged at startup.
 | `RESEMBLE_API_KEY` | Synthetic-voice score |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
 | `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, ffmpeg uses one thread and HEIC images are not decoded, and the other two are not limited. `FFMPEG_THREADS=0` leaves the threads to ffmpeg and `HEIC_MAX_DECODE_MEGAPIXELS=any` lifts the HEIC limit, for a larger server. A value that cannot be read keeps the default and is reported in the log |
+| `CLAIM_FRAME_LIMIT` | Frames cut, and the screen read, at this many of a video's most important claims (default 5, at most 15; 0 cuts none) |
 | `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
 | `GEMINI_JSON_SCHEMA_MODELS` | Gemini models given the verdict JSON schema (comma-separated; empty for none) |
 | `LOG_MODEL_PROMPTS` | Testing switch: log each answering prompt, sources included |

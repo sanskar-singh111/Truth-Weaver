@@ -11,7 +11,6 @@ import {
   applyVideoClaimAnswers,
   checkClaimNames,
   audioOutputFor,
-  claimFrameSeconds,
   describeGroqLimits,
   exactQuote,
   factCheckQueryFor,
@@ -158,12 +157,6 @@ test("readPickedClaims takes at most fifteen, and none from an answer without a 
   assert.deepEqual(readPickedClaims({ answer: "none" }, SEGMENTS), []);
   // A query left with only one word after redaction is not searched
   assert.deepEqual(readPickedClaims({ claims: [{ segment: 3, claim: "A phone number was read out.", query: "98765 43210" }] }, SEGMENTS), []);
-});
-
-test("a claim's frame is cut in the middle of its line, and never at or past the video's end", () => {
-  assert.equal(claimFrameSeconds({ start: 5, end: 11.5 }, 134), 8.3);
-  assert.equal(claimFrameSeconds({ start: 130, end: 140 }, 134), 133.5);
-  assert.equal(claimFrameSeconds({ start: 0, end: 0 }, null), 0);
 });
 
 test("readClaimScreens keeps entries for the claim frames shown, with personal details removed", () => {

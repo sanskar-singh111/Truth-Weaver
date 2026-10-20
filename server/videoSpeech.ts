@@ -198,8 +198,6 @@ export const VIDEO_EXTRA_SEARCH_BUDGET = 4;
 // Claims picked from a video at most. Each is judged against every source found for the video,
 // so a claim whose topic gets no search of its own can still be rated.
 export const VIDEO_CLAIMS_MAX = 15;
-// Frames are cut, and the screen read, at this many of the most important claims only
-export const VIDEO_CLAIM_FRAMES_MAX = 8;
 // The reason given for a claim that no numbered source speaks to, when the answering model was
 // given every source found for the video
 export const NO_SOURCE_IN_LIMIT = "No source found within this video's search limit.";
@@ -535,16 +533,6 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
   }
   groupVideoClaims(claims);
   return claims;
-}
-
-/**
- * Where to cut the frame for a claim: the middle of its transcript line, kept inside the video
- * (a frame cannot be cut at or past its end), to a tenth of a second.
- */
-export function claimFrameSeconds(claim: { start: number; end: number }, videoSeconds: number | null): number {
-  const middle = (claim.start + claim.end) / 2;
-  const last = videoSeconds !== null ? Math.max(0, videoSeconds - 0.5) : middle;
-  return Number(Math.min(Math.max(0, middle), last).toFixed(1));
 }
 
 const SCREEN_TEXT_MAX_CHARS = 150;
