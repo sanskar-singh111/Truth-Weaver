@@ -5,6 +5,7 @@ import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlig
 import { CitedText } from "./CitedText";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
+import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, VIDEO_CLAIMS_BASIS_NOTE, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
@@ -75,12 +76,16 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       ? "May be about a different claim"
       : "Not matched against this claim";
   // What to print when there is no fact-check to list; null when the lookup field is absent
+  // Each video claim's own Fact Check API lookup, counted (null when none was sent)
+  const claimLookups = countClaimLookups(result.video_speech?.claims);
   const factCheckNote = !factCheckLookup
     ? null
     : factCheckLookup.status === "found" || factCheckLookup.status === "none_found"
     ? "No published fact-check found for this claim"
     : factCheckLookup.status === "not_configured"
     ? "Fact Check API not configured"
+    : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
+    ? `No lookup for the post as a whole, which had no text; each of the video's claims was looked up on its own: ${describeClaimLookups(claimLookups)}.`
     : factCheckLookup.status === "skipped_no_claim_text"
     ? "Not searched: this request had no claim text or post text to look up."
     : factCheckLookup.status === "error"
@@ -186,9 +191,11 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     citationUrl.set(c.number, c.url);
     citationNumberByUrl.set(c.url, c.number);
   }
+  // When a model answered, a source without a number was found but left out of its prompt
+  const modelAnswered = Boolean(result.model_evidence);
   const numberLabel = (url?: string) => {
     const n = url ? citationNumberByUrl.get(url) : undefined;
-    return n === undefined ? "" : `[${n}] `;
+    return n === undefined ? (modelAnswered ? "[not given to the model] " : "") : `[${n}] `;
   };
   // Escaped text for the HTML document, with each cited source number turned into a link.
   // A number that matches no source stays plain text.

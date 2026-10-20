@@ -3,6 +3,7 @@ import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 import { OPINION_NOTE, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
+import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 
 export type NodeId =
   | "claim_core"
@@ -78,8 +79,12 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const factCheckCount = result.published_fact_checks?.length ?? 0;
   // What the answering model's prompt actually contained (may be fewer than were retrieved)
   const given = result.model_evidence;
+  // With no claim text there is no overall lookup, but each video claim can have had its own
+  const claimLookups = countClaimLookups(result.video_speech?.claims);
   const factChecksGiven =
-    factCheckStatus === "found"
+    factCheckStatus === "skipped_no_claim_text" && claimLookups
+      ? describeClaimLookups(claimLookups)
+      : factCheckStatus === "found"
       ? String(factCheckCount)
       : factCheckStatus === "none_found"
       ? "0 (none found)"
@@ -174,7 +179,14 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
         },
         {
           label: "Fact-checks given",
-          value: given && factCheckStatus === "found" ? `${given.fact_checks} of ${factCheckCount}` : isFallback ? "None (no model answered)" : factChecksGiven,
+          value:
+            given && factCheckStatus === "found"
+              ? `${given.fact_checks} of ${factCheckCount}`
+              : given && factCheckStatus === "skipped_no_claim_text" && claimLookups
+              ? `${given.fact_checks} (${describeClaimLookups(claimLookups)})`
+              : isFallback
+              ? "None (no model answered)"
+              : factChecksGiven,
         },
         { label: "Media given", value: modelMediaInput },
       ],

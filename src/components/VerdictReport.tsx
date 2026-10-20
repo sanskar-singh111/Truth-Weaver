@@ -53,6 +53,7 @@ import {
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
+import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 
 // The server's marker for a verdict field the model left empty
@@ -476,14 +477,28 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
         {type}
       </span>
     ) : null;
+  // When a model answered, a source without a number was found but left out of its prompt
+  const modelAnswered = Boolean(result.model_evidence);
   const citationBadge = (url?: string) => {
     const n = url ? citationNumberByUrl.get(url) : undefined;
-    return n === undefined ? null : (
+    if (n === undefined) {
+      return modelAnswered ? (
+        <span
+          className="text-[10px] font-mono px-2 py-0.5 rounded border border-dashed border-[#D9D2C8] dark:border-[#3A3530] text-[#7D756D] dark:text-neutral-400"
+          title="Found for this request but not in the answering model's prompt, so the model could not read or cite it."
+        >
+          not given to the model
+        </span>
+      ) : null;
+    }
+    return (
       <span className="font-mono text-[10px] font-semibold text-[#7D756D] dark:text-neutral-400" title={`Cited in the text as [${n}]`}>
         [{n}]
       </span>
     );
   };
+  // Each video claim's own Fact Check API lookup, counted (null when none was sent)
+  const claimLookups = countClaimLookups(result.video_speech?.claims);
   // The answering model sorts the API's keyword matches into those that review this claim
   // and those that do not. Anything it did not judge stays in the second group.
   const matchingFactChecks = factChecks.filter((fc) => fc.addresses_claim === true);
@@ -1315,6 +1330,8 @@ Takeaway: ${ov.takeaway}`;
                   ? "No published fact-check found for this claim"
                   : factCheckLookup.status === "not_configured"
                   ? "Fact Check API not configured"
+                  : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
+                  ? `No lookup for the post as a whole, which had no text; each of the video's claims was looked up on its own: ${describeClaimLookups(claimLookups)}, shown with each claim.`
                   : factCheckLookup.status === "skipped_no_claim_text"
                   ? "Not searched: this request had no claim text or post text to look up."
                   : factCheckLookup.status === "error"
