@@ -3,6 +3,7 @@
 // and which of its claims are checked. server.ts does the calls.
 
 import { loadedWordsReason, missingLoadedWords } from "./loadedWords";
+import { rankClaims } from "./claimRank";
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
@@ -480,6 +481,11 @@ export function groupVideoClaims(claims: Array<{ id: string; topic: string; grou
   return groups.map(({ number, topic, ids }) => ({ number, topic, ids }));
 }
 
+/**
+ * The claims the picker returned, checked against the transcript: at most `max`, in the
+ * picker's order except that claims charging someone come first (see rankClaims), numbered V1,
+ * V2... in that order and grouped by topic.
+ */
 export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max: number = VIDEO_CLAIMS_MAX): VideoClaim[] {
   const raw: any[] = Array.isArray(parsed?.claims) ? parsed.claims : [];
   const claims: VideoClaim[] = [];
@@ -532,8 +538,11 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       verdict_note: null,
     });
   }
-  groupVideoClaims(claims);
-  return claims;
+  // Claims that charge someone first (see server/claimRank.ts), then numbered in that order
+  const ranked = rankClaims(claims);
+  ranked.forEach((claim, i) => (claim.id = `V${i + 1}`));
+  groupVideoClaims(ranked);
+  return ranked;
 }
 
 const SCREEN_TEXT_MAX_CHARS = 150;

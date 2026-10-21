@@ -768,3 +768,24 @@ test("on every tier, a Supported claim with a loaded word no source given for it
   applyVideoClaimAnswers(answer([1]), plain, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
   assert.equal(plain[0].verdict, "Supported");
 });
+
+test("readPickedClaims numbers a claim that charges someone ahead of plain facts", () => {
+  const lines = [
+    { start: 0, end: 6, text: "The Rivermouth dam holds 40 million litres." },
+    { start: 6, end: 12, text: "Mayor Quill hid the dam's real costs from the council." },
+    { start: 12, end: 18, text: "The dam was finished in 1998." },
+  ];
+  const claims = readPickedClaims(
+    {
+      claims: [
+        { segment: 0, claim: "The Rivermouth dam holds 40 million litres.", quote: "holds 40 million litres", query: "Rivermouth dam 40 million litres", topic: "dam capacity" },
+        { segment: 2, claim: "The dam was finished in 1998.", quote: "finished in 1998", query: "Rivermouth dam finished 1998", topic: "dam age" },
+        { segment: 1, claim: "Mayor Quill hid the dam's real costs.", quote: "hid the dam's real costs", query: "Mayor Quill dam costs", topic: "dam costs" },
+      ],
+    },
+    lines
+  );
+  assert.deepEqual(claims.map((c) => [c.id, c.segment]), [["V1", 1], ["V2", 0], ["V3", 2]]);
+  // Topic groups follow the new order
+  assert.deepEqual(claims.map((c) => c.group), [1, 2, 3]);
+});

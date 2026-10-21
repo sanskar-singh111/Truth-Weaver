@@ -2984,6 +2984,10 @@ function claimsTheBudgetCanSearch(): number {
 // Hindi transcript) Groq is not asked and Gemini's lite model picks them.
 const CLAIM_PICKER_GROQ_MODEL = "openai/gpt-oss-20b";
 const CLAIM_PICKER_TIMEOUT_MS = 10_000;
+// The picker runs at temperature 0 (as every quick-model call does) with a fixed seed, so a video
+// gets the same claims from run to run as far as the provider allows; claims that charge
+// someone are then moved first in code (see server/claimRank.ts)
+const CLAIM_PICKER_SEED = 1;
 const CLAIM_PICKER_MAX_TOKENS = 4_000;
 const CLAIM_PICKER_MIN_TOKENS = 2_500;
 const CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in a video's speech that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
@@ -3044,6 +3048,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       timeoutMs,
       groqModel: CLAIM_PICKER_GROQ_MODEL,
       skipGroq,
+      seed: CLAIM_PICKER_SEED,
     });
     if (stage.signal.aborted) return;
     if ("error" in answer) {
@@ -5228,7 +5233,7 @@ const sha256 = (...parts: Array<string | Buffer>) => {
 function askQuickModel(
   instruction: string,
   input: string,
-  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean }
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean; seed?: number }
 ): Promise<QuickModelReply> {
   return tapedModel(`model|quick|${sha256(instruction, input, JSON.stringify({ ...options, timeoutMs: undefined }))}`, () => askQuickModelLive(instruction, input, options));
 }
@@ -5236,7 +5241,7 @@ function askQuickModel(
 async function askQuickModelLive(
   instruction: string,
   input: string,
-  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean }
+  options: { maxTokens: number; json?: boolean; timeoutMs?: number; groqModel?: string; skipGroq?: boolean; seed?: number }
 ): Promise<QuickModelReply> {
   const timeoutMs = options.timeoutMs ?? QUICK_MODEL_TIMEOUT_MS;
   const groqModel = options.groqModel ?? GROQ_MODELS[GROQ_MODELS.length - 1];
@@ -5262,6 +5267,8 @@ async function askQuickModelLive(
             { role: "user", content: input },
           ],
           temperature: 0,
+          // Groq samples "deterministically" on a best-effort basis when a seed is set
+          ...(options.seed !== undefined ? { seed: options.seed } : {}),
           max_completion_tokens: options.maxTokens,
           ...(options.json ? { response_format: { type: "json_object" } } : {}),
           ...groqReasoningParams(groqModel),
@@ -5287,6 +5294,7 @@ async function askQuickModelLive(
         config: {
           systemInstruction: instruction,
           temperature: 0,
+          ...(options.seed !== undefined ? { seed: options.seed } : {}),
           ...(options.json ? { responseMimeType: "application/json" } : {}),
           abortSignal: AbortSignal.timeout(timeoutMs),
         },
