@@ -328,7 +328,8 @@ export default function PrivacyPolicy() {
         <p>
           Every result you run is saved in your browser&apos;s local storage (under the key truth_weaver_history_v2),
           including the text you submitted and, for an uploaded image of up to 15 MB, a copy of the image inside the
-          result; for an uploaded video, a small thumbnail of one of its frames (the video itself is not kept).
+          result; for an uploaded video, a small thumbnail of one of its frames (the video itself is not kept); and
+          for a video whose speech is checked, uploaded or linked, small thumbnails of the frames cut at its claims.
           Your light or dark theme choice is saved there too. This data is not sent to the server. You can delete it
           with Clear History in the Archive tab of the sidebar, or by clearing this site&apos;s data in your browser.
           The app sets no cookies of its own and uses no analytics.

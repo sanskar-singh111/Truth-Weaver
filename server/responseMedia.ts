@@ -9,18 +9,22 @@ import { spawn } from "child_process";
 export const VIDEO_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 // Width of a frame thumbnail, in pixels, and its JPEG quality (ffmpeg's -q:v: 2 is best, 31 worst)
 export const THUMBNAIL_WIDTH = 320;
+// Width of the thumbnail of a frame cut at a video claim, shown small on the claim's card. Measured
+// on two 720x1280 phone videos: 6 to 9 KB each, so the most claim frames (CLAIM_FRAME_LIMIT, at
+// most 15) add 12 KB or less each to a response as data URLs.
+export const CLAIM_FRAME_THUMBNAIL_WIDTH = 160;
 const THUMBNAIL_QUALITY = 6;
 const THUMBNAIL_TIMEOUT_MS = 5_000;
 // A thumbnail larger than this is not sent
 const THUMBNAIL_MAX_BYTES = 60 * 1024;
 
 /**
- * A JPEG of `image` (any format ffmpeg reads) scaled down to THUMBNAIL_WIDTH pixels wide, or
+ * A JPEG of `image` (any format ffmpeg reads) scaled down to `width` pixels wide, or
  * null when ffmpeg is missing, fails, takes longer than THUMBNAIL_TIMEOUT_MS or gives a file
  * over THUMBNAIL_MAX_BYTES. The image goes in and the thumbnail comes out through pipes, so
  * nothing is written to disk.
  */
-export function makeThumbnail(ffmpegBin: string | null | undefined, image: Buffer, extraArgs: string[] = []): Promise<Buffer | null> {
+export function makeThumbnail(ffmpegBin: string | null | undefined, image: Buffer, extraArgs: string[] = [], width: number = THUMBNAIL_WIDTH): Promise<Buffer | null> {
   if (!ffmpegBin || image.length === 0) return Promise.resolve(null);
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -34,7 +38,7 @@ export function makeThumbnail(ffmpegBin: string | null | undefined, image: Buffe
     };
     const child = spawn(
       ffmpegBin,
-      ["-hide_banner", "-loglevel", "error", ...extraArgs, "-i", "pipe:0", "-frames:v", "1", "-vf", `scale='min(${THUMBNAIL_WIDTH},iw)':-2`, "-q:v", String(THUMBNAIL_QUALITY), "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+      ["-hide_banner", "-loglevel", "error", ...extraArgs, "-i", "pipe:0", "-frames:v", "1", "-vf", `scale='min(${width},iw)':-2`, "-q:v", String(THUMBNAIL_QUALITY), "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
       { stdio: ["pipe", "pipe", "ignore"] }
     );
     const timer = setTimeout(() => {
@@ -82,7 +86,7 @@ export function responseBytes(response: unknown): number {
 }
 
 // Fields that may hold an image or a video as a data URL, wherever they are in a response
-const MEDIA_FIELDS = new Set(["video_url", "media_preview", "media_preview_url", "video_thumbnail", "frame_url", "image_url"]);
+const MEDIA_FIELDS = new Set(["video_url", "media_preview", "media_preview_url", "video_thumbnail", "frame_url", "image_url", "frame_thumbnail"]);
 
 /**
  * The last guard for a response with a video: when it is over VIDEO_RESPONSE_MAX_BYTES, every

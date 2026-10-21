@@ -181,7 +181,7 @@ function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
     id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, quote: SEGMENTS[1].text, topic: "dam", group: 1,
     claim: `Claim ${id} about the dam.`, query: `dam claim ${id}`, number_check: { status: "ok", said: [], picked: [] }, uncertain: [], named: [], names: null,
     kind: "fact", speaker: null, tied_by: null,
-    frame_seconds: null, screen: null, screen_note: null, shown_article: null, search: null, fact_check: null, source_numbers: [], relevant_sources: [], verdict: null, reasoning: null, verdict_note: null,
+    frame_seconds: null, frame_thumbnail: null, screen: null, screen_note: null, shown_article: null, search: null, fact_check: null, source_numbers: [], relevant_sources: [], verdict: null, reasoning: null, verdict_note: null,
     ...extra,
   };
 }

@@ -124,21 +124,33 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
       className="scroll-mt-4 p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3 text-xs focus:outline-2 focus:outline-offset-2 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
     >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-        <div className="space-y-1 min-w-0">
-          <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">
-            {claim.id} · said at {clock(claim.start)} · {KIND_LABEL[claim.kind ?? "fact"](claim.speaker ?? "")}
-          </span>
-          <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
-          {canSeek && (
-            <button
-              type="button"
-              onClick={() => seek(claim.start)}
-              className="no-print mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#D9D2C8] dark:border-[#3A3530] bg-white dark:bg-[#1E1B18] text-[11px] font-medium text-[#2D2A26] dark:text-[#EDE8E1] hover:border-[#3E664C] dark:hover:border-emerald-500 cursor-pointer focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
-            >
-              <Play className="w-3 h-3" aria-hidden="true" />
-              Play this moment ({clock(claim.start)})
-            </button>
+        <div className="flex items-start gap-3 min-w-0">
+          {claim.frame_thumbnail && claim.frame_seconds !== null && (
+            <figure className="shrink-0 w-16 sm:w-20 space-y-0.5">
+              <img
+                src={claim.frame_thumbnail}
+                alt={`Frame of the video at ${clock(claim.frame_seconds)}, where ${claim.id} is said`}
+                className="w-full max-h-36 object-contain rounded-sm bg-black border border-[#E6E1DA] dark:border-[#2C2824]"
+              />
+              <figcaption className="font-mono text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400">This video at {clock(claim.frame_seconds)}</figcaption>
+            </figure>
           )}
+          <div className="space-y-1 min-w-0">
+            <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">
+              {claim.id} · said at {clock(claim.start)} · {KIND_LABEL[claim.kind ?? "fact"](claim.speaker ?? "")}
+            </span>
+            <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
+            {canSeek && (
+              <button
+                type="button"
+                onClick={() => seek(claim.start)}
+                className="no-print mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#D9D2C8] dark:border-[#3A3530] bg-white dark:bg-[#1E1B18] text-[11px] font-medium text-[#2D2A26] dark:text-[#EDE8E1] hover:border-[#3E664C] dark:hover:border-emerald-500 cursor-pointer focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
+              >
+                <Play className="w-3 h-3" aria-hidden="true" />
+                Play this moment ({clock(claim.start)})
+              </button>
+            )}
+          </div>
         </div>
         <VerdictBadge verdict={claim.verdict} />
       </div>

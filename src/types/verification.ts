@@ -304,6 +304,8 @@ export interface VideoClaim {
   speaker?: string | null;
   tied_by?: number | null;
   frame_seconds: number | null;
+  // The frame cut at frame_seconds as a small JPEG data URL; null or absent when there is none
+  frame_thumbnail?: string | null;
   screen: VideoClaimScreen | null;
   screen_note: string | null;
   shown_article: VideoShownArticle | null;

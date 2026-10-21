@@ -279,6 +279,9 @@ export interface VideoClaim {
   tied_by: number | null;
   // Where the frame shown with the claim was cut (the middle of its line); null when none was cut
   frame_seconds: number | null;
+  // That frame as a small JPEG data URL (CLAIM_FRAME_THUMBNAIL_WIDTH wide), shown on the claim's
+  // card; null when no frame was cut or no thumbnail could be made
+  frame_thumbnail: string | null;
   // What the visual notes read on that frame; null when it was not read (see screen_note)
   screen: ClaimScreen | null;
   screen_note: string | null;
@@ -526,6 +529,7 @@ export function readPickedClaims(parsed: any, segments: TranscriptSegment[], max
       speaker: kind === "attribution" ? speaker : null,
       tied_by: null,
       frame_seconds: null,
+      frame_thumbnail: null,
       screen: null,
       screen_note: null,
       shown_article: null,

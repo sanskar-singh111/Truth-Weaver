@@ -16,7 +16,7 @@ import { createCooldowns } from "./server/cooldowns";
 import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
-import { capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
+import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
@@ -5863,6 +5863,17 @@ interface ClaimFrame {
   buffer: Buffer;
 }
 
+// Puts a small thumbnail of each claim frame on its claim, for the claim's card. One ffmpeg run
+// at a time, so the thumbnails never compete with each other for a small server's CPU.
+async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[]): Promise<void> {
+  for (const frame of frames) {
+    const claim = claims.find((c) => c.id === frame.id);
+    if (!claim) continue;
+    const thumbnail = await makeThumbnail(FFMPEG_BIN, frame.buffer, FFMPEG_THREAD_ARGS, CLAIM_FRAME_THUMBNAIL_WIDTH);
+    if (thumbnail) claim.frame_thumbnail = jpegDataUrl(thumbnail);
+  }
+}
+
 function logNotes(notes: VisualNotes): VisualNotes {
   const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : "the post's image";
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
@@ -6119,8 +6130,10 @@ async function verifyClaimCascade(
   const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
   if (speechUnavailable) handOverSpeech(emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000));
   else if (!checkSpeech) handOverSpeech(null);
-  // The frames cut at the video's claims, for the visual notes; set while the stage runs
+  // The frames cut at the video's claims, for the visual notes; set while the stage runs. Their
+  // thumbnails are made while the notes are written, and are on the claims once this settles.
   let claimFrames: ClaimFrame[] = [];
+  let claimThumbnailsReady: Promise<void> = Promise.resolve();
   const speechRequest: SpeechRequest | undefined = checkSpeech
     ? {
         run: async (video, audio, stage) => {
@@ -6128,7 +6141,10 @@ async function verifyClaimCascade(
           if (stage.result.status === "failed") return;
           await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? userText, postedMonth: postedMonthYear(unfurled?.publishedDate) });
           const frames = await cutClaimFrames(video, stage);
-          if (!stage.signal.aborted) claimFrames = frames;
+          if (!stage.signal.aborted) {
+            claimFrames = frames;
+            claimThumbnailsReady = addClaimFrameThumbnails(stage.result.claims, frames);
+          }
         },
         done: (speech) => handOverSpeech(speech),
       }
@@ -6187,6 +6203,7 @@ async function verifyClaimCascade(
   const videoClaimCount = speechForQuery?.claims.length ?? 0;
   const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
   if (speechForQuery) {
+    await claimThumbnailsReady;
     const segments = speechForQuery.transcript?.segments ?? [];
     for (const claim of speechForQuery.claims) {
       const screen = visualNotes?.claim_frames.find((f) => f.id === claim.id);
