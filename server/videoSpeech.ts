@@ -590,7 +590,7 @@ function citedIn(text: string): number[] {
 export function applyVideoClaimAnswers(
   answer: unknown,
   claims: VideoClaim[],
-  citations: Array<{ number: number; source_type: string }>,
+  citations: Array<{ number: number; source_type: string; title?: string | null }>,
   source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
   coverage: SourceCoverage | null = null,
   thin: ThinSourceCheck | null = null,
@@ -668,7 +668,10 @@ export function applyVideoClaimAnswers(
     // uses a word of the same kind (see server/loadedWords.ts)
     if (claim.verdict === "Supported" && givenText) {
       const own = [...new Set([...cited, ...claim.relevant_sources])].filter(usable);
-      const missing = missingLoadedWords([claim.claim, claim.quote ?? ""], own.map((n) => givenText(n) ?? ""));
+      const missing = missingLoadedWords(
+        [claim.claim, claim.quote ?? ""],
+        own.map((n) => ({ text: givenText(n) ?? "", title: citations.find((c) => c.number === n)?.title ?? null }))
+      );
       if (missing.length > 0) {
         claim.verdict_note = `The model rated this claim "Supported". ${loadedWordsReason(missing)}`;
         claim.verdict = "Unverified";

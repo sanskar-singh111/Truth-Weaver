@@ -758,6 +758,11 @@ test("on every tier, a Supported claim with a loaded word no source given for it
   const lineOnly = [claim("V1", { claim: "The council's software generated deletion forms.", quote: "सॉफ्टवेयर ने फर्जी फॉर्म बनाए" })];
   applyVideoClaimAnswers(answer([1]), lineOnly, citations, () => null, null, { backup: true, isThin: () => false }, (n) => given[n] ?? null);
   assert.match(lineOnly[0].verdict_note ?? "", /not that it was fake\.$/);
+  // A denial given for it ("Fake news: ... rejects") does not count, though its text says fake
+  const denied = [loaded("V1")];
+  const withTitles = citations.map((c) => ({ ...c, title: c.number === 3 ? "'Fake news': council rejects the forms story" : "Council forms report" }));
+  applyVideoClaimAnswers(answer([1, 3]), denied, withTitles, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(denied[0].verdict, "Unverified");
   // A claim without a loaded word is not touched
   const plain = [claim("V1", { claim: "The council's software generated deletion forms." })];
   applyVideoClaimAnswers(answer([1]), plain, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);

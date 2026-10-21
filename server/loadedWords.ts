@@ -16,6 +16,8 @@ const LOADED_KINDS: Array<{ word: string; hindi: string; forms: string[] }> = [
   { word: "rigged", hindi: "धांधली", forms: ["rigged", "rigging", "धांधली", "धाँधली", "रिग्ड", "रिगिंग"] },
 ];
 
+import { deniesInHeadline } from "./claimEvidence";
+
 const escape = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // A form as a whole word or phrase: no letter, mark or digit on either side
 const formPattern = (form: string) => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escape(form).replace(/ /g, "\\s+")}(?![\\p{L}\\p{M}\\p{N}])`, "iu");
@@ -27,15 +29,26 @@ export function loadedWordsIn(text: string): string[] {
   return KIND_PATTERNS.filter((kind) => kind.patterns.some((p) => p.test(clean))).map((kind) => kind.word);
 }
 
+// A source the model was given, as the loaded-words check reads it: the text the model saw,
+// and its headline
+export interface LoadedWordSource {
+  text: string;
+  title?: string | null;
+}
+
 /**
- * The loaded words of a claim (any of `claimTexts`: its English wording, the transcript line it
- * comes from) that none of `sourceTexts` uses a word of the same kind for. Empty when the claim
- * has none, or every one is in a source.
+ * The loaded words of a claim (any of `claimTexts`: its English wording, the words it quotes
+ * from its transcript line) that no source uses a word of the same kind for. A source whose
+ * headline denies or debunks something (see deniesInHeadline) does not count: "'Fake news': X
+ * rejects..." calls the report fake, not the thing the claim calls fake. Empty when the claim
+ * has no loaded word, or every one is in a source that counts.
  */
-export function missingLoadedWords(claimTexts: string[], sourceTexts: string[]): string[] {
+export function missingLoadedWords(claimTexts: string[], sources: LoadedWordSource[]): string[] {
   const inClaim = new Set(claimTexts.flatMap(loadedWordsIn));
   if (inClaim.size === 0) return [];
-  const inSources = new Set(sourceTexts.flatMap(loadedWordsIn));
+  const counted = sources.filter((source) => !deniesInHeadline(source.title ?? ""));
+  // Only what the model was shown counts; the headline is read for the denial alone
+  const inSources = new Set(counted.flatMap((source) => loadedWordsIn(source.text)));
   return LOADED_KINDS.map((k) => k.word).filter((word) => inClaim.has(word) && !inSources.has(word));
 }
 

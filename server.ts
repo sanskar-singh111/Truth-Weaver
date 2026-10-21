@@ -4041,8 +4041,11 @@ function formatVerificationResponse(
   // claims get the same check one by one (see applyVideoClaimAnswers).
   const shownTexts = extras.evidenceGiven?.given_texts ?? null;
   if (!verdictAdjustment && extras.answeredBy && reportedVerdict.verdict_label === "Supported" && extras.claimText && shownTexts) {
-    const citedTexts = [...citedSourceNumbers(data)].map((n) => shownTexts[n] ?? "");
-    const missing = missingLoadedWords([extras.claimText], citedTexts);
+    const cited = [...citedSourceNumbers(data)].map((n) => ({
+      text: shownTexts[n] ?? "",
+      title: extras.evidenceGiven?.citations.find((c) => c.number === n)?.title ?? null,
+    }));
+    const missing = missingLoadedWords([extras.claimText], cited);
     if (missing.length > 0) {
       const hindi = isMostlyDevanagari(extras.claimText);
       verdictAdjustment = {
