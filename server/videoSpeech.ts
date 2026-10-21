@@ -2,6 +2,7 @@
 // videos are transcribed and how the audio is cut out of the file, how a transcript is read,
 // and which of its claims are checked. server.ts does the calls.
 
+import { loadedWordsReason, missingLoadedWords } from "./loadedWords";
 import { cleanNoteText } from "./noteRedact";
 import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
@@ -659,6 +660,17 @@ export function applyVideoClaimAnswers(
       if (missing.length > 0) {
         const figures = missing.map((k) => `${k.figure.text}${k.figure.percent ? "%" : ""}${k.currency && !k.figure.text.toLowerCase().includes(k.currency) ? ` ${k.currency}` : ""}`).join(", ");
         claim.verdict_note = `The model rated this claim "Supported", but ${figures} is in no source text given to the model, so the claim's figure is not shown to be right.`;
+        claim.verdict = "Unverified";
+      }
+    }
+    // On every tier: a claim that calls something fake, a fraud, illegal, deliberate, a
+    // conspiracy, a scam or rigged is not Supported unless a source the model was given for it
+    // uses a word of the same kind (see server/loadedWords.ts)
+    if (claim.verdict === "Supported" && givenText) {
+      const own = [...new Set([...cited, ...claim.relevant_sources])].filter(usable);
+      const missing = missingLoadedWords([claim.claim, claim.quote ?? ""], own.map((n) => givenText(n) ?? ""));
+      if (missing.length > 0) {
+        claim.verdict_note = `The model rated this claim "Supported". ${loadedWordsReason(missing)}`;
         claim.verdict = "Unverified";
       }
     }

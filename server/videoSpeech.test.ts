@@ -735,3 +735,31 @@ test("on every tier, a Supported claim whose key figure no given source text hol
   applyVideoClaimAnswers([{ ...answer[0] }], plain, [citations[0]], () => null, null, null, (n) => given[n] ?? null);
   assert.equal(plain[0].verdict, "Supported");
 });
+
+test("on every tier, a Supported claim with a loaded word no source given for it uses is shown as Unverified", () => {
+  const citations = [{ number: 1, source_type: "news" }, { number: 2, source_type: "news" }, { number: 3, source_type: "news" }];
+  const given: Record<number, string> = {
+    1: "The council's software generated 400 deletion forms without a reason.",
+    2: "Officials called the forms fake and withdrew them.",
+    3: "A rival paper called the whole story fake news.",
+  };
+  const loaded = (id: string) => claim(id, { claim: "The council's software generated fake deletion forms.", quote: "software ne farzi forms banaye" });
+  const answer = (sources: number[]) => [{ claim_id: "V1", verdict: "Supported", reasoning: `Reports confirm it [${sources[0]}].`, relevant_sources: sources }];
+  // Its own source [1] confirms the forms but never calls them fake; [3] says fake, but was given for no reason of this claim
+  const unsaid = [loaded("V1")];
+  applyVideoClaimAnswers(answer([1]), unsaid, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(unsaid[0].verdict, "Unverified");
+  assert.equal(unsaid[0].verdict_note, 'The model rated this claim "Supported". Sources confirm part of this, but not that it was fake.');
+  // A source given for it says fake: Supported stays
+  const said = [loaded("V1")];
+  applyVideoClaimAnswers(answer([1, 2]), said, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(said[0].verdict, "Supported");
+  // The Hindi word in the quoted line counts as the claim's too
+  const lineOnly = [claim("V1", { claim: "The council's software generated deletion forms.", quote: "सॉफ्टवेयर ने फर्जी फॉर्म बनाए" })];
+  applyVideoClaimAnswers(answer([1]), lineOnly, citations, () => null, null, { backup: true, isThin: () => false }, (n) => given[n] ?? null);
+  assert.match(lineOnly[0].verdict_note ?? "", /not that it was fake\.$/);
+  // A claim without a loaded word is not touched
+  const plain = [claim("V1", { claim: "The council's software generated deletion forms." })];
+  applyVideoClaimAnswers(answer([1]), plain, citations, () => null, null, { backup: false, isThin: () => false }, (n) => given[n] ?? null);
+  assert.equal(plain[0].verdict, "Supported");
+});

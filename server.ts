@@ -23,6 +23,7 @@ import {
   atomicConsistency,
   attributionTied,
   canTieMedia,
+  citedSourceNumbers,
   evidenceRuleBreach,
   mediaTieBreach,
   namesAccount,
@@ -54,6 +55,7 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./serv
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { claimFrameRunArgs, claimFramesPerRun, claimFrameTime, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
+import { loadedWordsReason, missingLoadedWords } from "./server/loadedWords";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, normalizeQuery, searchCacheKey } from "./server/searchCache";
 import { emptyTape, readTape, runWithTape, taped, tapedModel, tapePath, writeTape, type Tape } from "./server/evalTape";
@@ -3958,6 +3960,25 @@ function formatVerificationResponse(
     // Statements the model flagged as false rested on the same unsupported verdict
     data.text_audit = { has_inaccuracies: false, incorrect_segments: [] };
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: ${why}.`);
+  }
+
+  // Loaded words, on every tier: a claim that calls something fake, a fraud, illegal,
+  // deliberate, a conspiracy, a scam or rigged is not Supported unless a source the model cited
+  // uses a word of the same kind in what it was shown (see server/loadedWords.ts). A video's
+  // claims get the same check one by one (see applyVideoClaimAnswers).
+  const shownTexts = extras.evidenceGiven?.given_texts ?? null;
+  if (!verdictAdjustment && extras.answeredBy && reportedVerdict.verdict_label === "Supported" && extras.claimText && shownTexts) {
+    const citedTexts = [...citedSourceNumbers(data)].map((n) => shownTexts[n] ?? "");
+    const missing = missingLoadedWords([extras.claimText], citedTexts);
+    if (missing.length > 0) {
+      const hindi = isMostlyDevanagari(extras.claimText);
+      verdictAdjustment = {
+        original_verdict: "Supported",
+        reason: hindi ? `मॉडल ने "Supported" जवाब दिया था। ${loadedWordsReason(missing, true)}` : `The model answered "Supported". ${loadedWordsReason(missing)}`,
+      };
+      reportedVerdict.verdict_label = "Unverified";
+      console.warn(`[Evidence] Verdict changed from Supported to Unverified: no cited source says it was ${missing.join(" or ")}.`);
+    }
   }
 
   // The video's claims (see applyVideoClaimAnswers): each rating under the same evidence rule,

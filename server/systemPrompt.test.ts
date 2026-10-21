@@ -24,3 +24,10 @@ test("the compact prompt leaves out the rules code enforces, and is under half t
 test("a change to the full prompt that removes a part the compact one needs is caught", () => {
   assert.throws(() => compactVideoSystemPrompt(FACT_CHECK_SYSTEM_PROMPT.replace("JSON SCHEMA:", "SCHEMA:")), /marker not found/);
 });
+
+test("both answering prompts carry the loaded-words rule", () => {
+  for (const prompt of [FACT_CHECK_SYSTEM_PROMPT, COMPACT_VIDEO_SYSTEM_PROMPT]) {
+    assert.ok(prompt.includes("- Loaded words: when a claim calls something fake, a fraud, illegal, deliberate, a conspiracy, a scam or rigged"));
+    assert.ok(prompt.includes("फर्जी"));
+  }
+});

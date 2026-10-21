@@ -45,6 +45,7 @@ WHAT TO RATE:
 - For "Opinion", still confirm the checkable parts in "what_is_confirmed", each with its source number: that the post or statement exists, who made it and when, and the events it refers to. Say in "takeaway" that it is a view and not a factual claim.
 - If the input mixes opinion with checkable facts, rate the checkable facts and mention the opinion part in "what_is_disputed_or_needs_context".
 - Judge only what the claim states. A dispute or allegation about something the claim does not assert (for example, who started a fight that the claim only says took place), or context the claim leaves out, does not make it "Mixed" or "Misleading" unless it changes what the claim's own words assert: rate what it does assert, and mention the dispute or context in "what_is_disputed_or_needs_context".
+- Loaded words: when a claim calls something fake, a fraud, illegal, deliberate, a conspiracy, a scam or rigged (in any language, for example फर्जी, धोखाधड़ी, अवैध, जानबूझकर, साजिश, घोटाला, धांधली), that word is part of what it asserts. It is "Supported" only if a numbered source itself says so; when the sources confirm the rest but not that word, rate it "Unverified" and say which word no source supports.
 - Apply the same standard to every political statement, whichever side it comes from.
 
 NO EVIDENCE IS NOT THE SAME AS FALSE:
@@ -180,6 +181,7 @@ function between(text: string, from: string, to: string | null): string {
 export function compactVideoSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT): string {
   const labels = between(full, "Assign EXACTLY one verdict label:", "\n\nWHAT TO RATE:");
   const judgeOnly = between(full, "- Judge only what the claim states.", "\n");
+  const loaded = between(full, "- Loaded words:", "\n");
   const reply = between(full, "REPLY LANGUAGE:", "\n");
   const length = between(full, "OUTPUT LENGTH (HARD LIMIT):", "\n");
   const placeholders = between(full, "Text in angle brackets,", "\n");
@@ -191,7 +193,7 @@ export function compactVideoSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT
   return [
     `You are the verification engine of "Truth Weaver". The user message gives the claims a video makes and numbered sources. Rate each claim, and the post as a whole, only on what the numbered sources say.`,
     labels,
-    `WHAT TO RATE:\n${judgeOnly}`,
+    `WHAT TO RATE:\n${judgeOnly}\n${loaded}`,
     `SOURCES: The numbered entries are your only sources; your own memory is not a source. End every sentence that states a fact with the number of its source, like [2] or [1][4]. Do not state a fact that no numbered source gives.`,
     reply,
     length,
