@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { Mic, ExternalLink, AlertOctagon, X } from "lucide-react";
+import { Mic, ExternalLink, AlertOctagon, X, Play } from "lucide-react";
 import { SourceCitation, VideoClaim, VideoSpeech } from "../types/verification";
 import { CitedText } from "./CitedText";
 import { falseClaimsByLine, highlightLine } from "../lib/transcriptHighlight";
 import { clock } from "../lib/claimTimeline";
 import { videoClaimCardId } from "./ClaimTimeline";
+import { useVideoSeek } from "./VideoSeek";
 
 
 const SAYS_LABEL: Record<string, string> = {
@@ -113,6 +114,8 @@ function ShownArticle({ claim }: { claim: VideoClaim }) {
 }
 
 const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = ({ claim, citations }) => {
+  // Offered only while the report's player can seek (see VideoSeek)
+  const { canSeek, seek } = useVideoSeek();
   return (
     <div
       id={videoClaimCardId(claim.id)}
@@ -126,6 +129,16 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
             {claim.id} · said at {clock(claim.start)} · {KIND_LABEL[claim.kind ?? "fact"](claim.speaker ?? "")}
           </span>
           <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
+          {canSeek && (
+            <button
+              type="button"
+              onClick={() => seek(claim.start)}
+              className="no-print mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#D9D2C8] dark:border-[#3A3530] bg-white dark:bg-[#1E1B18] text-[11px] font-medium text-[#2D2A26] dark:text-[#EDE8E1] hover:border-[#3E664C] dark:hover:border-emerald-500 cursor-pointer focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
+            >
+              <Play className="w-3 h-3" aria-hidden="true" />
+              Play this moment ({clock(claim.start)})
+            </button>
+          )}
         </div>
         <VerdictBadge verdict={claim.verdict} />
       </div>

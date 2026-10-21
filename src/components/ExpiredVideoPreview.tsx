@@ -83,7 +83,7 @@ export const ExpiredVideoPreview: React.FC<ExpiredVideoPreviewProps> = ({ poster
         <button
           type="button"
           onClick={() => setPlaying(true)}
-          className={`${poster ? "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" : ""} inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/95 text-[#1A1815] text-sm font-semibold shadow-lg hover:bg-white cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
+          className={`${poster ? "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" : ""} inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/95 text-[#1A1815] text-sm font-semibold shadow-lg hover:bg-white cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400`}
         >
           <Play className="w-4 h-4 fill-current" /> Play from X
         </button>
