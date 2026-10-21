@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { summaryClaims, verdictCounts } from "./claimSummary";
+import { postedText, summaryClaims, verdictCounts } from "./claimSummary";
 
 test("a video's claims are summarised before the model's atomic claims, in their ranked order", () => {
   const set = summaryClaims({
@@ -38,4 +38,11 @@ test("verdicts are counted with the ones that say a claim is wrong first, and cl
     ]
   );
   assert.deepEqual(verdictCounts([]), []);
+});
+
+test("a post's date is written out, and any other text is left as it is", () => {
+  assert.equal(postedText("2026-10-16 03:59 UTC"), "16 October 2026, 03:59 UTC");
+  assert.equal(postedText("2026-10-09"), "9 October 2026");
+  assert.equal(postedText("yesterday"), "yesterday");
+  assert.equal(postedText("2026-13-01"), "2026-13-01");
 });

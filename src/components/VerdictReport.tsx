@@ -58,6 +58,7 @@ import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
 import { ReportSummary } from "./ReportSummary";
+import { PostCard } from "./PostCard";
 import { summaryClaims } from "../lib/claimSummary";
 
 // The server's marker for a verdict field the model left empty
@@ -783,6 +784,9 @@ Takeaway: ${ov.takeaway}`;
 
       {/* The summary, joined to the banner: the media, the top claims and the count of verdicts */}
       {summaryShown && <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} thumbnail={summaryThumbnail} />}
+
+      {/* The post the result is about: who posted it, when, and a link to it */}
+      {social?.post_url && <PostCard social={social} />}
 
       {/* Media check: the file facts and sensor readings come first, since they are the result */}
       {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}

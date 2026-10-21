@@ -1,0 +1,40 @@
+import React from "react";
+import { ExternalLink } from "lucide-react";
+import { SocialContext } from "../types/verification";
+import { postedText } from "../lib/claimSummary";
+
+/**
+ * The post the result is about: where it was posted, by whom, when, and a link to it. Only what
+ * the post's platform reported is shown; what it did not report is said to be missing.
+ */
+export const PostCard: React.FC<{ social: SocialContext }> = ({ social }) => {
+  if (!social.post_url) return null;
+  const platform = social.platform || "the web";
+  return (
+    <section
+      id="original-post"
+      aria-label="Original post"
+      className="rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    >
+      <div className="min-w-0 space-y-1">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">Original post on {platform}</h3>
+        <p className="text-sm text-[#2D2A26] dark:text-[#EDE8E1] break-words">
+          <span className="font-semibold">{social.author || "Name not given"}</span>
+          {social.handle && <span className="ml-2 font-mono text-xs text-[#5C554E] dark:text-[#D6CEC3]">{social.handle}</span>}
+        </p>
+        <p className="text-[11px] text-[#7D756D] dark:text-neutral-400">
+          {social.posted_at ? `Posted ${postedText(social.posted_at)}, as ${platform} reports it` : "Date posted not given"}
+        </p>
+      </div>
+      <a
+        href={social.post_url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#D9D2C8] dark:border-[#3A3530] text-xs font-medium text-[#2D2A26] dark:text-[#EDE8E1] hover:border-[#3E664C] dark:hover:border-emerald-500 focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
+      >
+        Open post
+        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+      </a>
+    </section>
+  );
+};

@@ -4464,6 +4464,8 @@ function formatVerificationResponse(
       platform: unfurled.platform,
       author: unfurled.authorName,
       handle: unfurled.authorHandle,
+      // When the post was published, as the platform reported it ("2026-10-16 03:59 UTC"); null when not read
+      posted_at: unfurled.publishedDate ?? null,
       original_post_content: unfurled.verbatimContent,
       // Set when that text is the words in the URL, not text read from the page
       content_note: unfurled.urlOnlyReason
