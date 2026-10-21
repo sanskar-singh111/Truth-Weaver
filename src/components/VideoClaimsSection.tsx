@@ -3,12 +3,9 @@ import { Mic, ExternalLink, AlertOctagon, X } from "lucide-react";
 import { SourceCitation, VideoClaim, VideoSpeech } from "../types/verification";
 import { CitedText } from "./CitedText";
 import { falseClaimsByLine, highlightLine } from "../lib/transcriptHighlight";
+import { clock } from "../lib/claimTimeline";
+import { videoClaimCardId } from "./ClaimTimeline";
 
-// m:ss, as the transcript times are shown
-function clock(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
 
 const SAYS_LABEL: Record<string, string> = {
   yes: "Yes",
@@ -117,7 +114,12 @@ function ShownArticle({ claim }: { claim: VideoClaim }) {
 
 const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = ({ claim, citations }) => {
   return (
-    <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3 text-xs">
+    <div
+      id={videoClaimCardId(claim.id)}
+      // Focused when the claim timeline opens it
+      tabIndex={-1}
+      className="scroll-mt-4 p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#121110] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3 text-xs focus:outline-2 focus:outline-offset-2 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
+    >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
         <div className="space-y-1 min-w-0">
           <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">

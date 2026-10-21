@@ -56,6 +56,7 @@ import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
+import { ClaimTimeline } from "./ClaimTimeline";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -445,6 +446,19 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
 
   // The server sets media_inspection exactly when the request involved an image or video
   const isMediaClaim = Boolean(inspection || result.backend_vid_data || result.backend_img_data);
+
+  // The claims made in the video, shown on its timeline and as cards (not for a media check)
+  const videoClaims = !mediaCheck ? result.video_speech?.claims ?? [] : [];
+  // Why the claim timeline cannot play the video from a claim, when the player cannot seek
+  const playableVideoUrl = result.video_url || social?.video_url;
+  const whyNoSeek =
+    result.video_proxy_off && !playableVideoUrl
+      ? "The video plays here only after you press Play from X above."
+      : !playableVideoUrl && !social
+      ? "The uploaded video is not kept after a reload, so it cannot be played here."
+      : isExpiredProxyLink(playableVideoUrl)
+      ? "The video's link has expired, so it cannot be played here."
+      : "This player cannot be moved to a moment of the video.";
 
   const rawEditorial =
     result.data?.what_this_is_about ||
@@ -1183,6 +1197,16 @@ Takeaway: ${ov.takeaway}`;
                 )}
 
               </div>
+
+              {videoClaims.length > 0 && (
+                <div className="md:col-span-12">
+                  <ClaimTimeline
+                    claims={videoClaims}
+                    videoSeconds={result.video_speech?.video_seconds ?? result.backend_vid_data?.duration_seconds ?? null}
+                    whyNoSeek={whyNoSeek}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
