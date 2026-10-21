@@ -53,7 +53,7 @@ import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema"
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
-import { claimFrameRunArgs, claimFramesPerRun, claimFrameTime, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, type VideoLayout } from "./server/claimFrames";
+import { frameRunArgs, framesPerRun, frameTimeIn, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, videoSlices, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
 import { loadedWordsReason, missingLoadedWords } from "./server/loadedWords";
 import { createMonthlyCounter } from "./server/monthlyCount";
@@ -1841,6 +1841,7 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir:
   const tmpFile = path.join(outDir, `truth_frame_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
   try {
     await execFileAsync(FFMPEG_BIN, [
+      "-v", "error",
       "-ss", String(seconds),
       ...ffmpegInputArgs(videoUrl),
       ...FFMPEG_THREAD_ARGS,
@@ -1849,7 +1850,7 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir:
       "-q:v", "2",
       tmpFile,
       "-y"
-    ], { timeout: 6000, signal });
+    ], { timeout: FRAME_CUT_TIMEOUT_MS, signal });
 
     if (fs.existsSync(tmpFile)) {
       const buf = await fs.promises.readFile(tmpFile);
@@ -1860,7 +1861,9 @@ async function extractFrameWithFfmpeg(videoUrl: string, seconds: number, outDir:
     if (fs.existsSync(tmpFile)) {
       try { await fs.promises.unlink(tmpFile); } catch {}
     }
-    console.warn(`[Forensics: ffmpeg] Frame extraction failed at ${seconds}s: ${e.message}`);
+    // Killed at the time limit, ffmpeg wrote no error of its own: say so rather than quote the command
+    const why = e?.killed ? `ffmpeg did not finish within ${FRAME_CUT_TIMEOUT_MS / 1000} s and was stopped` : clipText(String(e?.stderr || e?.message || e).trim(), 200);
+    console.warn(`[Forensics: ffmpeg] Frame extraction failed at ${seconds}s: ${why}`);
   }
   return null;
 }
@@ -2611,9 +2614,12 @@ export function spreadPick<T>(items: T[], count: number): T[] {
   return Array.from({ length: count }, (_, i) => items[Math.floor(((i + 0.5) * items.length) / count)]);
 }
 
+// Frames sampled from a video: as many as Sightengine or the models are given, whichever is more
+const VIDEO_SAMPLE_FRAMES = Math.max(SIGHTENGINE_MAX_VIDEO_FRAMES, MODEL_VIDEO_FRAMES);
+
 // Timestamps to sample from a video: evenly spread, one per equal slice of its length
 function frameTimestamps(durationSeconds: number | null): number[] {
-  const count = Math.max(SIGHTENGINE_MAX_VIDEO_FRAMES, MODEL_VIDEO_FRAMES);
+  const count = VIDEO_SAMPLE_FRAMES;
   const raw = durationSeconds
     ? Array.from({ length: count }, (_, i) => (durationSeconds * (i + 0.5)) / count)
     : // Length unknown: early timestamps. One past the end simply yields no frame.
@@ -2632,10 +2638,27 @@ async function sampleVideoFrames(input: string, durationSeconds: number | null, 
       detail: "ffmpeg is needed to sample frames from a video, and it was not found on this server.",
     });
   }
-  const timestamps = frameTimestamps(durationSeconds);
-  const frames = (
-    await mapLimited(timestamps, VIDEO_FRAME_CONCURRENCY, async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(input, seconds, dir) }))
-  ).filter((f): f is SampledFrame => Boolean(f.buffer && f.buffer.length > 1000));
+  const isFile = !/^https?:\/\//i.test(input);
+  let frames: SampledFrame[];
+  if (isFile && durationSeconds) {
+    // A file on disk: one frame per slice of the video, at a keyframe in it when there is one,
+    // in as few ffmpeg runs as fit (see cutFramesFromFile)
+    const layout = await videoLayoutOf(input);
+    const cuts = videoSlices(durationSeconds, VIDEO_SAMPLE_FRAMES).map((slice) => frameTimeIn(slice, durationSeconds, layout?.keyframes));
+    const startedAt = Date.now();
+    const buffers = await cutFramesFromFile(input, cuts, layout, dir, "sampled");
+    frames = cuts.map((cut, i) => ({ seconds: cut.seconds, buffer: buffers[i] })).filter((f): f is SampledFrame => f.buffer !== null);
+    console.log(
+      `[Media] ${frames.length} of ${cuts.length} sampled frame(s) cut in ${secondsSince(startedAt)}s ` +
+        `(${cuts.filter((c, i) => c.keyframe !== null && buffers[i]).length} at a keyframe${layout ? "" : "; keyframes not listed"}): ${frames.map((f) => `${f.seconds.toFixed(1)}s`).join(", ") || "none"}.`
+    );
+  } else {
+    // A linked video read through the relay, or one of unknown length: one cut per timestamp
+    const timestamps = frameTimestamps(durationSeconds);
+    frames = (
+      await mapLimited(timestamps, VIDEO_FRAME_CONCURRENCY, async (seconds) => ({ seconds, buffer: await extractFrameWithFfmpeg(input, seconds, dir) }))
+    ).filter((f): f is SampledFrame => Boolean(f.buffer && f.buffer.length > 1000));
+  }
   if (frames.length === 0) {
     return visualNotMeasured("Not checked (no frame could be sampled)", {
       detail: "ffmpeg could not extract a frame from the video.",
@@ -3067,35 +3090,93 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
 // The claim frames stop being cut this long before the stage's limit, so that the stage ends
 // with what was cut instead of running out of time
 const CLAIM_FRAMES_RESERVE_MS = 1_000;
-// Longest wait for the keyframe listing; without it the frames are cut in the middle of their
-// lines, one per ffmpeg run
-const CLAIM_FRAMES_PROBE_TIMEOUT_MS = 5_000;
+// Longest wait for the keyframe listing; without it frames are cut in the middle of their
+// spans, one per ffmpeg run
+const VIDEO_LAYOUT_PROBE_TIMEOUT_MS = 5_000;
 // CLAIM_FRAME_LIMIT: see server/claimFrames.ts
 const CLAIM_FRAME_LIMIT_SETTING = readClaimFrameLimit(process.env.CLAIM_FRAME_LIMIT);
 const CLAIM_FRAME_LIMIT = CLAIM_FRAME_LIMIT_SETTING.value;
 
-// The keyframe times and frame size of a video file, from one ffprobe run that reads its
-// packets without decoding them; null when ffprobe is missing or fails
-async function probeVideoLayout(file: string, signal: AbortSignal): Promise<VideoLayout | null> {
-  if (!FFPROBE_BIN) return null;
-  try {
-    const { stdout } = await execFileAsync(
-      FFPROBE_BIN,
-      ["-v", "error", ...FFMPEG_FILE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=width,height:packet=pts_time,flags", "-of", "compact", file],
-      { timeout: CLAIM_FRAMES_PROBE_TIMEOUT_MS, signal, maxBuffer: 32 * 1024 * 1024 }
-    );
-    return readVideoLayout(String(stdout));
-  } catch (e: any) {
-    if (e?.name !== "AbortError") console.warn(`[Speech] The video's keyframes could not be listed: ${clipText(String(e?.message || e), 160)}`);
-    return null;
-  }
+// The layout of each video file listed, so the sampled frames and the claim frames of one
+// request share one ffprobe run. Each temp file's entry is dropped after VIDEO_LAYOUT_KEEP_MS.
+const videoLayouts = new Map<string, Promise<VideoLayout | null>>();
+const VIDEO_LAYOUT_KEEP_MS = 10 * 60_000;
+
+/**
+ * The keyframe times and frame size of a video file on disk, from one ffprobe run that reads
+ * its packets without decoding them; null when ffprobe is missing or fails. Never called for a
+ * linked video read through the relay: listing its packets would download all of it.
+ */
+function videoLayoutOf(file: string): Promise<VideoLayout | null> {
+  const known = videoLayouts.get(file);
+  if (known) return known;
+  const listed = (async () => {
+    if (!FFPROBE_BIN) return null;
+    try {
+      const { stdout } = await execFileAsync(
+        FFPROBE_BIN,
+        ["-v", "error", ...FFMPEG_FILE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=width,height:packet=pts_time,flags", "-of", "compact", file],
+        { timeout: VIDEO_LAYOUT_PROBE_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }
+      );
+      return readVideoLayout(String(stdout));
+    } catch (e: any) {
+      console.warn(`[Media] The video's keyframes could not be listed: ${clipText(String(e?.message || e), 160)}`);
+      return null;
+    }
+  })();
+  videoLayouts.set(file, listed);
+  setTimeout(() => videoLayouts.delete(file), VIDEO_LAYOUT_KEEP_MS).unref();
+  return listed;
+}
+
+// A run's time limit for each frame it cuts, as one cut by itself had (see extractFrameWithFfmpeg)
+const FRAME_CUT_TIMEOUT_MS = 6_000;
+
+/**
+ * Cuts one JPEG per cut from a video file on disk, in as few ffmpeg runs as the frame size
+ * allows (see framesPerRun), as many runs at once as VIDEO_FRAME_CONCURRENCY allows. Returns
+ * each cut's frame, or null when it was not cut. A run stopped by `signal` or its time limit
+ * keeps the frames it had finished; after `signal`, no further run starts.
+ */
+async function cutFramesFromFile(
+  file: string,
+  cuts: Array<{ seconds: number; keyframe: number | null }>,
+  layout: VideoLayout | null,
+  dir: string,
+  label: string,
+  signal?: AbortSignal
+): Promise<Array<Buffer | null>> {
+  const frames: Array<Buffer | null> = cuts.map(() => null);
+  if (!FFMPEG_BIN || cuts.length === 0) return frames;
+  const ffmpeg = FFMPEG_BIN;
+  const tag = `${label}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const numbered = cuts.map((cut, i) => ({ ...cut, i, out: path.join(dir, `${tag}_${i}.jpg`) }));
+  const runs = inRuns(numbered, framesPerRun(layout?.width ?? null, layout?.height ?? null));
+  await mapLimited(runs, VIDEO_FRAME_CONCURRENCY, async (run) => {
+    if (signal?.aborted) return;
+    try {
+      await execFileAsync(ffmpeg, frameRunArgs(file, run, FFMPEG_FILE_INPUT_ARGS, FFMPEG_THREAD_ARGS), { signal, timeout: FRAME_CUT_TIMEOUT_MS * run.length });
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        const why = e?.killed ? `ffmpeg did not finish within ${(FRAME_CUT_TIMEOUT_MS * run.length) / 1000} s and was stopped` : clipText(String(e?.stderr || e?.message || e).trim(), 200);
+        console.warn(`[Media] Cutting ${label} frame(s) at ${run.map((c) => `${c.seconds}s`).join(", ")}: ${why}.`);
+      }
+    }
+    // A run that was stopped keeps the frames it had finished
+    for (const cut of run) {
+      const buffer = await fs.promises.readFile(cut.out).catch(() => null);
+      if (isWholeJpeg(buffer)) frames[cut.i] = buffer;
+      fs.promises.unlink(cut.out).catch(() => {});
+    }
+  });
+  return frames;
 }
 
 /**
  * Cuts one frame at each of the CLAIM_FRAME_LIMIT most important claims on `stage.result` from
  * the downloaded video, at a keyframe inside the claim's line when there is one, else in its
- * middle (see claimFrameTime), and records where each was cut. The frames go into as few
- * ffmpeg runs as the frame size allows (see claimFramesPerRun), as many runs at once as
+ * middle (see frameTimeIn), and records where each was cut. The frames go into as few
+ * ffmpeg runs as the frame size allows (see framesPerRun), as many runs at once as
  * VIDEO_FRAME_CONCURRENCY allows. It stops CLAIM_FRAMES_RESERVE_MS before the stage's limit,
  * keeping the frames a stopped run had finished: a frame not cut by then, a frame that cannot
  * be cut and a claim past the first CLAIM_FRAME_LIMIT are each noted on their claim as not read.
@@ -3112,49 +3193,41 @@ async function cutClaimFrames(video: DownloadedVideo, stage: SpeechStage): Promi
     for (const claim of toCut) claim.screen_note = "No frame could be cut at this claim (ffmpeg not found).";
     return [];
   }
-  const ffmpeg = FFMPEG_BIN;
   stage.step = "cutting the frames at the claims";
   const startedAt = Date.now();
   const stop = new AbortController();
   const onStageAbort = () => stop.abort();
   stage.signal.addEventListener("abort", onStageAbort);
-  const layout = await probeVideoLayout(video.path, stop.signal);
-  const cuts = toCut.map((claim, i) => ({ claim, ...claimFrameTime(claim, stage.result.video_seconds, layout?.keyframes), out: path.join(video.dir, `claim_frame_${i}.jpg`) }));
-  const runs = inRuns(cuts, claimFramesPerRun(layout?.width ?? null, layout?.height ?? null));
-  const frames: ClaimFrame[] = [];
-  const work = mapLimited(runs, VIDEO_FRAME_CONCURRENCY, async (run) => {
-    if (stop.signal.aborted) return;
-    try {
-      await execFileAsync(ffmpeg, claimFrameRunArgs(video.path, run, FFMPEG_FILE_INPUT_ARGS, FFMPEG_THREAD_ARGS), { signal: stop.signal });
-    } catch (e: any) {
-      if (e?.name !== "AbortError") console.warn(`[Speech] ffmpeg stopped while cutting claim frames at ${run.map((c) => `${c.seconds}s`).join(", ")}: ${clipText(String(e?.stderr || e?.message || e), 160)}`);
-    }
-    // A run stopped at the time limit keeps the frames it had finished
-    for (const cut of run) {
-      const buffer = await fs.promises.readFile(cut.out).catch(() => null);
-      if (!isWholeJpeg(buffer)) {
-        if (!stop.signal.aborted) cut.claim.screen_note = "No frame could be cut at this claim.";
-        continue;
-      }
-      cut.claim.frame_seconds = cut.seconds;
-      frames.push({ id: cut.claim.id, seconds: cut.seconds, line: cut.claim.transcript_line, buffer });
-    }
-  });
+  const layout = await videoLayoutOf(video.path);
+  const cuts = toCut.map((claim) => ({ claim, ...frameTimeIn(claim, stage.result.video_seconds, layout?.keyframes) }));
+  const runCount = inRuns(cuts, framesPerRun(layout?.width ?? null, layout?.height ?? null)).length;
+  const work = cutFramesFromFile(video.path, cuts, layout, video.dir, "claim", stop.signal);
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, stage.deadlineAt - CLAIM_FRAMES_RESERVE_MS - Date.now()))));
-  await Promise.race([work, late]);
+  const finished = await Promise.race([work.then(() => true), late.then(() => false)]);
   clearTimeout(timer);
   stop.abort();
   // The stopped runs' finished frames are read before the stage ends
-  await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, CLAIM_FRAMES_RESERVE_MS / 2))]);
+  const cut = await Promise.race([work, new Promise<null>((resolve) => setTimeout(() => resolve(null), CLAIM_FRAMES_RESERVE_MS / 2))]);
   stage.signal.removeEventListener("abort", onStageAbort);
+  const frames: ClaimFrame[] = [];
+  cuts.forEach((c, i) => {
+    const buffer = cut?.[i] ?? null;
+    if (!buffer) {
+      // Not cut although every run ended in time: it could not be cut
+      if (finished) c.claim.screen_note = "No frame could be cut at this claim.";
+      return;
+    }
+    c.claim.frame_seconds = c.seconds;
+    frames.push({ id: c.claim.id, seconds: c.seconds, line: c.claim.transcript_line, buffer });
+  });
   const notCut = toCut.filter((c) => c.frame_seconds === null && !c.screen_note);
   for (const claim of notCut) claim.screen_note = `Not read: the frame was not cut within the speech check's ${SPEECH_STAGE_BUDGET_MS / 1000} s limit.`;
   // In claim order, as the visual notes label them
   frames.sort((a, b) => claims.findIndex((c) => c.id === a.id) - claims.findIndex((c) => c.id === b.id));
   const atKeyframes = cuts.filter((c) => c.keyframe !== null && c.claim.frame_seconds !== null).length;
   console.log(
-    `[Speech] ${frames.length} of ${toCut.length} claim frame(s) cut in ${secondsSince(startedAt)}s in ${runs.length} ffmpeg run(s)` +
+    `[Speech] ${frames.length} of ${toCut.length} claim frame(s) cut in ${secondsSince(startedAt)}s in ${runCount} ffmpeg run(s)` +
       ` (${atKeyframes} at a keyframe in the claim's line${layout ? "" : "; keyframes not listed"}): ${frames.map((f) => `${f.id} at ${f.seconds.toFixed(1)}s`).join(", ") || "none"}` +
       `${notCut.length > 0 ? `; not cut in time: ${notCut.map((c) => c.id).join(", ")}` : ""}` +
       `${claims.length > toCut.length ? `; no frame for ${claims.slice(CLAIM_FRAME_LIMIT).map((c) => c.id).join(", ")} (past the first ${CLAIM_FRAME_LIMIT})` : ""}.`
