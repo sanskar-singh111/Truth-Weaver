@@ -48,6 +48,7 @@ import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
+import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
@@ -1481,6 +1482,7 @@ async function addPageExcerpts(
       }
       const excerpt = matchingExcerpt(read.html, claim, relevance, String(source.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
       if (excerpt) source.page_excerpt = excerpt;
+      notePageImage(source, read.html);
       console.log(
         `[Search] Page read for ${source.url} (${why}): ${Math.round(read.bytes / 1024)} KB${read.cut ? " (cut at the limit)" : ""} in ${took}, ` +
           (excerpt ? `${excerpt.length} chars of matching sentences added: "${clipText(excerpt, 160)}"` : "no sentence matches the claim; its snippet is used alone")
@@ -1488,6 +1490,24 @@ async function addPageExcerpts(
     })
   );
 }
+
+// A source's preview image (see server/sourceImages.ts) is fetched like a page, with the page
+// reads' browser headers, and resized by ffmpeg one image at a time, told the image's kind (from
+// its checked signature) so ffmpeg never guesses the format
+const SOURCE_IMAGE_DEMUXERS: Record<ImageKind, string> = { jpeg: "jpeg_pipe", png: "png_pipe", webp: "webp_pipe" };
+let sourceImageQueue: Promise<unknown> = Promise.resolve();
+const sourceImageDeps: SourceImageDeps = {
+  fetch: (url, options) =>
+    safeFetch(url, {
+      ...options,
+      headers: { "User-Agent": BROWSER_PAGE_HEADERS["User-Agent"], "Accept-Language": BROWSER_PAGE_HEADERS["Accept-Language"], Accept: options.headers.accept },
+    }),
+  thumbnail: (image, kind, width) => {
+    const run = sourceImageQueue.then(() => makeThumbnail(FFMPEG_BIN, image, [...FFMPEG_THREAD_ARGS, "-f", SOURCE_IMAGE_DEMUXERS[kind]], width));
+    sourceImageQueue = run.catch(() => {});
+    return run;
+  },
+};
 
 // ==============================================================================
 // 3.1 SOURCE TYPES
@@ -3273,6 +3293,7 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
     shown.page_read = true;
     const excerpt = matchingExcerpt(read.html, claim.claim, null, String(match.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
     if (excerpt) source.page_excerpt = excerpt;
+    notePageImage(source, read.html);
   }
   const fromSearch = isoDay(match.date);
   const fromPage = "error" in read ? null : readPublishedDate(read.html);
@@ -6557,6 +6578,7 @@ async function verifyClaimCascade(
       if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
       if (found.video_claims) listed.video_claims = [...new Set([...(listed.video_claims ?? []), ...found.video_claims])];
       if (found.page_excerpt && !listed.page_excerpt) listed.page_excerpt = found.page_excerpt;
+      if (found.page_image_url && !listed.page_image_url) listed.page_image_url = found.page_image_url;
       if (found.date && !listed.date) listed.date = found.date;
     } else {
       addedSources.push(found);
@@ -8104,7 +8126,9 @@ async function startServer() {
           claimText = withoutInstagramUrls(claimText);
         }
 
-        const verify = () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname);
+        // Sources' preview images are fetched while the request runs and put on its sources at the end
+        const verify = () =>
+          withSourceImages(sourceImageDeps, () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname), (line) => console.log(line));
         // The eval runner may ask for this request's searches to be recorded to a tape, or played
         // back from one (see server/evalTape.ts); only with EVAL_TAPES_ENABLED
         const recordTo = EVAL_TAPES_ENABLED ? req.get("x-eval-record") : undefined;

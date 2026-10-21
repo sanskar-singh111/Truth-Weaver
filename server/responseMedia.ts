@@ -86,7 +86,7 @@ export function responseBytes(response: unknown): number {
 }
 
 // Fields that may hold an image or a video as a data URL, wherever they are in a response
-const MEDIA_FIELDS = new Set(["video_url", "media_preview", "media_preview_url", "video_thumbnail", "frame_url", "image_url", "frame_thumbnail"]);
+const MEDIA_FIELDS = new Set(["video_url", "media_preview", "media_preview_url", "video_thumbnail", "frame_url", "image_url", "frame_thumbnail", "preview_image"]);
 
 /**
  * The last guard for a response with a video: when it is over VIDEO_RESPONSE_MAX_BYTES, every

@@ -72,6 +72,9 @@ export interface SourceItem {
   // Present only when the model assigned a stance to this source
   stance?: SourceStance;
   source_type?: SourceType;
+  // The og:image of the source's page, when the server read that page: fetched by the server and
+  // sent as a small JPEG data URL, so the browser loads nothing from the publisher
+  preview_image?: string;
 }
 
 export interface EditorialContext {

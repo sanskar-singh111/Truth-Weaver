@@ -1430,50 +1430,72 @@ Takeaway: ${ov.takeaway}`;
                 const isRetrieved = src.origin === "retrieved";
                 const heading = src.title || src.publisher || src.domain || "Untitled source";
                 const snippet = cleanSnippet(src.snippet);
+                const publisher = src.publisher || src.domain;
                 return (
                   <div key={i} className="p-4 space-y-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {citationBadge(src.url)}
-                      {src.url ? (
-                        <a
-                          href={src.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-semibold text-[#3E664C] dark:text-emerald-400 hover:underline flex items-center gap-1.5"
-                        >
-                          {heading}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">{heading}</span>
+                    <div className="flex items-start gap-3">
+                      {src.preview_image && (
+                        <figure className="shrink-0 w-20 sm:w-32 space-y-0.5">
+                          <img
+                            src={src.preview_image}
+                            alt={`Preview image of the article on ${publisher || "its site"}`}
+                            className="w-full max-h-28 object-cover rounded-sm border border-[#E6E1DA] dark:border-[#2C2824] bg-[#F4F1EC] dark:bg-neutral-800"
+                          />
+                          <figcaption className="text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400 break-words">
+                            Image from {publisher || "the article's page"}
+                          </figcaption>
+                        </figure>
                       )}
-                      <span
-                        className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
-                          isRetrieved
-                            ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
-                            : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                        }`}
-                        title={
-                          isRetrieved
-                            ? "Returned by a search or fact-check API for this request"
-                            : "Named by the model, not found by search. The link was not opened or checked."
-                        }
-                      >
-                        {isRetrieved
-                          ? `found by ${src.retrieved_via ? retrievedViaLabel[src.retrieved_via] || src.retrieved_via : "search"}`
-                          : "added by the model, link not checked"}
-                      </span>
-                      {sourceTypeChip(src.source_type)}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
-                      {(src.publisher || src.domain) && <span>Publisher: {src.publisher || src.domain}</span>}
-                      {src.date && <span>Date: {src.date}</span>}
-                      {src.role && <span>Role (model): {src.role}</span>}
-                      {src.relevance !== undefined && src.relevance !== null && src.relevance !== "" && (
-                        <span>Relevance (model): {String(src.relevance)}</span>
-                      )}
-                      {src.stance && <span>Stance (model): {src.stance}</span>}
-                      {!src.url && <span>No link given</span>}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {citationBadge(src.url)}
+                          {sourceTypeChip(src.source_type)}
+                        </div>
+                        {src.url ? (
+                          <a
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#3E664C] dark:text-emerald-400 hover:underline break-words"
+                          >
+                            {heading}
+                            <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
+                          </a>
+                        ) : (
+                          <span className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#2D2A26] dark:text-[#EDE8E1] break-words">{heading}</span>
+                        )}
+                        <p className="text-[11px] text-[#5C554E] dark:text-[#D6CEC3]">
+                          {publisher || "Publisher not given"}
+                          {" · "}
+                          {src.date ? (/^\d{4}-\d{2}-\d{2}/.test(src.date) ? src.date.slice(0, 10) : src.date) : "Date not given"}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                              isRetrieved
+                                ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+                                : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                            }`}
+                            title={
+                              isRetrieved
+                                ? "Returned by a search or fact-check API for this request"
+                                : "Named by the model, not found by search. The link was not opened or checked."
+                            }
+                          >
+                            {isRetrieved
+                              ? `found by ${src.retrieved_via ? retrievedViaLabel[src.retrieved_via] || src.retrieved_via : "search"}`
+                              : "added by the model, link not checked"}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
+                          {src.role && <span>Role (model): {src.role}</span>}
+                          {src.relevance !== undefined && src.relevance !== null && src.relevance !== "" && (
+                            <span>Relevance (model): {String(src.relevance)}</span>
+                          )}
+                          {src.stance && <span>Stance (model): {src.stance}</span>}
+                          {!src.url && <span>No link given</span>}
+                        </div>
+                      </div>
                     </div>
                     {snippet && <SourceSnippet key={snippet} text={snippet} claimTexts={[submittedText, ov.scope]} />}
                   </div>

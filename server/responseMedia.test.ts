@@ -76,11 +76,16 @@ function videoResponse(preview: string | undefined, frameUrl: string | undefined
       // As many claims as a server may cut frames at (CLAIM_FRAME_LIMIT is at most 15), each with its frame
       claims: Array.from({ length: 15 }, (_, i) => ({ id: `V${i + 1}`, claim: "c".repeat(200), reasoning: "r".repeat(400), frame_thumbnail: claimFrame })),
     },
-    sources: Array.from({ length: 20 }, (_, i) => ({ url: `https://example.org/${i}`, snippet: "s".repeat(500) })),
+    // The first SOURCE_IMAGES_MAX (6) with a preview image of the most size it is made to (about 30 KB)
+    sources: Array.from({ length: 20 }, (_, i) => ({
+      url: `https://example.org/${i}`,
+      snippet: "s".repeat(500),
+      ...(i < 6 && claimFrame ? { preview_image: jpegDataUrl(Buffer.alloc(30 * 1024, 5)) } : {}),
+    })),
   };
 }
 
-test("a video response with a 6 MB upload, thumbnails, claim frames and a long transcript is under 2 MB", { skip: !FFMPEG && "ffmpeg not found" }, async () => {
+test("a video response with a 6 MB upload, thumbnails, claim frames, source images and a long transcript is under 2 MB", { skip: !FFMPEG && "ffmpeg not found" }, async () => {
   const thumbnail = jpegDataUrl((await makeThumbnail(FFMPEG, bigFrame())) as Buffer);
   const claimFrame = jpegDataUrl((await makeThumbnail(FFMPEG, bigFrame(), [], CLAIM_FRAME_THUMBNAIL_WIDTH)) as Buffer);
   const preview = uploadedMediaPreview({ isVideo: true, buffer: Buffer.alloc(6 * 1024 * 1024, 7), mime: "video/mp4", videoThumbnail: thumbnail });

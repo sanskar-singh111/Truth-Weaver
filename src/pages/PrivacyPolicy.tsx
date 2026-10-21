@@ -263,6 +263,12 @@ export default function PrivacyPolicy() {
           is checked, the page of each article shown on screen that a search finds. Those sites receive only
           the request for their own page, from the server&apos;s address.
         </p>
+        <p>
+          For each of those pages that names a preview image (its og:image), the server also fetches that image
+          from wherever the page says it is hosted, often the publisher&apos;s image server: only JPEG, PNG or WebP,
+          up to 2 MB. No page is fetched for its image alone. The host receives only the request for the image, from
+          the server&apos;s address. The server shrinks the image and sends it inside the result.
+        </p>
       </LegalSection>
 
       <LegalSection title="What your browser loads from others">
@@ -272,7 +278,11 @@ export default function PrivacyPolicy() {
             <ExternalLink href="https://policies.google.com/privacy">Google Privacy Policy</ExternalLink>).
           </li>
           <li>
-            Images and previews in a result load from the sites that host them. A result for an X post or a YouTube
+            A source&apos;s preview image, marked &ldquo;Image from&rdquo; its publisher, comes inside the result from
+            this server, so your browser loads nothing from the publisher to show it.
+          </li>
+          <li>
+            Other images and previews in a result load from the sites that host them. A result for an X post or a YouTube
             video can show that platform&apos;s own player, which loads from X or YouTube under their terms and may set
             their cookies. When this server&apos;s media relay is on, X videos played directly in the page are relayed
             through this server; when it is off, the page shows the video&apos;s thumbnail, a link to the post and a
