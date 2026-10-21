@@ -56,10 +56,10 @@ const PROVIDERS: Provider[] = [
         readings, and a video&apos;s claims with their transcript lines and on-screen text). For a social post&apos;s
         linked video, and for a video you upload, of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
         (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
-        the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to three factual claims from it. No other
+        the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to 15 factual claims from it. No other
         file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
-        them, the month it was posted, the notes Gemini wrote on what its image or video frames show, with phone numbers, email addresses and
+        them, the month it was posted, the notes Gemini (or, when Gemini writes none, OpenRouter) wrote on what its image or video frames show, with phone numbers, email addresses and
         street addresses left out, and the claims picked from its video&apos;s transcript), or of a
         long claim, to write the search query, and Groq&apos;s smallest
         model a claim in Hindi to translate it into English for the search.
@@ -117,8 +117,9 @@ const PROVIDERS: Provider[] = [
         outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
         the post or the claim, or the last 12 months. For a social post with an image or video, also the
         post&apos;s own first 15 words (links, @handles and hashtags taken out) with &ldquo;fact check&rdquo;
-        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, up to three more
-        searches: a query for each claim picked from its machine transcript, then, with any search left, the
+        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, up to four more
+        searches: a query for each topic the claims picked from its machine transcript are grouped under, most
+        important first, then, with any search left, the
         headline and outlet of an article shown on screen, as read from a frame; email addresses and runs of six or more digits are taken out of these
         queries first. The name and handle of the account that posted something are left out of queries unless the
         claim is about that person.
@@ -150,7 +151,8 @@ const PROVIDERS: Provider[] = [
       <>
         To look up published fact-checks, at most two queries: the model-written neutral version of the search
         query (or, without one, the search query made from your claim or the text read from your link), and a
-        short query of the names in it.
+        short query of the names in it. For a video whose speech is checked, also one query for each claim picked
+        from its machine transcript (up to 15): the claim&apos;s search query without its numbers.
       </>
     ),
     terms: <>Google&apos;s API terms say Google may use information submitted to its APIs under its privacy policies.</>,
@@ -257,7 +259,8 @@ export default function PrivacyPolicy() {
         </p>
         <p>
           The server may also fetch the pages of up to two of the sources a search found (fact-checks first, then
-          news articles, that are about the claim), to read what they say about it. Those sites receive only
+          news articles, that are about the claim), to read what they say about it, and, for a video whose speech
+          is checked, the page of each article shown on screen that a search finds. Those sites receive only
           the request for their own page, from the server&apos;s address.
         </p>
       </LegalSection>
@@ -324,7 +327,8 @@ export default function PrivacyPolicy() {
       <LegalSection title="What stays in your browser">
         <p>
           Every result you run is saved in your browser&apos;s local storage (under the key truth_weaver_history_v2),
-          including the text you submitted and, for an uploaded file of up to 15 MB, a copy of the file inside the result.
+          including the text you submitted and, for an uploaded image of up to 15 MB, a copy of the image inside the
+          result; for an uploaded video, a small thumbnail of one of its frames (the video itself is not kept).
           Your light or dark theme choice is saved there too. This data is not sent to the server. You can delete it
           with Clear History in the Archive tab of the sidebar, or by clearing this site&apos;s data in your browser.
           The app sets no cookies of its own and uses no analytics.
