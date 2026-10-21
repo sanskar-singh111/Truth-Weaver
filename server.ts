@@ -51,7 +51,7 @@ import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt"
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
-import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs } from "./server/geminiDeadline";
+import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { frameRunArgs, framesPerRun, frameTimeIn, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, videoSlices, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
@@ -4769,7 +4769,8 @@ interface TierSpec<M> {
   // The tier's per-call timeout, before the request budget caps it
   callTimeoutMs: number;
   // Time available for one call; zero or less means the tier is out of time
-  timeLeft: () => number;
+  // Time the next call of this model may take; a tier can give its models different shares
+  timeLeft: (model: M) => number;
   // When set, a call is made only with at least this much time available (Gemini refuses a
   // deadline under 10 s); with less, the tier stops as out of time
   callFits?: (timeLeftMs: number) => boolean;
@@ -4890,13 +4891,20 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
         log(`skipped: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`, nextKey);
         continue;
       }
-      const timeoutMs = spec.timeLeft();
+      const timeoutMs = spec.timeLeft(model);
+      // A later model may have a larger share of the time (see geminiModelDeadline)
+      const laterMayFit = spec.models.slice(m + 1).some((later) => {
+        const left = spec.timeLeft(later);
+        return left > 0 && (!spec.callFits || spec.callFits(left));
+      });
       if (timeoutMs <= 0) {
-        log("not tried: out of time", "leaving this tier");
+        log("not tried: out of time", laterMayFit ? nextModel : "leaving this tier");
+        if (laterMayFit) break keys;
         return null;
       }
       if (spec.callFits && !spec.callFits(timeoutMs)) {
-        log(`not tried: only ${(timeoutMs / 1000).toFixed(1)}s of the budget left, less than a call to this provider needs`, "leaving this tier");
+        log(`not tried: only ${(timeoutMs / 1000).toFixed(1)}s of the budget left, less than a call to this provider needs`, laterMayFit ? nextModel : "leaving this tier");
+        if (laterMayFit) break keys;
         return null;
       }
 
@@ -4981,7 +4989,7 @@ async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number
             // One more try on the next key that is usable, or on this key when no other is.
             // Skipped for a 504 (a gateway timeout: the call already used its time), and when
             // the tier has no time left for the wait and a call after it.
-            if (spec.overload && status >= 500 && status !== 504 && !retriedAfter5xx && spec.timeLeft() > spec.overload.retryDelayMs) {
+            if (spec.overload && status >= 500 && status !== 504 && !retriedAfter5xx && spec.timeLeft(model) > spec.overload.retryDelayMs) {
               retriedAfter5xx = true;
               let retryKey = k;
               for (let i = k + 1; i < numKeys; i++) {
@@ -5148,6 +5156,12 @@ const GEMINI_MODELS = [
   "gemini-3.6-flash",
   "gemini-3.5-flash-lite",
 ];
+// The Gemini model that answers most reliably on the free tier, and the time of the tier kept
+// for it: the models before it may use only the tier's time less GEMINI_LITE_RESERVE_MS while
+// it can still be tried (see geminiModelDeadline). In one run the cascade spent its time on
+// two 429s and a 40 s timeout, and left this model 3.4 s.
+const GEMINI_RELIABLE_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_LITE_RESERVE_MS = envMs("GEMINI_LITE_RESERVE_MS", 25_000);
 const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 // Groq models skipped when the answer must rate a video's claims: qwen's answer ran past the
 // 900-token output cap every time it had video claims to rate (3 of 3 runs, while it
@@ -7242,7 +7256,19 @@ async function verifyClaimCascade(
       modelId: (model) => model,
       keys: geminiPool.keys,
       callTimeoutMs: geminiCallTimeoutMs,
-      timeLeft: () => callTimeout(geminiCallTimeoutMs, tier1Deadline),
+      // The models before gemini-3.5-flash-lite leave it GEMINI_LITE_RESERVE_MS of the tier's time
+      timeLeft: (model) =>
+        callTimeout(
+          geminiCallTimeoutMs,
+          geminiModelDeadline(
+            model,
+            GEMINI_MODELS,
+            GEMINI_RELIABLE_MODEL,
+            tier1Deadline,
+            GEMINI_LITE_RESERVE_MS,
+            geminiPool.keys.some((_key, i) => !activeCooldown("gemini", GEMINI_RELIABLE_MODEL, i))
+          )
+        ),
       callFits: geminiCallFits,
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },

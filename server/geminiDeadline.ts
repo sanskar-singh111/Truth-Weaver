@@ -15,3 +15,23 @@ export function geminiDeadlineMs(waitMs: number): number {
 export function geminiCallFits(timeLeftMs: number): boolean {
   return timeLeftMs >= GEMINI_MIN_DEADLINE_MS;
 }
+
+/**
+ * The deadline a Gemini model in the cascade may run to: the tier's own, less `reserveMs` for
+ * a model listed before `reliable` while `reliable` can still be tried, so a slow model cannot
+ * use up the time the reliable one needs. `reliable` itself, any model after it, and every
+ * model once `reliable` cannot be tried (cooling down on every key), get the whole deadline.
+ */
+export function geminiModelDeadline(
+  model: string,
+  models: string[],
+  reliable: string,
+  tierDeadline: number,
+  reserveMs: number,
+  reliableUsable: boolean
+): number {
+  const at = models.indexOf(model);
+  const reliableAt = models.indexOf(reliable);
+  const before = at !== -1 && reliableAt !== -1 && at < reliableAt;
+  return before && reliableUsable ? tierDeadline - Math.max(0, reserveMs) : tierDeadline;
+}
