@@ -36,6 +36,7 @@ test("the rest of a news site that has a desk stays news", () => {
   assert.equal(classifySourceType("https://apnews.com/hub/politics"), "news");
   assert.equal(classifySourceType("https://apnews.com/hub/ap-fact-checking-elsewhere"), "news");
   assert.equal(classifySourceType("https://timesofindia.indiatimes.com/india/some-story/articleshow/1.cms"), "news");
+  assert.equal(classifySourceType("https://www.reporters-collective.in/trc/some-investigation"), "news");
 });
 
 test("a fact-checker's post on a social platform is social media", () => {

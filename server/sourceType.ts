@@ -49,7 +49,7 @@ const NEWS_DOMAINS = [
   "npr.org", "pbs.org", "usatoday.com", "latimes.com", "time.com", "aljazeera.com", "dw.com", "france24.com",
   "cnbc.com", "thehindu.com", "indianexpress.com", "hindustantimes.com", "indiatimes.com", "ndtv.com",
   "indiatoday.in", "news18.com", "thequint.com", "scroll.in", "thewire.in", "theprint.in", "livemint.com",
-  "firstpost.com", "deccanherald.com", "telegraphindia.com", "business-standard.com", "newsmobile.in",
+  "firstpost.com", "deccanherald.com", "telegraphindia.com", "business-standard.com", "newsmobile.in", "reporters-collective.in",
   "ptinews.com", "aninews.in", "india.com", "zeenews.india.com", "timesofindia.indiatimes.com", "thehansindia.com",
   "aajtak.in", "bhaskar.com", "jagran.com", "amarujala.com", "abplive.com", "livehindustan.com", "news24online.com",
   "oneindia.com", "tribuneindia.com", "newindianexpress.com", "freepressjournal.in", "outlookindia.com",
