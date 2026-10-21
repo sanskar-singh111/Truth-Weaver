@@ -49,6 +49,7 @@ import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
 import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
+import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuthor";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
@@ -548,10 +549,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 });
               }
 
-              const author = tweet.author?.name || (user !== "i" ? user : "X User");
-              const handle = `@${tweet.author?.screen_name || (user !== "i" ? user : "x")}`;
+              const { authorName: author, authorHandle: handle } = xAuthor(tweet.author?.name, tweet.author?.screen_name);
               const profileText = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "") || undefined;
-              console.log(`[Unfurl] FxTwitter extracted tweet from ${author}: "${tweet.text.slice(0, 60)}..." (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
+              console.log(`[Unfurl] FxTwitter extracted tweet from ${author ?? handle ?? "an author it did not give"}: "${tweet.text.slice(0, 60)}..." (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
 
               return {
                 isSocialOrWeb: true,
@@ -606,8 +606,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           return {
             isSocialOrWeb: true,
             platform: "X (Twitter)",
-            authorName: vxData.user_name || (user !== "i" ? user : "X User"),
-            authorHandle: `@${vxData.user_screen_name || (user !== "i" ? user : "x")}`,
+            ...xAuthor(vxData.user_name, vxData.user_screen_name),
             verbatimContent: vxData.text.trim(),
             mediaUrls: mediaList,
             isVideo: hasDirectVid,
@@ -663,8 +662,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           }
 
           const proxiedVid = rawVideoUrl ? mediaLinks.sign(rawVideoUrl) : undefined;
-          const author = synData.user?.name || (user !== "i" ? user : "X User");
-          const handle = `@${synData.user?.screen_name || (user !== "i" ? user : "x")}`;
+          const { authorName: author, authorHandle: handle } = xAuthor(synData.user?.name, synData.user?.screen_name);
 
           return {
             isSocialOrWeb: true,
@@ -705,8 +703,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           return {
             isSocialOrWeb: true,
             platform: "X (Twitter)",
-            authorName: oData.author_name || (user !== "i" ? user : "X User"),
-            authorHandle: `@${user !== "i" ? user : "x"}`,
+            authorName: typeof oData.author_name === "string" && oData.author_name.trim() ? oData.author_name.trim() : undefined,
+            authorHandle: handleFromProfileUrl(oData.author_url, "x"),
             verbatimContent: cleanText,
             mediaUrls: [],
             isVideo: false,
@@ -753,22 +751,26 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       });
       if (yResp.ok) {
         const yData = await yResp.json();
-        const title = yData.title || "YouTube Video";
-        const author = yData.author_name || "YouTube Creator";
-        console.log(`[Unfurl] YouTube extracted: "${title}" by ${author}`);
-        return {
-          isSocialOrWeb: true,
-          platform: "YouTube",
-          authorName: author,
-          authorHandle: yData.author_url ? `@${author}` : undefined,
-          verbatimContent: `"${title}" published by channel ${author}`,
-          mediaUrls: yData.thumbnail_url ? [yData.thumbnail_url] : [],
-          isVideo: true,
-          videoUrl: embedUrl || cleanUrl,
-          videoThumbnail: yData.thumbnail_url || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
-          canonicalUrl: cleanUrl,
-          extractedSearchQuery: `${title} fact check`,
-        };
+        const content = oembedPostText(yData.title, yData.author_name, "published by channel");
+        // The channel's name and its @handle (from its address; a channel's name is not its handle)
+        const author = typeof yData.author_name === "string" && yData.author_name.trim() ? yData.author_name.trim() : undefined;
+        if (content) {
+          console.log(`[Unfurl] YouTube extracted: ${content}`);
+          return {
+            isSocialOrWeb: true,
+            platform: "YouTube",
+            authorName: author,
+            authorHandle: handleFromProfileUrl(yData.author_url, "youtube"),
+            verbatimContent: content,
+            mediaUrls: yData.thumbnail_url ? [yData.thumbnail_url] : [],
+            isVideo: true,
+            videoUrl: embedUrl || cleanUrl,
+            videoThumbnail: yData.thumbnail_url || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
+            canonicalUrl: cleanUrl,
+            extractedSearchQuery: `${String(yData.title).trim()} fact check`,
+          };
+        }
+        console.warn("[Unfurl] YouTube oEmbed gave no title; the page is read instead.");
       }
     } catch (e: any) {
       console.warn(`[Unfurl] YouTube oEmbed failed: ${e.message}`);
@@ -824,19 +826,24 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       });
       if (ttResp.ok) {
         const ttData = await ttResp.json();
-        const title = ttData.title || "TikTok Video";
-        const author = ttData.author_name || "TikTok Creator";
-        return {
-          isSocialOrWeb: true,
-          platform: "TikTok",
-          authorName: author,
-          verbatimContent: `"${title}" by ${author}`,
-          mediaUrls: ttData.thumbnail_url ? [ttData.thumbnail_url] : [],
-          canonicalUrl: cleanUrl,
-          extractedSearchQuery: `${title.slice(0, 140)}`,
-        };
+        const content = oembedPostText(ttData.title, ttData.author_name, "by");
+        if (content) {
+          const handle = typeof ttData.author_unique_id === "string" && ttData.author_unique_id.trim() ? `@${ttData.author_unique_id.trim().replace(/^@/, "")}` : undefined;
+          return {
+            isSocialOrWeb: true,
+            platform: "TikTok",
+            authorName: typeof ttData.author_name === "string" && ttData.author_name.trim() ? ttData.author_name.trim() : undefined,
+            authorHandle: handle,
+            verbatimContent: content,
+            mediaUrls: ttData.thumbnail_url ? [ttData.thumbnail_url] : [],
+            canonicalUrl: cleanUrl,
+            extractedSearchQuery: String(ttData.title).trim().slice(0, 140),
+          };
+        }
+        console.warn("[Unfurl] TikTok oEmbed gave no title; the page is read instead.");
+      } else {
+        console.warn(`[Unfurl] TikTok oEmbed answered HTTP ${ttResp.status}`);
       }
-      console.warn(`[Unfurl] TikTok oEmbed answered HTTP ${ttResp.status}`);
     } catch (e: any) {
       console.warn(`[Unfurl] TikTok oEmbed failed: ${e?.message}`);
     }

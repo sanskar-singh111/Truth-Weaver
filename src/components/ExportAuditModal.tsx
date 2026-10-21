@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 import { OPINION_NOTE, headlineConfidence, isOpinionResult } from "../lib/mediaFacts";
+import { postAuthor } from "../lib/postAuthor";
 
 interface ExportAuditModalProps {
   isOpen: boolean;
@@ -43,8 +44,9 @@ export const ExportAuditModal: React.FC<ExportAuditModalProps> = ({
   // Schema.org ClaimReview JSON-LD built from this result only. Fields the result does not
   // contain (the claim's author, where it appeared, when it was published) are left out.
   const itemReviewed: Record<string, unknown> = { "@type": "CreativeWork" };
-  if (social?.author) {
-    itemReviewed.author = { "@type": "Person", "name": social.author };
+  const authorName = postAuthor(social).name;
+  if (authorName) {
+    itemReviewed.author = { "@type": "Person", "name": authorName };
   }
   if (social?.post_url) {
     itemReviewed.appearance = [{ "@type": "CreativeWork", "url": social.post_url }];

@@ -60,6 +60,7 @@ import { ClaimTimeline } from "./ClaimTimeline";
 import { ReportSummary } from "./ReportSummary";
 import { PostCard } from "./PostCard";
 import { summaryClaims } from "../lib/claimSummary";
+import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -440,6 +441,8 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   const isUnverified = !isFallback && !mediaCheck && !adjustment && ov.verdict_label === "Unverified";
 
   const social = result.data.social_context || result.social_context;
+  // Who posted it, without any value an older server filled in (see postAuthor)
+  const author = postAuthor(social);
   const inspection = result.media_inspection;
   // What the query writer was told about the post's media before the search
   const visualNotes = result.visual_notes;
@@ -1044,13 +1047,17 @@ Takeaway: ${ov.takeaway}`;
                   )}
                 </div>
 
-                {(social?.author || social?.handle) && (
+                {social && (
                   <div className="flex items-center gap-2">
                     <span className="text-[#7D756D] dark:text-neutral-400 font-medium">Author / Handle:</span>
-                    <span className="font-mono text-[#2D2A26] dark:text-[#EDE8E1] font-semibold bg-[#F4F1EC] dark:bg-neutral-800/80 px-2 py-0.5 rounded">
-                      {social.handle || social.author}
-                      {social.author && social.handle ? ` (${social.author})` : ""}
-                    </span>
+                    {author.name || author.handle ? (
+                      <span className="font-mono text-[#2D2A26] dark:text-[#EDE8E1] font-semibold bg-[#F4F1EC] dark:bg-neutral-800/80 px-2 py-0.5 rounded">
+                        {author.handle || author.name}
+                        {author.name && author.handle ? ` (${author.name})` : ""}
+                      </span>
+                    ) : (
+                      <span className="text-[#5C554E] dark:text-[#D6CEC3]">{AUTHOR_NOT_SHOWN}</span>
+                    )}
                   </div>
                 )}
 

@@ -6,6 +6,7 @@ import { CitedText } from "./CitedText";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
 import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
+import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, VIDEO_CLAIMS_BASIS_NOTE, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
@@ -59,6 +60,9 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     snippetExcerpt(cleanSnippet(snippet), [social?.original_post_content || result.submitted_claim, ov.scope]).excerpt;
   const atomic = data.atomic_claims || [];
   const social = data.social_context || result.social_context;
+  // Who posted it, without any value an older server filled in (see postAuthor)
+  const author = postAuthor(social);
+  const authorText = author.name && author.handle ? `${author.name} (${author.handle})` : author.name || author.handle || AUTHOR_NOT_SHOWN;
   const inspection = result.media_inspection;
   const sensors = data.video_forensics;
   const vidMeta = result.backend_vid_data;
@@ -362,7 +366,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
 
   <div class="meta-grid">
     <div><strong>CLAIM UNDER AUDIT:</strong><br>${printedClaimHtml}${social?.content_note ? `<br><em>${esc(social.content_note)}</em>` : ""}</div>
-    <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social?.author ? " — " + esc(social.author) : ""}</div>
+    <div><strong>ORIGIN / SOURCE:</strong><br>${esc(social?.platform || (inspection ? "Uploaded file" : "Text entered by user"))}${social ? " — " + esc(authorText) : ""}</div>
     ${!mediaCheck && !isFallback && hidesClaimConfidence(result) ? "" : `<div><strong>MODEL CONFIDENCE:</strong><br>${mediaCheck ? "Not applicable (no claim)" : isFallback ? "Not scored (no model answered)" : downgraded ? "See the notice on the changed verdict" : confidenceScore !== null ? `${confidenceScore}% (the model's own estimate)` : "Not provided"}</div>`}
   </div>
 
@@ -666,7 +670,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
             {social && (
               <div className="text-xs text-[#7D756D] flex flex-wrap gap-4 font-mono pt-1">
                 <span>Platform: {social.platform}</span>
-                {social.author && <span>Author: {social.author} ({social.handle || ""})</span>}
+                <span>Author: {authorText}</span>
                 {social.post_url && <span>URL: {social.post_url}</span>}
               </div>
             )}

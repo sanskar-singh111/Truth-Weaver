@@ -2,14 +2,17 @@ import React from "react";
 import { ExternalLink } from "lucide-react";
 import { SocialContext } from "../types/verification";
 import { postedText } from "../lib/claimSummary";
+import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 /**
  * The post the result is about: where it was posted, by whom, when, and a link to it. Only what
- * the post's platform reported is shown; what it did not report is said to be missing.
+ * the post's platform reported is shown; what it did not report is said to be missing (an author
+ * filled in by an older server is dropped, see postAuthor).
  */
 export const PostCard: React.FC<{ social: SocialContext }> = ({ social }) => {
   if (!social.post_url) return null;
   const platform = social.platform || "the web";
+  const author = postAuthor(social);
   return (
     <section
       id="original-post"
@@ -19,8 +22,9 @@ export const PostCard: React.FC<{ social: SocialContext }> = ({ social }) => {
       <div className="min-w-0 space-y-1">
         <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">Original post on {platform}</h3>
         <p className="text-sm text-[#2D2A26] dark:text-[#EDE8E1] break-words">
-          <span className="font-semibold">{social.author || "Name not given"}</span>
-          {social.handle && <span className="ml-2 font-mono text-xs text-[#5C554E] dark:text-[#D6CEC3]">{social.handle}</span>}
+          {author.name && <span className="font-semibold mr-2">{author.name}</span>}
+          {author.handle && <span className="font-mono text-xs text-[#5C554E] dark:text-[#D6CEC3]">{author.handle}</span>}
+          {!author.name && !author.handle && <span className="text-[#5C554E] dark:text-[#D6CEC3]">{AUTHOR_NOT_SHOWN}</span>}
         </p>
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400">
           {social.posted_at ? `Posted ${postedText(social.posted_at)}, as ${platform} reports it` : "Date posted not given"}
