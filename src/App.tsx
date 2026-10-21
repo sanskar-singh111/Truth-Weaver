@@ -231,6 +231,12 @@ export default function App() {
               <OmniInputBar
                 onVerify={handleVerify}
                 isLoading={isInvestigating}
+                uploadMaxBytes={
+                  serverStatus.state === "online" && typeof serverStatus.health.upload_max_mb === "number"
+                    ? serverStatus.health.upload_max_mb * 1024 * 1024
+                    : null
+                }
+                onInstagramLink={() => setInstagramNotice(true)}
               />
             </div>
 

@@ -7941,6 +7941,9 @@ async function startServer() {
       resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
+      // The largest upload this server accepts (UPLOAD_MAX_MB), so the page checks a file
+      // against the same limit before sending it
+      upload_max_mb: UPLOAD_MAX_BYTES / (1024 * 1024),
       // This server's Tavily searches this month, the limit for video searches, and what
       // Tavily's own usage endpoint reported at start (null when it was not read)
       tavily_month: { ...tavilyMonth.get(), video_search_limit: TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, tavily_reported: tavilyReportedUsage },

@@ -97,6 +97,8 @@ export interface EngineInfo {
   resemble_configured?: boolean;
   ffmpeg_available?: boolean;
   ffprobe_available?: boolean;
+  // The largest upload the server accepts, in megabytes (its UPLOAD_MAX_MB)
+  upload_max_mb?: number;
 }
 
 export async function getEngineInfo(): Promise<EngineInfo | null> {
