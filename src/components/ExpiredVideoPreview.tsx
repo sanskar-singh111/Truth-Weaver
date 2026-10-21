@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Clock, ExternalLink, Play, VideoOff } from "lucide-react";
 import { directXVideoUrl } from "../lib/mediaLinks";
+import { seekVideoElement, useSeekTarget } from "./VideoSeek";
 
 interface ExpiredVideoPreviewProps {
   // The video's thumbnail, when the result has one
@@ -13,19 +14,25 @@ interface ExpiredVideoPreviewProps {
   // With the proxy off: the post's MP4 on X's video host, which can be played straight from X
   // once the viewer asks for it (see directXVideoUrl). Any other address is ignored.
   directVideoUrl?: string | null;
+  // This is the report's video player: once the video plays from X, the rest of the report can
+  // jump to a moment of it (see VideoSeek)
+  seekable?: boolean;
 }
 
 // Shown in place of the video player when the video cannot be played through this server.
 // With the proxy off and an X video, a "Play from X" button loads the MP4 from X's own servers
 // in a video element: nothing is fetched from X until it is pressed, and the bytes never pass
 // through this server. The page sends no referrer (see the Referrer-Policy in server.ts).
-export const ExpiredVideoPreview: React.FC<ExpiredVideoPreviewProps> = ({ poster: given, sourceUrl, reason = "expired", directVideoUrl }) => {
+export const ExpiredVideoPreview: React.FC<ExpiredVideoPreviewProps> = ({ poster: given, sourceUrl, reason = "expired", directVideoUrl, seekable = false }) => {
   // A preview that is itself a video or a proxy link cannot be shown as a picture
   const poster = given && !given.startsWith("data:video") && !given.includes("/stream-proxy") ? given : null;
   const proxyOff = reason === "proxy_off";
   const fromX = proxyOff ? directXVideoUrl(directVideoUrl) : null;
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  // Only after the viewer pressed "Play from X": a jump never loads the video from X by itself
+  useSeekTarget(seekable && Boolean(fromX) && playing && !failed, (seconds) => seekVideoElement(videoRef.current, seconds));
 
   const postLink = sourceUrl && (
     <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="underline inline-flex items-center gap-1 font-mono text-[11px]">
@@ -45,6 +52,7 @@ export const ExpiredVideoPreview: React.FC<ExpiredVideoPreviewProps> = ({ poster
         ) : (
           <>
             <video
+              ref={videoRef}
               src={fromX}
               controls
               autoPlay

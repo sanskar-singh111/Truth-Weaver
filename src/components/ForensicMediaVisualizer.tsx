@@ -1,16 +1,14 @@
-import React, { useState, useEffect, useRef } from "react";
+import React from "react";
 import {
   Film,
   Camera,
   Play,
   AlertTriangle,
   Clock,
-  ExternalLink,
   Cpu,
   Activity,
   Mic,
   Scan,
-  Share2,
   FileText,
   EyeOff,
   Eye,
@@ -26,8 +24,7 @@ import {
   sightengineUsageText,
 } from "../lib/mediaFacts";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, SIGNAL_MEDIUM, scoreSignalLabel, unmeasuredVisualScore } from "../lib/sensorLabels";
-import { isExpiredProxyLink } from "../lib/mediaLinks";
-import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
+import { useVideoSeek } from "./VideoSeek";
 
 interface ForensicMediaVisualizerProps {
   result: VerificationResult;
@@ -52,101 +49,8 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const vidMeta = result.backend_vid_data;
   const imgMeta = result.backend_img_data || result.data.image_forensics;
 
-  const actualVideoUrl =
-    result.video_url ||
-    result.social_context?.video_url ||
-    (result.is_video && result.media_preview?.startsWith("data:video") ? result.media_preview : null);
-
-  const isYouTubeEmbed = Boolean(actualVideoUrl && actualVideoUrl.includes("youtube.com/embed"));
-  const isDirectMp4 = Boolean(
-    actualVideoUrl && (
-      /\.(mp4|webm|mov)(\?.*)?$/i.test(actualVideoUrl) ||
-      actualVideoUrl.includes("video.twimg.com") ||
-      actualVideoUrl.includes("/stream-proxy") ||
-      actualVideoUrl.startsWith("data:video") ||
-      actualVideoUrl.startsWith("blob:")
-    )
-  );
-  const isTwitterEmbed = Boolean(
-    actualVideoUrl && !isDirectMp4 && (
-      actualVideoUrl.includes("platform.twitter.com/embed") ||
-      actualVideoUrl.includes("twitter.com/embed")
-    )
-  );
-
-  const tweetId = result.social_context?.tweet_id;
-  const tweetEmbedSrc =
-    result.social_context?.video_embed_url ||
-    (actualVideoUrl && (actualVideoUrl.includes("platform.twitter.com") || actualVideoUrl.includes("twitter.com/embed")) ? actualVideoUrl : undefined) ||
-    (tweetId ? `https://platform.twitter.com/embed/Tweet.html?id=${tweetId}` : undefined);
-  const rawVideoUrl = result.raw_video_url || result.social_context?.raw_video_url;
-
-  const resolvedVideoSrc = React.useMemo(() => {
-    if (!actualVideoUrl) return "";
-    if (isYouTubeEmbed || isTwitterEmbed) return actualVideoUrl;
-    // X videos arrive already as signed media-proxy links made by the server
-    return actualVideoUrl;
-  }, [actualVideoUrl, isYouTubeEmbed, isTwitterEmbed]);
-
-  // Candidate direct stream URLs
-  const isDirectVideo = (u?: string) => Boolean(
-    u && (
-      /\.(mp4|webm|mov)(\?.*)?$/i.test(u) ||
-      u.includes("video.twimg.com") ||
-      u.includes("/stream-proxy") ||
-      u.startsWith("data:video") ||
-      u.startsWith("blob:")
-    ) && !u.includes("platform.twitter.com") && !u.includes("twitter.com/embed")
-  );
-
-  // A proxied link saved in the history may have expired: the thumbnail is shown instead
-  const previewExpired = isExpiredProxyLink(actualVideoUrl);
-
-  const candidateStreamUrls = React.useMemo(() => {
-    const urls: string[] = [];
-    if (previewExpired) return urls;
-    if (resolvedVideoSrc && isDirectVideo(resolvedVideoSrc)) urls.push(resolvedVideoSrc);
-    if (actualVideoUrl && isDirectVideo(actualVideoUrl) && !urls.includes(actualVideoUrl)) urls.push(actualVideoUrl);
-    if (rawVideoUrl && isDirectVideo(rawVideoUrl) && !urls.includes(rawVideoUrl)) urls.push(rawVideoUrl);
-    return urls;
-  }, [resolvedVideoSrc, actualVideoUrl, rawVideoUrl, previewExpired]);
-
-  const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
-  const activeStreamSrc = candidateStreamUrls[currentStreamIndex] || candidateStreamUrls[0] || "";
-
-  const shouldDefaultToEmbed = Boolean(
-    tweetEmbedSrc && (!activeStreamSrc || candidateStreamUrls.length === 0)
-  );
-
-  const [playerPlaybackMode, setPlayerPlaybackMode] = useState<"stream" | "embed">(shouldDefaultToEmbed ? "embed" : "stream");
-  const [playerStreamError, setPlayerStreamError] = useState(false);
-  const videoPlayerRef = useRef<HTMLVideoElement>(null);
-
-  const seekVideoToSeconds = (ts: string) => {
-    const parsed = parseFloat(ts.replace("s", ""));
-    if (!isNaN(parsed) && videoPlayerRef.current) {
-      setPlayerPlaybackMode("stream");
-      videoPlayerRef.current.currentTime = parsed;
-      videoPlayerRef.current.play().catch(() => {});
-    }
-  };
-
-  useEffect(() => {
-    if (videoPlayerRef.current && activeStreamSrc && playerPlaybackMode === "stream") {
-      videoPlayerRef.current.load();
-    }
-  }, [activeStreamSrc, playerPlaybackMode]);
-
-  const handleForensicVideoError = () => {
-    if (currentStreamIndex + 1 < candidateStreamUrls.length) {
-      setCurrentStreamIndex((prev) => prev + 1);
-    } else if (tweetEmbedSrc) {
-      setPlayerPlaybackMode("embed");
-      setPlayerStreamError(true);
-    } else {
-      setPlayerStreamError(true);
-    }
-  };
+  // The video plays in the report's media card, once: a sampled frame jumps to its moment there
+  const { canSeek, seek } = useVideoSeek();
 
   const aiScore = sensors?.visual_analysis?.ai_generated_score_percent ?? null;
   const deepfakeScore = sensors?.visual_analysis?.deepfake_score_percent ?? null;
@@ -252,148 +156,6 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                 : `The model did not analyze this ${inspection.media_kind}`}
             </span>
             <p className="leading-relaxed">{inspection.note}</p>
-          </div>
-        </div>
-      )}
-
-      {/* The server's video proxy is off: the thumbnail and a link to the post, no player */}
-      {isVideo && !actualVideoUrl && result.video_proxy_off && (
-        <div className="rounded-xl overflow-hidden border border-[#E6E1DA] dark:border-[#2C2824] bg-[#121110] p-2">
-          <ExpiredVideoPreview
-            reason="proxy_off"
-            poster={result.media_preview || result.social_context?.media_preview_url}
-            sourceUrl={result.social_context?.post_url || rawVideoUrl}
-            directVideoUrl={rawVideoUrl}
-          />
-        </div>
-      )}
-
-      {/* Video player */}
-      {isVideo && actualVideoUrl && (
-        <div className="rounded-xl overflow-hidden border border-[#E6E1DA] dark:border-[#2C2824] bg-[#121110] text-white">
-          <div className="relative aspect-video max-h-[380px] w-full flex flex-col items-center justify-center bg-black p-2">
-            {isYouTubeEmbed ? (
-              <iframe
-                src={actualVideoUrl}
-                title="Ingested YouTube Video"
-                className="w-full h-full max-h-[340px] rounded-lg"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                referrerPolicy="strict-origin-when-cross-origin"
-                allowFullScreen
-              />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center">
-                {/* Switcher header if tweet embed is available */}
-                {tweetEmbedSrc && (
-                  <div className="w-full flex items-center justify-between pb-1.5 px-2 text-xs">
-                    <div className="flex items-center gap-1 bg-white/10 p-0.5 rounded-lg border border-white/10">
-                      {activeStreamSrc && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlayerPlaybackMode("stream");
-                            setPlayerStreamError(false);
-                          }}
-                          className={`px-2 py-0.5 rounded-md font-medium text-[11px] transition-colors cursor-pointer flex items-center gap-1 ${
-                            playerPlaybackMode === "stream"
-                              ? "bg-white/20 text-white shadow-xs"
-                              : "text-white/60 hover:text-white"
-                          }`}
-                        >
-                          <Film className="w-3 h-3 text-sky-400" /> Direct Stream
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setPlayerPlaybackMode("embed")}
-                        className={`px-2 py-0.5 rounded-md font-medium text-[11px] transition-colors cursor-pointer flex items-center gap-1 ${
-                          playerPlaybackMode === "embed"
-                            ? "bg-white/20 text-white shadow-xs"
-                            : "text-white/60 hover:text-white"
-                        }`}
-                      >
-                        <Share2 className="w-3 h-3 text-sky-400" /> Live Post Embed
-                      </button>
-                    </div>
-                    {(rawVideoUrl || actualVideoUrl) && (
-                      <a
-                        href={rawVideoUrl || actualVideoUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[10px] text-white/60 hover:text-white flex items-center gap-1 font-mono"
-                      >
-                        <span>Source</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                {playerPlaybackMode === "embed" && tweetEmbedSrc ? (
-                  <iframe
-                    src={tweetEmbedSrc}
-                    title="Ingested Twitter/X Video Post"
-                    className="w-full h-full min-h-[300px] max-h-[340px] rounded-lg border-0 bg-black"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    allowFullScreen
-                  />
-                ) : previewExpired ? (
-                  <ExpiredVideoPreview
-                    poster={result.media_preview || result.social_context?.media_preview_url}
-                    sourceUrl={rawVideoUrl || result.social_context?.post_url}
-                  />
-                ) : (
-                  <div className="relative w-full h-full flex flex-col items-center justify-center">
-                    <video
-                      ref={videoPlayerRef}
-                      src={activeStreamSrc || undefined}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      poster={
-                        result.media_preview && !result.media_preview.startsWith("data:video")
-                          ? result.media_preview
-                          : result.social_context?.media_preview_url
-                      }
-                      onError={handleForensicVideoError}
-                      className="w-full h-full max-h-[340px] sm:max-h-[360px] object-contain rounded-lg focus:outline-none ring-1 ring-white/15 shadow-2xl bg-black/95"
-                    >
-                      Your browser does not support HTML5 video playback.
-                    </video>
-                    {playerStreamError && !tweetEmbedSrc && (
-                      <div className="absolute inset-x-4 bottom-4 p-2 bg-rose-950/90 border border-rose-800 rounded-lg text-rose-200 text-xs text-center flex flex-col items-center gap-1.5 shadow-lg">
-                        <span>The browser could not play this video stream.</span>
-                        <div className="flex items-center gap-2 flex-wrap justify-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPlayerStreamError(false);
-                              setCurrentStreamIndex(0);
-                              videoPlayerRef.current?.load();
-                              videoPlayerRef.current?.play().catch(() => {});
-                            }}
-                            className="px-2 py-0.5 bg-white/20 hover:bg-white/30 text-white rounded text-[11px] cursor-pointer"
-                          >
-                            Retry Playback
-                          </button>
-                          {rawVideoUrl && (
-                            <a
-                              href={rawVideoUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="underline font-mono inline-flex items-center gap-1 text-[11px]"
-                            >
-                              Open external source <ExternalLink className="w-2.5 h-2.5" />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -540,6 +302,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {temporalFrames.map((frame, idx) => {
+                  const frameSeconds = parseFloat(frame.timestamp.replace("s", ""));
                   const isHighAi = frame.ai_generated >= SIGNAL_HIGH;
                   const isModerateAi = frame.ai_generated >= SIGNAL_MEDIUM && frame.ai_generated < SIGNAL_HIGH;
                   const borderStyle = isHighAi
@@ -552,9 +315,10 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => seekVideoToSeconds(frame.timestamp)}
-                      className={`p-2 rounded-lg border text-left cursor-pointer transition-all hover:ring-1 hover:ring-sky-400 group ${borderStyle}`}
-                      title={`Seek video to ${frame.timestamp}`}
+                      disabled={!canSeek || !Number.isFinite(frameSeconds)}
+                      onClick={() => seek(frameSeconds)}
+                      className={`p-2 rounded-lg border text-left transition-all enabled:cursor-pointer enabled:hover:ring-1 enabled:hover:ring-sky-400 group ${borderStyle}`}
+                      title={canSeek ? `Play the video from ${frame.timestamp}` : `Frame at ${frame.timestamp}`}
                     >
                       <div className="flex items-center justify-between text-[11px] font-mono mb-1">
                         <span className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
@@ -588,9 +352,11 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                         <span>
                           {typeof frame.deepfake === "number" ? `Deepfake ${frame.deepfake}%` : "Deepfake not measured"}
                         </span>
-                        <span className="text-sky-600 dark:text-sky-400 group-hover:underline flex items-center gap-0.5">
-                          <Play className="w-2.5 h-2.5" /> Play
-                        </span>
+                        {canSeek && (
+                          <span className="text-sky-600 dark:text-sky-400 group-hover:underline flex items-center gap-0.5">
+                            <Play className="w-2.5 h-2.5" /> Play
+                          </span>
+                        )}
                       </div>
                     </button>
                   );

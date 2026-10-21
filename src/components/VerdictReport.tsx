@@ -55,6 +55,7 @@ import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
+import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -143,6 +144,20 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
       videoRef.current.load();
     }
   }, [activeStreamSrc, activeSource]);
+
+  // The rest of the report can jump to a moment of the video when there is a stream to play: from
+  // the post embed, the stream is switched to first
+  const pendingSeek = useRef<number | null>(null);
+  useSeekTarget(Boolean(activeStreamSrc) && !previewExpired && !videoError, (seconds) => {
+    if (activeSource === "stream") return seekVideoElement(videoRef.current, seconds);
+    pendingSeek.current = seconds;
+    setActiveSource("stream");
+  });
+  useEffect(() => {
+    if (activeSource !== "stream" || pendingSeek.current === null) return;
+    seekVideoElement(videoRef.current, pendingSeek.current);
+    pendingSeek.current = null;
+  }, [activeSource]);
 
   // If direct stream fails, gracefully cascade to alternate source or official tweet embed without console warning spam
   const handleVideoError = () => {
@@ -391,7 +406,7 @@ function parseEditorialContent(raw: unknown): Array<{ label: string; text: strin
   return [];
 }
 
-export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => {
+const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   const [mediaExpanded, setMediaExpanded] = useState(true);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -1005,6 +1020,7 @@ Takeaway: ${ov.takeaway}`;
                         poster={result.media_preview || social?.media_preview_url}
                         sourceUrl={social?.post_url || result.raw_video_url}
                         directVideoUrl={result.raw_video_url || social?.raw_video_url}
+                        seekable
                       />
                     );
                   }
@@ -1497,6 +1513,13 @@ Takeaway: ${ov.takeaway}`;
     </div>
   );
 };
+
+// The report, with the one video player it shows offered to every part that jumps to a moment
+export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => (
+  <VideoSeekProvider>
+    <VerdictReportBody result={result} />
+  </VideoSeekProvider>
+);
 
 // A section holding a long list sets flow, so in print it may run across pages
 function Section({
