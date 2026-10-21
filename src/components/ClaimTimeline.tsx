@@ -10,6 +10,8 @@ export const VERDICT_MARKER: Record<string, string> = {
   Contradicted: "bg-rose-600 dark:bg-rose-400 border-rose-700 dark:border-rose-300",
   Misleading: "bg-amber-500 dark:bg-amber-400 border-amber-700 dark:border-amber-300",
   Unverified: "bg-stone-400 dark:bg-stone-500 border-stone-600 dark:border-stone-300",
+  Mixed: "bg-orange-500 dark:bg-orange-400 border-orange-700 dark:border-orange-300",
+  Opinion: "bg-slate-500 dark:bg-slate-400 border-slate-700 dark:border-slate-300",
 };
 export const NOT_RATED_MARKER = "bg-transparent border-dashed border-stone-500 dark:border-stone-400";
 export const VERDICT_TEXT: Record<string, string> = {
@@ -17,6 +19,8 @@ export const VERDICT_TEXT: Record<string, string> = {
   Contradicted: "text-rose-800 dark:text-rose-300",
   Misleading: "text-amber-800 dark:text-amber-300",
   Unverified: "text-[#5C554E] dark:text-[#D6CEC3]",
+  Mixed: "text-orange-800 dark:text-orange-300",
+  Opinion: "text-slate-700 dark:text-slate-300",
 };
 
 /** The card of a video claim, by its ID (see ClaimCard in VideoClaimsSection) */

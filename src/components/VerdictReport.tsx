@@ -57,6 +57,8 @@ import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
+import { ReportSummary } from "./ReportSummary";
+import { summaryClaims } from "../lib/claimSummary";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -449,6 +451,24 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
 
   // The claims made in the video, shown on its timeline and as cards (not for a media check)
   const videoClaims = !mediaCheck ? result.video_speech?.claims ?? [] : [];
+  // The summary under the verdict banner (not for a media check, whose banner holds the facts)
+  const summarySet = summaryClaims({ videoClaims, atomicClaims: result.data.atomic_claims });
+  const previewSrc = [result.media_preview, social?.media_preview_url].find(
+    (u): u is string => Boolean(u) && !u!.startsWith("data:video") && !u!.includes("/stream-proxy") && !/\.(mp4|webm|mov|m3u8)(\?.*)?$/i.test(u!)
+  );
+  const platformName = social?.platform || "the post";
+  const summaryThumbnail = previewSrc
+    ? social
+      ? {
+          src: previewSrc,
+          caption: `${result.is_video ? "Video thumbnail" : "Image"} from ${platformName}`,
+          alt: `${result.is_video ? "Thumbnail of the video" : "The image"} in the ${platformName} post`,
+        }
+      : result.is_video
+      ? { src: previewSrc, caption: "A frame of the uploaded video", alt: "A frame of the uploaded video" }
+      : { src: previewSrc, caption: "The uploaded image", alt: "The uploaded image" }
+    : null;
+  const summaryShown = !mediaCheck && Boolean(summarySet || summaryThumbnail);
   // Why the claim timeline cannot play the video from a claim, when the player cannot seek
   const playableVideoUrl = result.video_url || social?.video_url;
   const whyNoSeek =
@@ -657,7 +677,7 @@ Takeaway: ${ov.takeaway}`;
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
-        className={`w-full rounded-2xl border ${heroTheme.bannerBorder} ${heroTheme.bannerBg} text-white p-6 sm:p-7 shadow-[0_8px_30px_rgba(0,0,0,0.08)] flex flex-col md:flex-row items-start md:items-center justify-between gap-6`}
+        className={`w-full ${summaryShown ? "rounded-t-2xl !mb-0" : "rounded-2xl"} border ${heroTheme.bannerBorder} ${heroTheme.bannerBg} text-white p-6 sm:p-7 shadow-[0_8px_30px_rgba(0,0,0,0.08)] flex flex-col md:flex-row items-start md:items-center justify-between gap-6`}
       >
         <div className="flex items-start gap-4">
           <div className="w-12 h-12 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0 mt-0.5">
@@ -674,7 +694,7 @@ Takeaway: ${ov.takeaway}`;
                   {confidence}%
                 </span>
               )}
-              <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-xs font-mono font-medium text-white/90">
+              <span className="px-2 py-0.5 rounded-md bg-white/15 border border-white/20 text-xs font-mono font-medium text-white/90">
                 {result.engine_used}
               </span>
               <span className="text-xs font-mono text-white/70">
@@ -760,6 +780,9 @@ Takeaway: ${ov.takeaway}`;
           </button>
         </div>
       </motion.div>
+
+      {/* The summary, joined to the banner: the media, the top claims and the count of verdicts */}
+      {summaryShown && <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} thumbnail={summaryThumbnail} />}
 
       {/* Media check: the file facts and sensor readings come first, since they are the result */}
       {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}
