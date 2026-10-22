@@ -102,6 +102,8 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
       remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
     };
+  // What the model says is missing and would change the verdict (not for a media check or a fallback)
+  const couldChange = !mediaCheck && !isFallback ? data.what_could_change ?? [] : [];
 
   // Media facts for the report: only what the server measured or read for this request
   const percentOrUnmeasured = (v?: number | null, missing: string = NOT_MEASURED) => (typeof v === "number" ? `${v}%` : missing);
@@ -167,6 +169,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
         value: typeof fileMeta?.file_size_bytes === "number" ? `${fileMeta.file_size_bytes} bytes` : NOT_MEASURED,
       },
       { label: "SHA-256 of file", value: fileMeta?.sha256 || NOT_MEASURED },
+      ...(!result.is_video && imgMeta?.exif_date_check ? [{ label: imgMeta.exif_date_check.flagged ? "Dates differ" : "Dates", value: imgMeta.exif_date_check.note }] : []),
     ];
     // A linked file is not downloaded, so one line says so in place of rows that all read "Not measured"
     if (fileRows.some((row) => row.value !== NOT_MEASURED)) {
@@ -402,6 +405,13 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
       </div>
     </div>
   </div>
+
+  ${couldChange.length > 0 ? `
+  <div class="section">
+    <div class="section-title">What could change this verdict</div>
+    <ul style="margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.5;">${couldChange.map((line) => `<li>${cite(line)}</li>`).join("")}</ul>
+    <div style="font-size: 11px; color: #555; margin-top: 4px;">Written by the answering model: evidence it did not find, not a finding.</div>
+  </div>` : ""}
 
   ${mediaRows.length > 0 ? `
   <div class="section">
@@ -733,6 +743,20 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
               </div>
             </div>
           </div>
+
+          {couldChange.length > 0 && (
+            <div className="p-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#7D756D]">What could change this verdict</h4>
+              <ul className="list-disc pl-5 space-y-1 text-xs text-[#2D2A26] dark:text-[#EDE8E1]">
+                {couldChange.map((line, i) => (
+                  <li key={i}>
+                    <CitedText text={line} citations={citations} />
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-[#7D756D]">Written by the answering model: evidence it did not find, not a finding.</p>
+            </div>
+          )}
 
           {/* Media: file facts and sensor readings (only when the request involved media) */}
           {mediaRows.length > 0 && (

@@ -112,6 +112,7 @@ JSON SCHEMA:
     "confidence_rationale": "<1 sentence explaining these four scores for this claim>"
   },
   "key_points": ["<up to 3 key findings, 1 sentence each, each with its source number>"],
+  "what_could_change": ["<2 to 4 short lines, each one concrete piece of evidence that is missing and would change this verdict: a named document, an official record or statement, the original upload, a dated report>"],
   "context_limitations_significance": {
     "context": "<1 sentence of background>",
     "limitations": "<1 sentence on what limits this assessment>",
@@ -165,7 +166,9 @@ JSON SCHEMA:
 
 "relevant_fact_checks": a fact-check found by keyword can be about a different claim on the same topic. List an entry's number only if its "Claim reviewed" makes the same assertion as the claim under verification. A fact-check of the same claim written in another language, or worded differently, counts: judge by what is asserted, not by the language or the wording. Never mention a published fact-check that is not in the list.
 
-Use an empty "incorrect_segments" array if you cannot point to a specific false statement, and always when the verdict is "Opinion".`;
+Use an empty "incorrect_segments" array if you cannot point to a specific false statement, and always when the verdict is "Opinion".
+
+"what_could_change": what is missing, not a summary: name the specific evidence (who would publish it, what it would show) that would make the verdict different. Never a general line such as "more sources".`;
 
 // Cuts `text` from `from` up to (not including) `to`; throws when a marker is missing, so a
 // change to the full prompt that breaks the compact one is caught by its test

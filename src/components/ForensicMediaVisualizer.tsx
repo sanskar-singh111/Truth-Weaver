@@ -188,6 +188,16 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         )}
 
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{fileFactsSource}</p>
+        {!isVideo && imgMeta?.exif_date_check && (
+          <p
+            className={`text-[11px] leading-relaxed ${
+              imgMeta.exif_date_check.flagged ? "text-amber-700 dark:text-amber-400 font-medium" : "text-[#7D756D] dark:text-neutral-400"
+            }`}
+          >
+            {imgMeta.exif_date_check.flagged ? "Dates differ: " : "Dates: "}
+            {imgMeta.exif_date_check.note}
+          </p>
+        )}
         {!isVideo && (
           <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
             Not checked by this app: C2PA content credentials, perceptual hash, error-level analysis.

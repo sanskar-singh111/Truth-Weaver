@@ -98,6 +98,8 @@ export interface ImageExif {
   camera_make: string | null;
   camera_model: string | null;
   date_taken: string | null;
+  // The program that wrote or last saved the file (EXIF Software); absent in older results
+  software?: string | null;
   // Whether the file carries a GPS position. The coordinates themselves are never sent.
   gps_present: boolean | null;
   error?: string | null;
@@ -115,6 +117,8 @@ export interface ImageForensics {
   exif?: ImageExif | null;
   // One-line summary of `exif`
   exif_data?: string | null;
+  // The EXIF date taken against a date the claim states (server/dateGap.ts); null when either is missing
+  exif_date_check?: { exif_date: string; exif_day: string; stated: string; days_apart: number; flagged: boolean; note: string } | null;
   content_credentials_c2pa?: string | null;
   perceptual_hash?: string | null;
   manipulation_status?: string | null;
@@ -477,6 +481,9 @@ export interface VerificationResult {
     what_this_is_about?: EditorialContext | string[];
     context_limitations_significance?: ContextLimitationsSignificance;
     key_points?: string[];
+    // 2 to 4 lines from the model on the missing evidence that would change the verdict; null
+    // when it gave fewer, absent in older results
+    what_could_change?: string[] | null;
     chronological_milestones?: ChronologicalMilestone[] | string[];
     atomic_claims?: AtomicClaim[];
     image_forensics?: ImageForensics;

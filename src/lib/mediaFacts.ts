@@ -36,6 +36,8 @@ export function imageMetadataFacts(meta?: ImageForensics | null): Array<{ label:
     { label: "Camera make (EXIF)", value: tag(exif?.camera_make) },
     { label: "Camera model (EXIF)", value: tag(exif?.camera_model) },
     { label: "Date taken (EXIF)", value: tag(exif?.date_taken) },
+    // Absent in results saved before the server read it
+    { label: "Software (EXIF)", value: exif && exif.status === "read" && exif.software === undefined ? NOT_MEASURED : tag(exif?.software) },
     // Presence only: the server never sends the coordinates
     { label: "GPS (EXIF)", value: tag(exif?.gps_present ? "GPS location present" : null) },
   ];

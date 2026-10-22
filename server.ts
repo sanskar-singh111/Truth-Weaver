@@ -111,6 +111,7 @@ import {
   type ClaimMedia,
   type TranscriptSegment,
 } from "./server/videoSpeech";
+import { exifDateCheck } from "./server/dateGap";
 import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
@@ -2263,6 +2264,8 @@ export interface ImageMetadata {
   camera_make: string | null;
   camera_model: string | null;
   date_taken: string | null;
+  // The program that wrote or last saved the file (EXIF Software), as written
+  software: string | null;
   gps_present: boolean | null;
   error: string | null;
 }
@@ -2300,6 +2303,7 @@ async function readImageMetadata(buffer: Buffer): Promise<ImageMetadata> {
     camera_make: null,
     camera_model: null,
     date_taken: null,
+    software: null,
     gps_present: null,
     error: null,
   };
@@ -2314,13 +2318,14 @@ async function readImageMetadata(buffer: Buffer): Promise<ImageMetadata> {
   }
   try {
     const tags = await exifr.parse(buffer, {
-      pick: ["Make", "Model", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude"],
+      pick: ["Make", "Model", "Software", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude"],
       reviveValues: false,
       translateValues: false,
     });
     meta.camera_make = cleanMetadataText(tags?.Make, 80);
     meta.camera_model = cleanMetadataText(tags?.Model, 80);
     meta.date_taken = formatExifDate(tags?.DateTimeOriginal ?? tags?.CreateDate, tags?.OffsetTimeOriginal);
+    meta.software = cleanMetadataText(tags?.Software, 80);
     meta.gps_present = tags?.GPSLatitude != null || tags?.GPSLongitude != null;
   } catch (e: any) {
     meta.exif_status = "error";
@@ -4535,6 +4540,13 @@ function formatVerificationResponse(
           reportedVerdict.what_is_disputed_or_needs_context,
           reportedVerdict.takeaway,
         ].filter((t) => t !== NOT_PROVIDED);
+  // What the model says is missing and would change the verdict: 2 to 4 lines, or null when it
+  // gave fewer (the report then says it was not given)
+  const couldChange = (Array.isArray(data.what_could_change) ? data.what_could_change : [])
+    .filter((line: unknown): line is string => typeof line === "string" && line.trim().length > 0)
+    .map((line: string) => clipText(line.trim(), 240))
+    .slice(0, 4);
+  data.what_could_change = extras.answeredBy && couldChange.length >= 2 ? couldChange : null;
   if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
@@ -4640,10 +4652,16 @@ function formatVerificationResponse(
       : [
           meta.camera_make || meta.camera_model ? `Camera: ${[meta.camera_make, meta.camera_model].filter(Boolean).join(" ")}` : null,
           meta.date_taken ? `Taken: ${meta.date_taken}` : null,
+          meta.software ? `Software: ${meta.software}` : null,
           meta.gps_present ? "GPS location present" : null,
         ]
           .filter(Boolean)
-          .join(" | ") || "No camera, date or GPS tags in the file";
+          .join(" | ") || "No camera, date, software or GPS tags in the file";
+    // The EXIF date taken against the dates the claim states: the user's own text, and the
+    // claims read in an image sent without one (see server/dateGap.ts)
+    const speechClaims = extras.videoSpeech?.from === "image" ? extras.videoSpeech.claims : [];
+    const exifDate = meta && meta.exif_status === "read" ? exifDateCheck(meta.date_taken, [extras.ownText ?? "", ...speechClaims.flatMap((c) => [c.claim, c.transcript_line])]) : null;
+    if (exifDate?.flagged) console.warn(`[Media] ${exifDate.note}`);
     data.image_forensics = {
       file_name: uploadedBytes ? fileName || null : null,
       mime_type: uploadedBytes ? mediaMime || null : null,
@@ -4657,12 +4675,15 @@ function formatVerificationResponse(
             camera_make: meta.camera_make,
             camera_model: meta.camera_model,
             date_taken: meta.date_taken,
+            software: meta.software,
             // Presence only. The coordinates are never read into the response.
             gps_present: meta.gps_present,
             error: meta.error,
           }
         : null,
       exif_data: exifSummary,
+      // The EXIF date against a date the claim states; null when either is missing
+      exif_date_check: exifDate,
       content_credentials_c2pa: null,
       perceptual_hash: null,
       manipulation_status: null,
@@ -5372,7 +5393,7 @@ function jsonEndsEarly(text: string): boolean {
 
 // Added to the prompt after an answer was cut off. It asks for the same JSON with less in it.
 const SHORTER_OUTPUT_SPEC =
-  `\n\nSHORTER ANSWER REQUIRED (this replaces OUTPUT LENGTH): your previous answer was cut off before its JSON was complete. Stay under 450 tokens. Use the same JSON schema and keys, but: every text field is one sentence of at most 15 words; "key_points" has exactly 1 entry; "atomic_claims" has at most 1 entry; "incorrect_segments" has at most 1 entry; "sources" has at most 3 entries; in "context_limitations_significance" write only "limitations". Close every bracket.\n`;
+  `\n\nSHORTER ANSWER REQUIRED (this replaces OUTPUT LENGTH): your previous answer was cut off before its JSON was complete. Stay under 450 tokens. Use the same JSON schema and keys, but: every text field is one sentence of at most 15 words; "key_points" has exactly 1 entry; "atomic_claims" has at most 1 entry; "incorrect_segments" has at most 1 entry; "sources" has at most 3 entries; in "context_limitations_significance" write only "limitations"; "what_could_change" has exactly 2 entries of at most 12 words. Close every bracket.\n`;
 
 // Reasoning settings per Groq model. Reasoning text is generated output, so it is turned off
 // (or to its lowest setting) to leave the completion budget for the JSON verdict. Groq's docs

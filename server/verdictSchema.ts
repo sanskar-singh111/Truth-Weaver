@@ -31,6 +31,7 @@ export const VERDICT_JSON_SCHEMA = object({
     confidence_rationale: text,
   }),
   key_points: { type: "array", items: text, maxItems: 3 },
+  what_could_change: { type: "array", items: text, minItems: 2, maxItems: 4 },
   context_limitations_significance: object({ context: text, limitations: text, significance: text }),
   atomic_claims: {
     type: "array",

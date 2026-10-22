@@ -1456,6 +1456,27 @@ Takeaway: ${ov.takeaway}`;
         </Section>
       )}
 
+      {/* What is missing that would change the verdict, in the model's words */}
+      {!isFallback && !mediaCheck && result.data.what_could_change !== undefined && (
+        <Section title="What could change this verdict" icon={<HelpCircle className="w-4 h-4 text-violet-500" />}>
+          {result.data.what_could_change && result.data.what_could_change.length > 0 ? (
+            <ul className="space-y-2 text-xs">
+              {result.data.what_could_change.map((line, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-violet-500 mt-1.5 shrink-0" />
+                  <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                    <CitedText text={line} citations={citations} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-[#7D756D] dark:text-neutral-400">Not given by the model.</p>
+          )}
+          <p className="mt-2 text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">Written by the answering model: evidence it did not find, not a finding.</p>
+        </Section>
+      )}
+
       {/* 6. What This Is About (Editorial Context) */}
       {editorialItems.length > 0 && (
         <Section title="What This Is About" icon={<Compass className="w-4 h-4 text-sky-500" />}>

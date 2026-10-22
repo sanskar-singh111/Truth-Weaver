@@ -15,6 +15,7 @@ test("the schema requires every top-level field the prompt's schema has, in its 
     "overall_verdict",
     "scores",
     "key_points",
+    "what_could_change",
     "context_limitations_significance",
     "atomic_claims",
     "text_audit",
