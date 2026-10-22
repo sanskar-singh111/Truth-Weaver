@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { VerificationResult, IncorrectTextSegment } from "../types/verification";
 import { CitedText } from "./CitedText";
-import { OPINION_NOTE } from "../lib/mediaFacts";
+import { noFlagText } from "../lib/mediaFacts";
 
 interface PostTextHighlighterProps {
   postText?: string;
@@ -281,25 +281,9 @@ export const PostTextHighlighter: React.FC<PostTextHighlighterProps> = ({
   // Set by the server when the text shown is the words in a URL, not text read from the page
   const contentNote = result.data.social_context?.content_note || result.social_context?.content_note;
 
-  // What can honestly be said when nothing is highlighted: only a Supported verdict
-  // means the text was found accurate.
-  const verdictLabel = result.data.overall_verdict.verdict_label;
-  const isSupported = !result.is_fallback && verdictLabel === "Supported";
-  const isOpinion = !result.is_fallback && verdictLabel === "Opinion";
-  const noFlagBadge = result.is_fallback
-    ? "Not checked"
-    : isSupported
-    ? "Accurate"
-    : isOpinion
-    ? "Opinion"
-    : "No specific false statement identified";
-  const noFlagSummary = result.is_fallback
-    ? "No model checked this text, so nothing is highlighted."
-    : isSupported
-    ? "Rated Supported. No statement was flagged as false."
-    : isOpinion
-    ? `${OPINION_NOTE} Nothing is highlighted.`
-    : `Rated ${verdictLabel} overall. No specific statement was flagged as false, so nothing is highlighted.`;
+  // What can honestly be said when nothing is highlighted (see noFlagText)
+  const { badge: noFlagBadge, summary: noFlagSummary } = noFlagText(result);
+  const isSupported = noFlagBadge === "Accurate";
 
   return (
     <div

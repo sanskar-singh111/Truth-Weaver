@@ -60,6 +60,20 @@ export function verdictDisplayLabel(result: VerificationResult): string {
 // Shown wherever an Opinion verdict is shown
 export const OPINION_NOTE = "This is a view, not a factual claim, so it is not rated true or false.";
 
+/**
+ * The badge and line over a submitted text with nothing highlighted. Only a Supported verdict
+ * means the text was found accurate, and a media check (a file sent with no claim) rated
+ * nothing, so it never says what the text was "rated".
+ */
+export function noFlagText(result: Pick<VerificationResult, "is_fallback" | "media_check_only" | "data">): { badge: string; summary: string } {
+  if (result.is_fallback) return { badge: "Not checked", summary: "No model checked this text, so nothing is highlighted." };
+  if (isMediaCheck(result)) return { badge: MEDIA_CHECK_LABEL, summary: "No claim was sent with the file, so nothing was rated and nothing is highlighted." };
+  const label = result.data?.overall_verdict?.verdict_label;
+  if (label === "Supported") return { badge: "Accurate", summary: "Rated Supported. No statement was flagged as false." };
+  if (label === "Opinion") return { badge: "Opinion", summary: `${OPINION_NOTE} Nothing is highlighted.` };
+  return { badge: "No specific false statement identified", summary: `Rated ${label || "Unverified"} overall. No specific statement was flagged as false, so nothing is highlighted.` };
+}
+
 // Verdicts that the model's confidence score is not shown beside. Next to "Opinion" or
 // "Unverified" a percentage reads as how true the claim is, which is exactly what was not
 // rated. The score itself is still listed with the model's other scores.
@@ -96,9 +110,6 @@ export function sightengineUsageText(sensors?: VideoForensics | null): string | 
   return typeof usage.operations === "number" ? `${usage.operations} (${calls})` : `Not reported by Sightengine (${calls})`;
 }
 
-// The line under the verdict when it rates the claims made in a post's video, not the post
-export const VIDEO_CLAIMS_BASIS_NOTE = "Rated on the claims made in the video";
-
 /** What the claims were found in (VideoSpeech "from"): "video", "audio file" or "image" */
 export function claimMediaNoun(from: "video" | "audio" | "image" | null | undefined): string {
   return from === "audio" ? "audio file" : from === "image" ? "image" : "video";
@@ -124,7 +135,7 @@ export function imageLineRole(role: string | undefined): string {
   return IMAGE_TEXT_ROLE_LABEL[role ?? "other"] ?? IMAGE_TEXT_ROLE_LABEL.other;
 }
 
-/** VIDEO_CLAIMS_BASIS_NOTE for the media the claims were found in */
+/** The line under the verdict when it rates the claims made in the media, not the post itself */
 export function claimsBasisNote(from: "video" | "audio" | "image" | null | undefined): string {
   return `Rated on the claims made in the ${claimMediaNoun(from)}`;
 }
