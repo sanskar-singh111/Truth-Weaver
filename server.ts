@@ -6185,7 +6185,11 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 function logNotes(notes: VisualNotes): VisualNotes {
   const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : "the post's image";
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
-  else console.warn(`[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). The query is written without them.`);
+  else
+    console.warn(
+      `[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). ` +
+        (notes.media === "uploaded_image" ? "The image's text is not read, so its claims are not checked." : "The query is written without them.")
+    );
   return notes;
 }
 
