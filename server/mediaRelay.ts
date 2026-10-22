@@ -14,6 +14,9 @@ import { safeFetch } from "./safeFetch";
 export const FFMPEG_RELAY_INPUT_ARGS = ["-protocol_whitelist", "http,tcp", "-format_whitelist", "mov,matroska,avi"];
 // ffmpeg input options for a file on disk: no network, video containers only
 export const FFMPEG_FILE_INPUT_ARGS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi"];
+// ffmpeg input options for an uploaded audio file on disk: no network, the audio formats the
+// upload accepts only (M4A is read by the mov demuxer)
+export const FFMPEG_AUDIO_FILE_INPUT_ARGS = ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp3,wav,aiff,flac,ogg,aac"];
 
 const RELAY_REQUEST_TIMEOUT_MS = 30_000;
 // The most one relayed response may carry; ffmpeg reads a few ranges, not whole long videos

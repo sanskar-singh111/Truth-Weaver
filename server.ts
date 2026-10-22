@@ -34,7 +34,7 @@ import {
   VIDEO_VERDICT_TOP_CLAIMS,
 } from "./server/evidenceRule";
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
-import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS } from "./server/mediaRelay";
+import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS, FFMPEG_AUDIO_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
 import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
@@ -2032,7 +2032,7 @@ async function probeAudioFile(filePath: string): Promise<{ duration_seconds: num
   try {
     const { stdout } = await execFileAsync(
       FFPROBE_BIN,
-      ["-v", "error", ...ffmpegInputArgs(filePath), "-print_format", "json", "-show_format", "-show_streams", filePath],
+      ["-v", "error", ...FFMPEG_AUDIO_FILE_INPUT_ARGS, "-print_format", "json", "-show_format", "-show_streams", filePath],
       { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
     );
     const info = JSON.parse(stdout);
@@ -2940,7 +2940,9 @@ async function extractAudioTrack(
   videoPath: string,
   codec: string | null,
   dir: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  // The input options for the file: a video's, or an uploaded audio file's
+  inputArgs: string[] = FFMPEG_FILE_INPUT_ARGS
 ): Promise<{ path: string; bytes: number; mime: string; copied: boolean } | { error: string }> {
   if (!FFMPEG_BIN) return { error: "ffmpeg was not found on this server" };
   const output = audioOutputFor(codec);
@@ -2951,7 +2953,7 @@ async function extractAudioTrack(
       FFMPEG_BIN,
       [
         "-v", "error",
-        ...FFMPEG_FILE_INPUT_ARGS,
+        ...inputArgs,
         ...FFMPEG_THREAD_ARGS,
         "-i", videoPath,
         "-vn", "-sn", "-dn",
@@ -3675,7 +3677,7 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
       return;
     }
     const audioStartedAt = Date.now();
-    const audio = await extractAudioTrack(video.path, probe?.audio_codec ?? null, video.dir, stage.signal);
+    const audio = await extractAudioTrack(video.path, probe?.audio_codec ?? null, video.dir, stage.signal, video.audioFile ? FFMPEG_AUDIO_FILE_INPUT_ARGS : FFMPEG_FILE_INPUT_ARGS);
     if ("error" in audio) {
       result.status = "failed";
       result.reason = `The audio could not be cut out of the ${video.audioFile ? "file" : "video"} (${audio.error}).`;
