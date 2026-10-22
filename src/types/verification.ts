@@ -260,6 +260,18 @@ export interface VisualNotes {
   text_lines?: Array<{ start: number; end: number; text: string; role?: string }>;
 }
 
+// A reverse image search of an X post's image (server/reverseImage.ts)
+export interface ReverseImage {
+  status: "found" | "no_dated_match" | "no_matches" | "skipped" | "limit_reached" | "failed";
+  reason: string | null;
+  engine: string;
+  image_url: string | null;
+  matches: number;
+  // The exact match with the earliest date; `approximate` for a date Google gives as "2 years ago"
+  earliest: { title: string | null; link: string; source: string | null; date_text: string | null; date: string | null; approximate: boolean } | null;
+  note: string;
+}
+
 // What a linked video says and what is on screen while it says it (server/videoSpeech.ts)
 export interface VideoClaimScreen {
   headline: string | null;
@@ -436,6 +448,8 @@ export interface VerificationResult {
   // What the query writer was told about the post's image or video before the search; null or
   // absent when no notes were asked for
   visual_notes?: VisualNotes | null;
+  // Google Lens's exact matches for an X post's image (server/reverseImage.ts); null or absent when not searched
+  reverse_image?: ReverseImage | null;
   // The speech and screen check of a linked video; null or absent when it was not asked for
   video_speech?: VideoSpeech | null;
   // Who the post or its video's claims say spoke the video's words, and whether a source ties

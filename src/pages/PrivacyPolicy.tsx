@@ -147,8 +147,14 @@ const PROVIDERS: Provider[] = [
     links: [{ label: "Tavily Privacy Policy", href: "https://www.tavily.com/privacy" }],
   },
   {
-    name: "SerpAPI (web search, when Tavily is not enough)",
-    sent: <>The same search queries as Tavily.</>,
+    name: "SerpAPI (web search, when Tavily is not enough, and reverse image search)",
+    sent: (
+      <>
+        The same search queries as Tavily. For a linked X post whose image the post presents as showing something,
+        the public address of that image on X (pbs.twimg.com), for a Google Lens search of where else the same image
+        appears. A file you upload is never sent to SerpAPI or Google Lens.
+      </>
+    ),
     terms: (
       <>
         SerpAPI says it keeps search data for 31 days after a search and then deletes it. This service does not use

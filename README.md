@@ -277,6 +277,7 @@ is logged at startup.
 | `SPEECH_STAGE_BUDGET_MS` | Hard limit for the speech and screen check of a video, linked or uploaded (default 25000); when it runs out the verification goes on without it |
 | `TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT` | A video's extra Tavily searches are skipped once this month's Tavily searches reach this number (default 800) |
 | `TAVILY_PLAN_MONTHLY_CREDITS` | Tavily searches the plan allows a month (unset: what Tavily's usage endpoint reports, else 1000); at it, searches go to SerpAPI |
+| `LENS_MONTHLY_LIMIT` | Google Lens searches (SerpAPI's google_lens engine) of X post images this UTC month, at most (default 100), so SerpAPI's web-search fallback keeps the rest of the plan |
 | `EXTRA_SEARCH_MIN_RELEVANT` | The news, second and mainstream-fallback searches run only below this many relevant non-social sources, or for a recent claim with no fact-checker source (default 3) |
 | `EVAL_TAPES_ENABLED` | Lets `npm run eval -- --record` save each item's search, fact-check and page-read answers, and `--replay=<results file>` run on them with no search calls (local evaluation only) |
 | `GEMINI_QUOTA_COOLDOWN_MS`, `GEMINI_MINUTE_QUOTA_COOLDOWN_MS`, `GEMINI_DAY_QUOTA_RETRY_MS`, `RATE_LIMIT_COOLDOWN_MS`, `MODEL_OVERLOAD_COOLDOWN_MS`, `GEMINI_TIMEOUT_COOLDOWN_MS` | How long a rate-limited, failing or timed-out model is skipped |

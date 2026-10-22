@@ -111,6 +111,7 @@ import {
   type ClaimMedia,
   type TranscriptSegment,
 } from "./server/videoSpeech";
+import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1249,6 +1250,77 @@ async function runSerpApiSearchLive(
 // Longest the whole web-search step may take. Each provider gets this once, shared across
 // its keys, so a slow key cannot stack timeouts.
 const SEARCH_TIMEOUT_MS = 12_000;
+
+// Google Lens searches (SerpAPI's google_lens engine) are counted apart from web searches and
+// stop at LENS_MONTHLY_LIMIT this UTC month, so SerpAPI's web-search fallback keeps the rest of
+// the plan's searches. The count is kept in .data/lens-usage.json; only a search SerpAPI answers
+// is counted (it does not charge for cached or failed ones).
+const lensMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "lens-usage.json"));
+const LENS_MONTHLY_LIMIT = envMs("LENS_MONTHLY_LIMIT", 100);
+
+/**
+ * Google Lens's exact matches for an X post's public image (see server/reverseImage.ts), and the
+ * earliest dated one. Only an X post's own image address is sent; never an uploaded file.
+ * Never throws.
+ */
+function reverseImageSearch(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
+  return taped(
+    `lens|${imageUrl}`,
+    () => reverseImageSearchLive(imageUrl, deadlineAt),
+    () => reverseImageResult("failed", "not on the replay tape", imageUrl)
+  );
+}
+
+async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
+  if (!isXPostImageUrl(imageUrl)) return reverseImageResult("skipped", "Only an X post's own image is searched.", imageUrl);
+  if (!serpApiPool.hasKeys()) return reverseImageResult("skipped", "No SerpAPI key is set on this server.", imageUrl);
+  const cacheKey = searchCacheKey("SerpAPI-lens", imageUrl, {});
+  const cached = searchCache.get<ReverseImageResult>(cacheKey);
+  if (cached) {
+    console.log(`[Lens] Answer for the post's image from the cache (${cached.matches} exact match(es); no search spent).`);
+    return cached;
+  }
+  const month = lensMonth.get();
+  if (month.count >= LENS_MONTHLY_LIMIT) {
+    return reverseImageResult("limit_reached", `This month's Google Lens searches (${month.count}) have reached this server's limit of ${LENS_MONTHLY_LIMIT}.`, imageUrl);
+  }
+  if (searchQuota.usedUp("SerpAPI")) return reverseImageResult("limit_reached", "SerpAPI's searches for this month are used up.", imageUrl);
+  const key = serpApiPool.getKey();
+  const timeoutMs = Math.min(SEARCH_TIMEOUT_MS, deadlineAt - Date.now());
+  if (!key || timeoutMs <= 0) return reverseImageResult("skipped", key ? "No time was left for it." : "No SerpAPI key could be used.", imageUrl);
+  const startedAt = Date.now();
+  try {
+    const url = new URL("https://serpapi.com/search.json");
+    url.searchParams.set("engine", "google_lens");
+    url.searchParams.set("type", "exact_matches");
+    url.searchParams.set("url", imageUrl);
+    url.searchParams.set("api_key", key);
+    const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(timeoutMs) });
+    const body: any = await resp.json().catch(() => null);
+    if (resp.status !== 200 || body?.error) {
+      const why = `SerpAPI answered HTTP ${resp.status}${body?.error ? `: ${clipText(String(body.error), 200)}` : ""}`;
+      if (resp.status === 429) searchQuota.markUsedUp("SerpAPI", "SerpAPI answered HTTP 429: the account has run out of searches");
+      console.warn(`[Lens] No reverse image search: ${why}.`);
+      return reverseImageResult("failed", `${why}.`, imageUrl);
+    }
+    const count = lensMonth.add();
+    const { matches, earliest } = readLensMatches(body);
+    const result: ReverseImageResult = {
+      ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
+      matches: matches.length,
+      earliest,
+    };
+    searchCache.set(cacheKey, result);
+    console.log(
+      `[Lens] ${matches.length} exact match(es) in ${secondsSince(startedAt)}s; earliest dated: ` +
+        `${earliest ? `${earliest.date}${earliest.approximate ? " (approximate)" : ""} "${earliest.date_text}" at ${siteOf(earliest.link)}` : "none"}. ` +
+        `This month's Lens searches: ${count.count} of ${LENS_MONTHLY_LIMIT}.`
+    );
+    return result;
+  } catch (err: any) {
+    return reverseImageResult("failed", `The search failed: ${describeLlmError(err, timeoutMs)}.`, imageUrl);
+  }
+}
 // Results asked of SerpAPI. Tavily is asked for TAVILY_RESULTS_REQUESTED.
 const SEARCH_RESULTS_PER_PROVIDER = 5;
 // SerpAPI is the backup: it is only called when Tavily fails, returns fewer than this many
@@ -3857,6 +3929,8 @@ interface ResponseExtras {
   modelFrameTimes?: string[];
   // Notes on the post's media given to the query writer; null when none were asked for
   visualNotes?: VisualNotes | null;
+  // Google Lens's exact matches for an X post's image (see reverseImageSearch); null when not searched
+  reverseImage?: ReverseImageResult | null;
   // The speech and screen check of a linked video; null when it was not asked for
   videoSpeech?: VideoSpeech | null;
   // true for a social post with an image or video, or a video uploaded with a claim: the media
@@ -4830,6 +4904,7 @@ function formatVerificationResponse(
     media_inspection: mediaInspection,
     // What the query writer was told about the post's media; null when no notes were asked for
     visual_notes: extras.visualNotes ?? null,
+    reverse_image: extras.reverseImage ?? null,
     // What the video says and what is on screen while it says it; null when not checked
     video_speech: extras.videoSpeech ?? null,
     // Who the post or its video's claims say spoke the video's words, and whether a source ties
@@ -6507,6 +6582,12 @@ async function verifyClaimCascade(
     );
   }
   const searchNow = runSearch && !opinionNotSearched;
+  // Reverse image search: only for an X post's own image that the post presents as showing
+  // something (the media rule applies to it: a post with media whose text is not only an
+  // opinion), never for an uploaded file. It runs next to the searches and only the report shows it.
+  const lensApplies =
+    isSocialPost && unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl) && !opinionNotSearched && writtenQuery?.opinionOnly !== true;
+  const reverseImageWork: Promise<ReverseImageResult | null> = lensApplies ? reverseImageSearch(postImageUrl as string, deadline) : Promise.resolve(null);
   if (hasEvidenceQuery) {
     console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
   } else {
@@ -7080,7 +7161,7 @@ async function verifyClaimCascade(
   };
 
   // The media checks, started before the search, are done by now or finish here
-  const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads]);
+  const [mediaAnalysis, sensedAcoustic, postImagePrepared, , reverseImage] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads, reverseImageWork]);
   const videoSpeech = (await videoSpeechReady) ?? imageSpeech;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
@@ -7298,6 +7379,7 @@ async function verifyClaimCascade(
     modelFrameTimes,
     visualNotes,
     videoSpeech,
+    reverseImage,
     // An uploaded video sent with a claim presents the video as the post's media does
     postPresentsMedia: (isSocialPost && postHasMedia) || (isUploadedVideo && Boolean(userText)),
     // Who speaks in a video is checked for linked and uploaded videos alike
