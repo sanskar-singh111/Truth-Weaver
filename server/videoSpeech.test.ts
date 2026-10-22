@@ -803,3 +803,9 @@ test("an audio file's speech: lossless files up to 2 minutes, others up to 5", (
   assert.match(audioFileSkipReason({ durationSeconds: null, codec: "mp3", hasAudio: true }) ?? "", /length could not be read/);
   assert.match(audioFileSkipReason({ durationSeconds: 60, codec: null, hasAudio: false }) ?? "", /No audio stream/);
 });
+
+test("a claim no source speaks to names the media it was found in", () => {
+  assert.equal(noRelevantSourceReason(null), NO_SOURCE_IN_LIMIT);
+  assert.equal(noRelevantSourceReason(null, "audio file"), "No source found within this audio file's search limit.");
+  assert.equal(noRelevantSourceReason(null, "image"), "No source found within this image's search limit.");
+});

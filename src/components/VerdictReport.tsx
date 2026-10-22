@@ -1179,7 +1179,7 @@ Takeaway: ${ov.takeaway}`;
 
               </div>
 
-              {videoClaims.length > 0 && result.video_speech?.from !== "image" && (
+              {videoClaims.length > 0 && (result.video_speech?.from ?? "video") === "video" && (
                 <div className="md:col-span-12">
                   <ClaimTimeline
                     claims={videoClaims}

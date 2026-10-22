@@ -3639,7 +3639,9 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
       claim.search = {
         status: "skipped",
         query: claim.query,
-        reason: refused ?? `No search of its own: the video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to more important topics. It is judged against every source found for the video.`,
+        reason:
+          refused ??
+          `No search of its own: the ${mediaNoun(speech.from)}'s ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to more important topics. It is judged against every source found for the ${mediaNoun(speech.from)}.`,
         results: 0,
         added: 0,
       };
@@ -6380,7 +6382,7 @@ async function verifyClaimCascade(
     cleanClaim = `Verification of linked resource: ${detectedUrl}`;
   } else if (!cleanClaim && isMedia) {
     const isVideo = mediaMime?.startsWith("video/");
-    cleanClaim = `Uploaded ${isVideo ? "video" : "image"} file "${fileName || "media"}" (no text claim provided)`;
+    cleanClaim = `Uploaded ${isVideo ? "video" : mediaMime?.startsWith("audio/") ? "audio" : "image"} file "${fileName || "media"}" (no text claim provided)`;
     claimIsPlaceholder = true;
   } else if (!cleanClaim) {
     cleanClaim = "Unspecified claim";

@@ -280,11 +280,11 @@ export interface ThinSourceCheck {
  * fewer of the video's sources than were found, that it could read only some of them (the
  * others may have spoken to the claim); otherwise NO_SOURCE_IN_LIMIT.
  */
-export function noRelevantSourceReason(coverage?: SourceCoverage | null): string {
+export function noRelevantSourceReason(coverage?: SourceCoverage | null, media: string = "video"): string {
   if (coverage && coverage.found > coverage.given) {
     return `Sources were found, but ${coverage.reader} could read only ${coverage.given} of the ${coverage.found}.`;
   }
-  return NO_SOURCE_IN_LIMIT;
+  return media === "video" ? NO_SOURCE_IN_LIMIT : NO_SOURCE_IN_LIMIT.replace("this video's", `this ${media}'s`);
 }
 const CLAIM_MAX_CHARS = 300;
 const CLAIM_QUERY_MAX_CHARS = 160;
@@ -681,7 +681,7 @@ export function applyVideoClaimAnswers(
     claim.relevant_sources = [...new Set<number>([...listed, ...cited])].filter(usable).sort((a, b) => a - b);
     if (claim.relevant_sources.length === 0) {
       // Nothing the model was given speaks to it: Unverified, whatever the model said
-      const why = noRelevantSourceReason(coverage);
+      const why = noRelevantSourceReason(coverage, media);
       claim.verdict_note = verdict !== "Unverified" ? `The model rated this claim "${verdict}" without a numbered source that is not social media. ${why}` : why;
       claim.verdict = "Unverified";
     } else if (verdict && DECISIVE_VERDICTS.includes(verdict) && !cited.some(usable)) {
