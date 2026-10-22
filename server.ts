@@ -84,6 +84,7 @@ import {
   scriptOf,
   shouldRetranscribeAsHindi,
   speechSkipReason,
+  audioFileSkipReason,
   transcriptForModel,
   mediaNoun,
   CLAIM_PICKER_INPUT_MAX_CHARS,
@@ -1944,6 +1945,33 @@ async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
   }
 }
 
+/** An uploaded audio file's length and audio codec, read by ffprobe; null when it cannot be read */
+async function probeAudioFile(filePath: string): Promise<{ duration_seconds: number | null; has_audio: boolean; audio_codec: string | null } | null> {
+  if (!FFPROBE_BIN) {
+    console.log("[Media] ffprobe not found; the audio file's length is not known.");
+    return null;
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      FFPROBE_BIN,
+      ["-v", "error", ...ffmpegInputArgs(filePath), "-print_format", "json", "-show_format", "-show_streams", filePath],
+      { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    const info = JSON.parse(stdout);
+    const streams: any[] = Array.isArray(info.streams) ? info.streams : [];
+    const audio = streams.find((s) => s.codec_type === "audio");
+    const duration = Number(info.format?.duration ?? audio?.duration);
+    return {
+      duration_seconds: Number.isFinite(duration) && duration > 0 ? Number(duration.toFixed(2)) : null,
+      has_audio: Boolean(audio),
+      audio_codec: typeof audio?.codec_name === "string" ? audio.codec_name : null,
+    };
+  } catch (e: any) {
+    console.warn(`[Media] ffprobe failed on the uploaded audio file: ${e.message}`);
+    return null;
+  }
+}
+
 // A plain reason for an HTTP status that means the sensor cannot be used with this server's
 // account at all (key refused, no credits, access denied), or null for any other status.
 // Such a sensor is reported as unavailable, not as a sensor error.
@@ -2413,7 +2441,7 @@ async function sightengineCheckImage(
 // Media to check: a file the user uploaded, or media a post or link points to
 type MediaSource =
   // speech: for an uploaded video whose speech is to be checked (see runSpeechStage)
-  | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean; speech?: SpeechRequest }
+  | { kind: "upload"; buffer: Buffer; mime?: string; fileName?: string; isVideo: boolean; isAudio?: boolean; speech?: SpeechRequest }
   // download: the linked image's download, when it was already started for another use
   | {
       kind: "url";
@@ -2801,6 +2829,8 @@ interface DownloadedVideo {
   // The request's temp directory, removed when the media checks end
   dir: string;
   durationSeconds: number;
+  // An uploaded audio file, not a video: its own length limits apply (see audioFileSkipReason)
+  audioFile?: boolean;
 }
 
 interface SpeechStage {
@@ -2868,12 +2898,12 @@ let firstGroqAudioLimitsLogged = false;
  * Why the speech cannot be transcribed on this request before anything is downloaded, or null
  * when it can: no Groq key, or Groq's speech model is cooling down after a 429.
  */
-function transcriptionUnavailableReason(): string | null {
-  if (!groqPool.hasKeys()) return "No Groq key is set on this server, so the video's speech was not transcribed.";
+function transcriptionUnavailableReason(noun: string = "video"): string | null {
+  if (!groqPool.hasKeys()) return `No Groq key is set on this server, so the ${noun}'s speech was not transcribed.`;
   const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", TRANSCRIBE_MODEL, i));
   if (keyIdx === -1) {
     const cooling = activeCooldown("groq", TRANSCRIBE_MODEL, 0);
-    return `Groq's speech model is resting after a rate limit${cooling ? ` (${cooling.secondsLeft}s left)` : ""}, so the video's speech was not transcribed.`;
+    return `Groq's speech model is resting after a rate limit${cooling ? ` (${cooling.secondsLeft}s left)` : ""}, so the ${noun}'s speech was not transcribed.`;
   }
   return null;
 }
@@ -3061,6 +3091,11 @@ The text was read from the image by a machine and may have errors. Each line sta
 - "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted it, unless the claim is about that person.
 - When the text has no check-worthy factual claim, "claims" is [].`;
 
+// The picker's instruction for an audio file's speech: the video one, with the audio file named
+const AUDIO_CLAIM_PICKER_INSTRUCTION = CLAIM_PICKER_INSTRUCTION.replace("in a video's speech", "in an audio file's speech")
+  .replace("the ones the video's message rests on", "the ones the audio file's message rests on")
+  .replace("the account that posted the video", "the account that posted the audio file");
+
 /**
  * Picks up to VIDEO_CLAIMS_MAX check-worthy claims from the transcript on `stage.result` and puts
  * them there. The post's text and month are context only. A failure leaves the claims empty and
@@ -3079,7 +3114,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   stage.step = "picking the claims";
   const startedAt = Date.now();
   // An image's text: the lines with their roles, and who says what in it added in code
-  const instruction = from === "image" ? IMAGE_CLAIM_PICKER_INSTRUCTION : CLAIM_PICKER_INSTRUCTION;
+  const instruction = from === "image" ? IMAGE_CLAIM_PICKER_INSTRUCTION : from === "audio" ? AUDIO_CLAIM_PICKER_INSTRUCTION : CLAIM_PICKER_INSTRUCTION;
   const input =
     from === "image"
       ? `Text read in the image:\n${imageTextForModel(segments, CLAIM_PICKER_INPUT_MAX_CHARS)}`
@@ -3547,9 +3582,11 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
     return speech;
   };
   const work = (async () => {
-    const probe = await probeVideoFile(video.path);
-    result.video_seconds = probe?.duration_seconds ?? video.durationSeconds;
-    const skip = speechSkipReason({ durationSeconds: result.video_seconds, hasAudio: probe?.has_audio ?? null });
+    const probe = video.audioFile ? await probeAudioFile(video.path) : await probeVideoFile(video.path);
+    result.video_seconds = probe?.duration_seconds ?? (video.audioFile ? null : video.durationSeconds);
+    const skip = video.audioFile
+      ? audioFileSkipReason({ durationSeconds: result.video_seconds, codec: probe?.audio_codec ?? null, hasAudio: probe?.has_audio ?? null })
+      : speechSkipReason({ durationSeconds: result.video_seconds, hasAudio: probe?.has_audio ?? null });
     if (skip) {
       result.status = "skipped";
       result.reason = skip;
@@ -3559,7 +3596,7 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
     const audio = await extractAudioTrack(video.path, probe?.audio_codec ?? null, video.dir, stage.signal);
     if ("error" in audio) {
       result.status = "failed";
-      result.reason = `The audio could not be cut out of the video (${audio.error}).`;
+      result.reason = `The audio could not be cut out of the ${video.audioFile ? "file" : "video"} (${audio.error}).`;
       return;
     }
     result.audio = { codec: probe?.audio_codec ?? null, bytes: audio.bytes, copied: audio.copied, seconds: Number(secondsSince(audioStartedAt)) };
@@ -3592,6 +3629,20 @@ async function runSpeechStage(request: SpeechRequest, video: DownloadedVideo, st
   }
 }
 
+// The extension an uploaded audio file is written with, by its type (see server/mediaType.ts)
+const AUDIO_FILE_EXTENSIONS: Record<string, string> = {
+  "audio/mpeg": ".mp3",
+  "audio/mp4": ".m4a",
+  "audio/x-m4a": ".m4a",
+  "audio/aac": ".aac",
+  "audio/wav": ".wav",
+  "audio/x-wav": ".wav",
+  "audio/ogg": ".ogg",
+  "audio/flac": ".flac",
+  "audio/aiff": ".aiff",
+  "audio/x-aiff": ".aiff",
+};
+
 /**
  * Checks one piece of media with Sightengine, whether it was uploaded or linked: the image
  * itself, or frames sampled from the video. For an upload it also returns what can be read
@@ -3604,7 +3655,28 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
   const deadlineAt = Date.now() + MEDIA_SENSOR_BUDGET_MS;
   let analysis: MediaAnalysis;
   try {
-    if (source.kind === "upload" && !source.isVideo) {
+    if (source.kind === "upload" && source.isAudio) {
+      // An audio file: no image or frame for Sightengine. When its speech is to be checked, it is
+      // written to a temp file for ffprobe and ffmpeg, removed when the stage ends.
+      const visual = visualNotMeasured("Not checked (audio file)", { detail: "Sightengine checks images and video frames; this is an audio file." });
+      const speech = source.speech;
+      if (speech) {
+        const extension = AUDIO_FILE_EXTENSIONS[source.mime ?? ""] ?? ".bin";
+        const done = await withTempDir(async (dir) => {
+          const audioPath = path.join(dir, `upload${extension}`);
+          await fs.promises.writeFile(audioPath, source.buffer);
+          const begun = emptySpeech("done", null, SPEECH_STAGE_BUDGET_MS / 1000);
+          begun.from = "audio";
+          return runSpeechStage(speech, { path: audioPath, dir, durationSeconds: 0, audioFile: true }, Date.now(), begun);
+        }).catch((err: any) => {
+          const failed = emptySpeech("failed", `The speech check did not run (${clipText(String(err?.message || err), 160)}).`, SPEECH_STAGE_BUDGET_MS / 1000);
+          failed.from = "audio";
+          return failed;
+        });
+        speech.done(done);
+      }
+      analysis = { visual, probe: null, imageMetadata: null };
+    } else if (source.kind === "upload" && !source.isVideo) {
       analysis = await checkImageBytes(source.buffer, source.mime, deadlineAt, usage);
     } else if (source.kind === "upload") {
       // The upload is written to a temp file because ffprobe and ffmpeg read from disk. The file
@@ -6244,6 +6316,8 @@ async function verifyClaimCascade(
   const isUploadedVideo = Boolean(
     mediaBuffer && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
   );
+  // An uploaded audio file: its speech is checked as an uploaded video's is, with no frames
+  const isUploadedAudio = Boolean(mediaBuffer) && !isUploadedVideo && Boolean(mediaMime?.startsWith("audio/"));
   // The first image of a linked post, for the answering models that accept images and for the
   // visual notes. It is downloaded once: when Sightengine checks that same image, it is given
   // this download.
@@ -6255,13 +6329,15 @@ async function verifyClaimCascade(
   // videoSpeechReady.
   const speechApplies =
     (willWriteQuery && isSocialPost && !mediaBuffer && linkedIsVideo && Boolean(targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl))) ||
-    isUploadedVideo;
+    isUploadedVideo ||
+    isUploadedAudio;
+  const speechFrom: ClaimMedia = isUploadedAudio ? "audio" : "video";
   // Without a usable Groq key nothing is downloaded for it, and the report says why
-  const speechUnavailable = speechApplies ? transcriptionUnavailableReason() : null;
+  const speechUnavailable = speechApplies ? transcriptionUnavailableReason(mediaNoun(speechFrom)) : null;
   const checkSpeech = speechApplies && !speechUnavailable;
   let handOverSpeech: (speech: VideoSpeech | null) => void = () => {};
   const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
-  if (speechUnavailable) handOverSpeech(emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000));
+  if (speechUnavailable) handOverSpeech({ ...emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000), from: speechFrom });
   else if (!checkSpeech) handOverSpeech(null);
   // The frames cut at the video's claims, for the visual notes; set while the stage runs. Their
   // thumbnails are made while the notes are written, and are on the claims once this settles.
@@ -6272,7 +6348,9 @@ async function verifyClaimCascade(
         run: async (video, audio, stage) => {
           await transcribeAudio(audio, stage);
           if (stage.result.status === "failed") return;
-          await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? userText, postedMonth: postedMonthYear(unfurled?.publishedDate) });
+          await pickVideoClaims(stage, { text: unfurled?.verbatimContent ?? userText, postedMonth: postedMonthYear(unfurled?.publishedDate) }, speechFrom);
+          // An audio file has no frames to cut
+          if (video.audioFile) return;
           const frames = await cutClaimFrames(video, stage);
           if (!stage.signal.aborted) {
             claimFrames = frames;
@@ -6283,7 +6361,7 @@ async function verifyClaimCascade(
       }
     : undefined;
   const mediaSource: MediaSource | null = mediaBuffer
-    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo, speech: speechRequest }
+    ? { kind: "upload", buffer: mediaBuffer, mime: mediaMime, fileName, isVideo: isUploadedVideo, isAudio: isUploadedAudio, speech: speechRequest }
     : targetForensicMediaUrl && /^https?:\/\//i.test(targetForensicMediaUrl)
     ? {
         kind: "url",

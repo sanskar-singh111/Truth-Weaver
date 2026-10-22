@@ -29,6 +29,7 @@ import {
   scriptOf,
   shouldRetranscribeAsHindi,
   speechSkipReason,
+  audioFileSkipReason,
   transcriptForModel,
   unclearNumbers,
   type VideoClaim,
@@ -788,4 +789,17 @@ test("readPickedClaims numbers a claim that charges someone ahead of plain facts
   assert.deepEqual(claims.map((c) => [c.id, c.segment]), [["V1", 1], ["V2", 0], ["V3", 2]]);
   // Topic groups follow the new order
   assert.deepEqual(claims.map((c) => c.group), [1, 2, 3]);
+});
+
+test("an audio file's speech: lossless files up to 2 minutes, others up to 5", () => {
+  // A WAV, AIFF or FLAC file over 2 minutes is not re-encoded, and the reason says so
+  assert.match(audioFileSkipReason({ durationSeconds: 121, codec: "pcm_s16le", hasAudio: true }) ?? "", /WAV or AIFF file is 2:01 long.*not re-encoded.*MP3 and M4A files are checked up to 5:00/);
+  assert.match(audioFileSkipReason({ durationSeconds: 150, codec: "flac", hasAudio: true }) ?? "", /The FLAC file is 2:30 long/);
+  assert.equal(audioFileSkipReason({ durationSeconds: 120, codec: "pcm_s16be", hasAudio: true }), null);
+  // MP3 and M4A keep the 5-minute limit
+  assert.equal(audioFileSkipReason({ durationSeconds: 299, codec: "mp3", hasAudio: true }), null);
+  assert.equal(audioFileSkipReason({ durationSeconds: 240, codec: "aac", hasAudio: true }), null);
+  assert.match(audioFileSkipReason({ durationSeconds: 301, codec: "mp3", hasAudio: true }) ?? "", /5:01 long, over the 5:00 limit/);
+  assert.match(audioFileSkipReason({ durationSeconds: null, codec: "mp3", hasAudio: true }) ?? "", /length could not be read/);
+  assert.match(audioFileSkipReason({ durationSeconds: 60, codec: null, hasAudio: false }) ?? "", /No audio stream/);
 });

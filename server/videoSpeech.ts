@@ -90,6 +90,42 @@ export function speechSkipReason(video: { durationSeconds: number | null; hasAud
   return null;
 }
 
+// An uploaded audio file's speech is checked up to SPEECH_MAX_VIDEO_SECONDS, except a lossless
+// file (WAV, AIFF or FLAC): its whole track is re-encoded (or sent at its full size), which takes
+// too long on a small server's CPU and can pass Groq's 25 MB limit, so it is checked only up to
+// this length
+export const SPEECH_MAX_LOSSLESS_AUDIO_SECONDS = 2 * 60;
+
+/** A lossless audio codec as ffprobe names it, by the file type it comes in; null for any other */
+function losslessAudioKind(codec: string | null | undefined): string | null {
+  const name = (codec ?? "").toLowerCase();
+  if (name.startsWith("pcm_")) return "WAV or AIFF";
+  if (name === "flac") return "FLAC";
+  if (name === "alac") return "ALAC";
+  return null;
+}
+
+/**
+ * Why an uploaded audio file's speech is not checked, or null when it is: a length not known,
+ * over SPEECH_MAX_LOSSLESS_AUDIO_SECONDS for a lossless file (whose track is not re-encoded
+ * then), over SPEECH_MAX_VIDEO_SECONDS for any other, or no audio stream.
+ */
+export function audioFileSkipReason(audio: { durationSeconds: number | null; codec: string | null; hasAudio: boolean | null }): string | null {
+  if (audio.hasAudio === false) return "No audio stream could be read in the file, so there is no speech to check.";
+  if (audio.durationSeconds === null) return "The audio file's length could not be read, so its speech was not checked.";
+  const lossless = losslessAudioKind(audio.codec);
+  if (lossless && audio.durationSeconds > SPEECH_MAX_LOSSLESS_AUDIO_SECONDS) {
+    return (
+      `The ${lossless} file is ${formatClock(audio.durationSeconds)} long. A ${lossless} file over ${formatClock(SPEECH_MAX_LOSSLESS_AUDIO_SECONDS)} is not re-encoded ` +
+      `for transcription on this server (it takes too long on its small CPU), so its speech was not checked. MP3 and M4A files are checked up to ${formatClock(SPEECH_MAX_VIDEO_SECONDS)}.`
+    );
+  }
+  if (audio.durationSeconds > SPEECH_MAX_VIDEO_SECONDS) {
+    return `The audio file is ${formatClock(audio.durationSeconds)} long, over the ${formatClock(SPEECH_MAX_VIDEO_SECONDS)} limit, so its speech was not checked.`;
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------------------
 // Transcript (Groq speech-to-text)
 // ------------------------------------------------------------------------------

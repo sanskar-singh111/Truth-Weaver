@@ -61,6 +61,8 @@ const PROVIDERS: Provider[] = [
         When Gemini does not answer: the same text as above (your claim, the text read from a link, the sources and
         readings, and a video&apos;s claims with their transcript lines and on-screen text). For a social post&apos;s
         linked video, and for a video you upload, of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
+        (and so is an audio file you upload: an MP3, M4A, AAC or OGG file of up to five minutes, or a WAV, AIFF or FLAC
+        file of up to two minutes, re-encoded to 16 kHz mono FLAC when its format needs it; a longer one is not sent)
         (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
         the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to 15 factual claims from it. For an image you
         upload with no claim, the lines of text read in it (see Google Gemini API) are sent to that model to pick
@@ -124,7 +126,7 @@ const PROVIDERS: Provider[] = [
         outlet, that neutral query (or the claim&apos;s own query) as a news search, with a date range taken from
         the post or the claim, or the last 12 months. For a social post with an image or video, also the
         post&apos;s own first 15 words (links, @handles and hashtags taken out) with &ldquo;fact check&rdquo;
-        added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, up to four more
+        added, as a search of fact-checkers&apos; sites only. For a video or an audio file whose speech is checked, up to four more
         searches: a query for each topic the claims picked from its machine transcript are grouped under, most
         important first, then, with any search left, the
         headline and outlet of an article shown on screen, as read from a frame. For an image you upload with no
@@ -161,7 +163,7 @@ const PROVIDERS: Provider[] = [
       <>
         To look up published fact-checks, at most two queries: the model-written neutral version of the search
         query (or, without one, the search query made from your claim or the text read from your link), and a
-        short query of the names in it. For a video whose speech is checked, also one query for each claim picked
+        short query of the names in it. For a video or an audio file whose speech is checked, also one query for each claim picked
         from its machine transcript (up to 15): the claim&apos;s search query without its numbers. The same for the
         claims picked from the text of an image you upload with no claim.
       </>
