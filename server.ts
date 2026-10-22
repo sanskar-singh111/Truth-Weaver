@@ -4548,12 +4548,12 @@ function formatVerificationResponse(
           reportedVerdict.takeaway,
         ].filter((t) => t !== NOT_PROVIDED);
   // What the model says is missing and would change the verdict: 2 to 4 lines, or null when it
-  // gave fewer (the report then says it was not given)
+  // gave fewer (the report then says it was not given) and for a media check, which has no verdict
   const couldChange = (Array.isArray(data.what_could_change) ? data.what_could_change : [])
     .filter((line: unknown): line is string => typeof line === "string" && line.trim().length > 0)
     .map((line: string) => clipText(line.trim(), 240))
     .slice(0, 4);
-  data.what_could_change = extras.answeredBy && couldChange.length >= 2 ? couldChange : null;
+  data.what_could_change = extras.answeredBy && !mediaCheckOnly && couldChange.length >= 2 ? couldChange : null;
   if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
