@@ -85,6 +85,8 @@ import {
   shouldRetranscribeAsHindi,
   speechSkipReason,
   transcriptForModel,
+  mediaNoun,
+  CLAIM_PICKER_INPUT_MAX_CHARS,
   VIDEO_CLAIMS_MAX,
   SPEECH_MAX_VIDEO_SECONDS,
   SHOWN_ARTICLE_NOT_FOUND,
@@ -105,7 +107,10 @@ import {
   type VideoClaim,
   type GroqLimits,
   type VideoSpeech,
+  type ClaimMedia,
+  type TranscriptSegment,
 } from "./server/videoSpeech";
+import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
 
@@ -3035,33 +3040,58 @@ The transcript is machine-made and may have errors. Each line starts with its nu
 - "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted the video, unless the claim is about that person.
 - When the transcript has no check-worthy factual claim, "claims" is [].`;
 
+// The picker's instruction for the text read in an uploaded image (see server/imageText.ts). Who
+// posted a post in the image, and a fact-check card's rating, are claims made in code (see
+// whoSaysWhatClaims), so the picker is told to leave them out.
+const IMAGE_CLAIM_PICKER_INSTRUCTION = `You pick the factual claims in the text of an image that a fact-checker would check. Reply with one JSON object and nothing else, in this form:
+{"claims": [{"segment": <line number>, "quote": "<words from that line>", "claim": "<the claim>", "topic": "<topic>", "names": [{"name": "<a name in the claim>", "written": "<as the text writes it>"}], "kind": "fact" | "footage", "query": "<search query>"}]}
+
+The text was read from the image by a machine and may have errors. Each line starts with its number in brackets, then what the line is in parentheses (the post's text, a headline, a caption, a fact-check card's parts...).
+- Pick every check-worthy factual claim, at most ${VIDEO_CLAIMS_MAX}, ranked by importance, the most important first: specific statements of fact about the world, such as numbers, events, dates, records, laws, or what a named person or organisation did or said. The most important are the ones the image's message rests on.
+- Who posted a post shown in the image, and the rating on a fact-check card, are checked separately: do not pick them. Do pick the factual claims in the post's own text, and the claim a fact-check card rates.
+- Never an opinion, a value judgement, a prediction, a joke, a question, a slogan, an insult, or the writer's own feelings or plans. Never a button, a menu or a count of likes or views.
+- "segment": the number in brackets at the start of the line the claim is in (the first line is [0]).
+- "quote": the words of that line the claim comes from, copied exactly as the text writes them, in its own script, at most 20 words. Copy them character for character.
+- "topic": the subject the claim is about, in 1 to 4 English words. Claims about the same event, person, scheme or figure share one topic, written the same way each time.
+- "claim": the claim as one self-contained English sentence of at most 30 words. Spell out what "he", "she", "this" or "here" refer to when the text makes it clear. Do not add any fact the text does not state.
+- Write every name in "claim" as the text writes it, in English letters: a short form stays a short form, and a title stays the title that was written. Never expand, translate into another title, or guess what a short form stands for.
+- Keep every number exactly as it is written, in its own units: "9 lakh crore" stays "9 lakh crore". Never convert a number to other units, never round it, and never work one out.
+- "names": every place, person and organisation the claim names, each with "written": that name copied exactly as the text writes it, in its own script. Write no "it", "its", "they" or "he" in a claim: say who or what is meant, or leave the claim out.
+- "kind": "footage" when the claim says what the image or photo shows, a caption or post text that presents the picture as showing an event included ("this photo shows...", "floods in the city today" over a photo); otherwise "fact".
+- "query": an English web search query of at most 12 words that would find reporting on that claim: the names and the core fact. Leave out the name and handle of the account that posted it, unless the claim is about that person.
+- When the text has no check-worthy factual claim, "claims" is [].`;
+
 /**
  * Picks up to VIDEO_CLAIMS_MAX check-worthy claims from the transcript on `stage.result` and puts
  * them there. The post's text and month are context only. A failure leaves the claims empty and
  * says why in the result's reason; the stage still counts as done.
  */
-async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedMonth: string | null }): Promise<void> {
+async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedMonth: string | null }, from: ClaimMedia = "video"): Promise<void> {
   const result = stage.result;
   const segments = result.transcript?.segments ?? [];
   if (segments.length === 0) return;
+  const tag = from === "image" ? "[Image]" : "[Speech]";
   if (claimsTheBudgetCanSearch() === 0) {
     result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused() ?? "No search provider is configured."}`;
-    console.warn(`[Speech] ${result.reason}`);
+    console.warn(`${tag} ${result.reason}`);
     return;
   }
   stage.step = "picking the claims";
   const startedAt = Date.now();
+  // An image's text: the lines with their roles, and who says what in it added in code
+  const instruction = from === "image" ? IMAGE_CLAIM_PICKER_INSTRUCTION : CLAIM_PICKER_INSTRUCTION;
   const input =
-    `Post text (context only): "${clipText(post.text, 400)}"\n` +
-    `Posted: ${post.postedMonth ?? "not known"}\n` +
-    `Transcript:\n${transcriptForModel(segments)}`;
+    from === "image"
+      ? `Text read in the image:\n${imageTextForModel(segments, CLAIM_PICKER_INPUT_MAX_CHARS)}`
+      : `Post text (context only): "${clipText(post.text, 400)}"\n` + `Posted: ${post.postedMonth ?? "not known"}\n` + `Transcript:\n${transcriptForModel(segments)}`;
+  const withCodeClaims = (claims: VideoClaim[]) => (from === "image" ? withWhoSaysWhat(claims, segments, claimsTheBudgetCanSearch()) : claims);
   const failures: string[] = [];
   // The output room Groq's per-minute token limit leaves after the prompt
-  const room = Math.min(CLAIM_PICKER_MAX_TOKENS, GROQ_TPM_LIMIT - estimateTokens(CLAIM_PICKER_INSTRUCTION + input) - GROQ_TOKEN_MARGIN);
+  const room = Math.min(CLAIM_PICKER_MAX_TOKENS, GROQ_TPM_LIMIT - estimateTokens(instruction + input) - GROQ_TOKEN_MARGIN);
   const tries = room >= CLAIM_PICKER_MIN_TOKENS ? [false, true] : [true];
   if (room < CLAIM_PICKER_MIN_TOKENS) {
     failures.push(`Groq not asked: its ${GROQ_TPM_LIMIT} tokens a minute leave ${Math.max(0, room)} for the answer after this transcript`);
-    console.log(`[Speech] Claim picker: ${failures[0]}; Gemini's lite model is asked.`);
+    console.log(`${tag} Claim picker: ${failures[0]}; Gemini's lite model is asked.`);
   }
   for (const skipGroq of tries) {
     const timeoutMs = Math.min(CLAIM_PICKER_TIMEOUT_MS, stage.deadlineAt - Date.now());
@@ -3069,7 +3099,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push("no time left");
       break;
     }
-    const answer = await askQuickModel(CLAIM_PICKER_INSTRUCTION, input, {
+    const answer = await askQuickModel(instruction, input, {
       maxTokens: Math.max(CLAIM_PICKER_MIN_TOKENS, room),
       json: true,
       timeoutMs,
@@ -3087,7 +3117,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    result.claims = readPickedClaims(parsed, segments, claimsTheBudgetCanSearch());
+    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsTheBudgetCanSearch()));
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
     // The first transcript's lines, those it left out included (see unclearNumbers)
     const first = result.transcript?.first_pass ?? null;
@@ -3110,13 +3140,20 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       );
     }
     console.log(
-      `[Speech] Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
-        (result.claims.map((c) => `${c.id} (group ${c.group} "${c.topic}") at ${c.start.toFixed(1)}s "${clipText(c.claim, 90)}" -> query "${c.query}"`).join(" | ") || "none")
+      `${tag} Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
+        (result.claims
+          .map((c) => `${c.id} (group ${c.group} "${c.topic}"${c.kind !== "fact" ? `, ${c.kind}` : ""}) ${from === "image" ? `in ${imageLinePlace(segments[c.segment], c.segment)}` : `at ${c.start.toFixed(1)}s`} "${clipText(c.claim, 90)}" -> query "${c.query}"`)
+          .join(" | ") || "none")
     );
     return;
   }
-  console.warn(`[Speech] No claims picked: ${failures.join("; ")}.`);
-  result.reason = `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
+  console.warn(`${tag} No claims picked: ${failures.join("; ")}.`);
+  // Who says what in an image does not need the picker
+  result.claims = withCodeClaims([]);
+  result.reason =
+    from === "image"
+      ? `The image's text was read, but no model could pick its claims (${clipText(failures.join("; "), 200)}).${result.claims.length > 0 ? " Only who says what in it is checked." : ""}`
+      : `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
 }
 
 // The claim frames stop being cut this long before the stage's limit, so that the stage ends
@@ -3139,6 +3176,44 @@ const VIDEO_LAYOUT_KEEP_MS = 10 * 60_000;
  * its packets without decoding them; null when ffprobe is missing or fails. Never called for a
  * linked video read through the relay: listing its packets would download all of it.
  */
+// Longest the claims in an uploaded image's text may take to pick, once the text is read
+const IMAGE_CLAIMS_BUDGET_MS = 15_000;
+
+/**
+ * The claims in the text read from an uploaded image sent with no claim (see
+ * VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION), in the form a video's claims take: the text, line by
+ * line, stands as the transcript, the claim picker picks its claims, and who says what in it is
+ * added in code (see server/imageText.ts). Never throws.
+ */
+async function claimsInImageText(notes: VisualNotes | null): Promise<VideoSpeech> {
+  const startedAt = Date.now();
+  const result = emptySpeech("done", null, IMAGE_CLAIMS_BUDGET_MS / 1000);
+  result.from = "image";
+  if (!notes || notes.status !== "made") {
+    result.status = "failed";
+    result.reason = `The image's text was not read (${notes?.error ?? "no notes were asked for"}), so its claims were not checked.`;
+    console.warn(`[Image] ${result.reason}`);
+    return result;
+  }
+  if (notes.text_lines.length === 0) {
+    result.reason = "No text could be read in the image, so there are no claims in it to check.";
+    console.log(`[Image] ${result.reason}`);
+    return result;
+  }
+  result.transcript = { model: `${notes.provider} ${notes.model}`, language: null, segments: notes.text_lines, dropped_segments: 0, seconds: notes.seconds ?? 0 };
+  console.log(`[Image] ${notes.text_lines.length} line(s) of text read in the image: ${notes.text_lines.map((l, i) => `[${i}] ${l.role} "${clipText(l.text, 60)}"`).join(" | ")}`);
+  const stage: SpeechStage = { signal: new AbortController().signal, deadlineAt: startedAt + IMAGE_CLAIMS_BUDGET_MS, step: "picking the claims", result };
+  try {
+    await pickVideoClaims(stage, { text: "", postedMonth: null }, "image");
+  } catch (err: any) {
+    result.status = "failed";
+    result.reason = `The image's claims could not be picked: ${clipText(String(err?.message || err), 200)}`;
+    console.warn(`[Image] ${result.reason}`);
+  }
+  result.seconds = Number(secondsSince(startedAt));
+  return result;
+}
+
 function videoLayoutOf(file: string): Promise<VideoLayout | null> {
   const known = videoLayouts.get(file);
   if (known) return known;
@@ -4126,7 +4201,7 @@ function formatVerificationResponse(
     };
     const givenTexts = extras.evidenceGiven?.given_texts ?? null;
     const givenText = givenTexts ? (n: number) => givenTexts[n] ?? null : null;
-    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage, thin, givenText) : [];
+    videoVerdicts = extras.answeredBy && !mediaCheckOnly ? applyVideoClaimAnswers(data.video_claims, ratedClaims, citations, sourceFor, coverage, thin, givenText, mediaNoun(speech?.from)) : [];
     if (extras.answeredBy && !mediaCheckOnly) {
       for (const claim of speech.claims.slice(asked)) {
         claim.verdict_note = `Not rated: ${extras.answeredBy} answered this report, and its token limit leaves room to rate the ${asked} most important claims only.`;
@@ -4176,7 +4251,7 @@ function formatVerificationResponse(
         reason: isMostlyDevanagari(extras.claimText ?? "")
           ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${rankedList}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
           : noText
-          ? `No text was sent with this video, so its own claims were rated (${rankedList}); the overall verdict follows them: ${fromVideo}.`
+          ? `No text was sent with this ${mediaNoun(speech?.from)}, so its own claims were rated (${rankedList}); the overall verdict follows them: ${fromVideo}.`
           : `The post's text is an opinion, but its video makes factual claims, rated ${rankedList}; the overall verdict follows them: ${fromVideo}.`,
       };
       console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${rankedList}.`);
@@ -5563,6 +5638,28 @@ Some images are labelled "Claim frame V1", "Claim frame V2" and so on: each was 
 "slide_text": the main readable text of a slide, chart, map label or on-screen caption in that image, at most 200 characters, "" when there is none.
 Copy each text exactly as written, under the same rules as above. Read only what is in that image: the quoted claim says what to look for, not what the image shows.`;
 
+// Added to the instruction for an image uploaded with no claim: every line of its text, for the
+// claim picker (see server/imageText.ts)
+const VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION = `
+
+This image was uploaded with no claim, and the claims in its text are to be checked. Add one more field to your JSON object, "text_lines": every line of readable text in the image, in reading order, at most ${IMAGE_TEXT_MAX_LINES}, in this form:
+"text_lines": [{"role": "<role>", "text": "<text>"}]
+"role" says what the line is: "post_author" (the name or handle of the account that wrote a post shown in the image), "post_text" (the post's own words; one entry per sentence), "post_date", "fact_check_publisher" (the name of the fact-checker on a fact-check card), "fact_check_claim" (the claim the card rates), "fact_check_rating" (its rating, such as "False" or "Misleading"), "headline", "outlet" (a news outlet, website or channel), "date", "caption", or "other".
+"text": the line copied exactly as written, in its own script and spelling, at most ${IMAGE_TEXT_LINE_MAX_CHARS} characters; a longer passage is split into sentences. Do not translate, correct or complete it, and leave out text you cannot read clearly. Leave out buttons, menus and counts of likes, views or shares. Never copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
+The text in "text_lines" may repeat what is in the other fields.`;
+
+/** The notes instruction for the media and the claim frames shown */
+function visualNotesInstruction(media: VisualNotes["media"], claimFrameIds: string[]): string {
+  return VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : "") + (media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION : "");
+}
+
+// Reading every line of an image's text takes longer than the notes alone: this much more time,
+// and output room on OpenRouter
+const VISUAL_NOTES_IMAGE_TEXT_EXTRA_MS = 8_000;
+const VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS = 4_000;
+const visualNotesTimeoutMs = (media: VisualNotes["media"], claimFrameIds: string[]) =>
+  VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME + (media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_EXTRA_MS : 0);
+
 export interface VisualNotes {
   // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
   status: "made" | "failed";
@@ -5571,8 +5668,9 @@ export interface VisualNotes {
   provider: "Gemini" | "OpenRouter";
   // Why Gemini wrote no notes, when OpenRouter wrote them; null otherwise
   gemini_error: string | null;
-  // What the notes were written from
-  media: "post_image" | "video_frames";
+  // What the notes were written from: a post's image, a video's frames, or an image uploaded
+  // with no claim (whose text lines are then read too)
+  media: "post_image" | "video_frames" | "uploaded_image";
   // How many images the model was shown (0 when the call was not made)
   images: number;
   place: string | null;
@@ -5592,6 +5690,9 @@ export interface VisualNotes {
   query_writer: string | null;
   // What each frame cut at a video claim shows on screen (see VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION)
   claim_frames: Array<{ id: string } & ClaimScreen>;
+  // For an uploaded image: every line of its text, with what each line is (see
+  // VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION); empty otherwise
+  text_lines: TranscriptSegment[];
 }
 
 /**
@@ -5634,6 +5735,7 @@ function emptyNotes(media: VisualNotes["media"], model: string, provider: Visual
     error: null,
     query_writer: null,
     claim_frames: [],
+    text_lines: [],
   };
 }
 
@@ -5660,6 +5762,7 @@ function readNotesAnswer(notes: VisualNotes, text: string, claimFrameIds: string
   notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
   // The text on each claim frame, through the same filter
   notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
+  if (notes.media === "uploaded_image") notes.text_lines = readImageTextLines(parsed.text_lines);
   notes.status = "made";
   return true;
 }
@@ -5700,7 +5803,7 @@ async function writeVisualNotesWithGemini(
   }
   notes.images = images.length;
   const startedAt = Date.now();
-  const timeoutMs = VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME;
+  const timeoutMs = visualNotesTimeoutMs(media, claimFrameIds);
   try {
     const contents: any[] = [];
     for (const image of images) {
@@ -5713,7 +5816,7 @@ async function writeVisualNotesWithGemini(
       model: VISUAL_NOTES_MODEL,
       contents,
       config: {
-        systemInstruction: VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : ""),
+        systemInstruction: visualNotesInstruction(media, claimFrameIds),
         temperature: 0,
         responseMimeType: "application/json",
       },
@@ -5741,7 +5844,7 @@ async function writeVisualNotesWithOpenRouter(
   claimFrameIds: string[]
 ): Promise<VisualNotes> {
   const startedAt = Date.now();
-  const deadlineAt = startedAt + VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME;
+  const deadlineAt = startedAt + visualNotesTimeoutMs(media, claimFrameIds);
   const failures: string[] = [];
   let last = emptyNotes(media, VISUAL_NOTES_FALLBACK_MODELS[0], "OpenRouter");
   const content: any[] = images.flatMap((image) => [
@@ -5776,12 +5879,12 @@ async function writeVisualNotesWithOpenRouter(
         body: JSON.stringify({
           model,
           messages: [
-            { role: "system", content: VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : "") },
+            { role: "system", content: visualNotesInstruction(media, claimFrameIds) },
             { role: "user", content },
           ],
           temperature: 0,
           response_format: { type: "json_object" },
-          max_tokens: VISUAL_NOTES_FALLBACK_MAX_TOKENS,
+          max_tokens: media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -5852,7 +5955,7 @@ async function visualNotesForPost(
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
   let claimFrames: ClaimFrame[] = [];
-  const what = media === "video_frames" ? "the video's frames" : "the post's image";
+  const what = media === "video_frames" ? "the video's frames" : media === "uploaded_image" ? "the uploaded image" : "the post's image";
   let images: Array<{ buffer: Buffer; mime: string; label: string }>;
   try {
     if (media === "video_frames") {
@@ -5877,7 +5980,7 @@ async function visualNotesForPost(
       if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
       if (!image) return logNotes(failed(`${what} was not downloaded`));
       if ("error" in image) return logNotes(failed(`${what} could not be prepared (${image.error})`));
-      images = [{ buffer: image.buffer, mime: image.mime, label: "The post's image:" }];
+      images = [{ buffer: image.buffer, mime: image.mime, label: media === "uploaded_image" ? "The uploaded image:" : "The post's image:" }];
     }
   } finally {
     clearTimeout(timer);
@@ -5905,7 +6008,7 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
-  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : "the post's image";
+  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : "the post's image";
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else console.warn(`[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). The query is written without them.`);
   return notes;
@@ -6203,6 +6306,10 @@ async function verifyClaimCascade(
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
     : Promise.resolve(null);
+  // An image uploaded with no claim and no link: the claims in its own text are checked (see
+  // claimsInImageText). Its text is read with the visual notes.
+  const imageClaimsApply = Boolean(mediaBuffer) && Boolean(mediaMime?.startsWith("image/")) && !rawInput && !detectedUrl;
+  const uploadImageWork: Promise<ModelImage | { error: string } | null> = imageClaimsApply && mediaBuffer ? prepareImageForModel(mediaBuffer) : Promise.resolve(null);
 
   // Visual notes, for the query writer only: for a social post with an image or a linked
   // video, when a query is to be written
@@ -6216,19 +6323,23 @@ async function verifyClaimCascade(
         : null
       : isUploadedVideo && checkSpeech
       ? "video_frames"
+      : imageClaimsApply
+      ? "uploaded_image"
       : null;
   const visualNotes = notesMedia
     ? await visualNotesForPost(
         notesMedia,
         videoFramesReady,
-        postImageWork,
+        notesMedia === "uploaded_image" ? uploadImageWork : postImageWork,
         checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null
       )
     : null;
 
   // The speech check's outcome is known once the notes are written (they wait for it). The
   // text read on each claim frame goes onto its claim.
-  const speechForQuery = checkSpeech ? await videoSpeechReady : null;
+  // An uploaded image's claims are in the same form as a video's, its text read line by line
+  const imageSpeech = imageClaimsApply ? await claimsInImageText(visualNotes) : null;
+  const speechForQuery = checkSpeech ? await videoSpeechReady : imageSpeech;
   // The claims to check: the text's, or (for an upload with no text) the ones its video makes
   const videoClaimCount = speechForQuery?.claims.length ?? 0;
   const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
@@ -6743,23 +6854,28 @@ async function verifyClaimCascade(
     if (notes) {
       const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
       lines.push(
-        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : "the post's image"}): ` +
+        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : "the post's image"}): ` +
           `subject or headline ${notes.subject ? `"${notes.subject}"` : "none"}; names ${quoted(notes.names)}; dates ${quoted(notes.dates)}; ` +
           `kind of place ${notes.place ?? "not told"}; other text ${quoted(notes.other_text)}; objects ${notes.objects.join(", ") || "none"}.`
       );
     }
     const segments = speechForQuery?.transcript?.segments ?? [];
+    const readInImage = speechForQuery?.from === "image";
     if (segments.length > 0) {
       let text = "";
-      for (const seg of segments) {
-        const line = `[${formatClock(seg.start)}] ${seg.text} `;
+      for (const [i, seg] of segments.entries()) {
+        const line = readInImage ? `[${i}] ${seg.text} ` : `[${formatClock(seg.start)}] ${seg.text} `;
         if (text.length + line.length > MEDIA_READINGS_TRANSCRIPT_CHARS) {
           text += "(cut)";
           break;
         }
         text += line;
       }
-      lines.push(`- Machine transcript of the video's speech (Groq ${speechForQuery?.transcript?.model}; it may have errors): ${text.trim()}`);
+      lines.push(
+        readInImage
+          ? `- Text read in the image, line by line (by ${speechForQuery?.transcript?.model}; it may have errors): ${text.trim()}`
+          : `- Machine transcript of the ${mediaNoun(speechForQuery?.from)}'s speech (Groq ${speechForQuery?.transcript?.model}; it may have errors): ${text.trim()}`
+      );
     }
     if (lines.length === 0) return "";
     return (
@@ -6773,23 +6889,40 @@ async function verifyClaimCascade(
   const buildVideoClaimsBlock = (limits: EvidenceLimits): string => {
     const claims = (speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims);
     if (claims.length === 0) return "";
+    // A video's claims as before; an image's are read in its text, and an audio file has no screen
+    const from = speechForQuery?.from ?? "video";
+    const noun = mediaNoun(from);
+    const lines = speechForQuery?.transcript?.segments ?? [];
+    const where = (claim: VideoClaim) => (from === "image" ? `in ${imageLinePlace(lines[claim.segment], claim.segment)}` : null);
+    const kindText = (claim: VideoClaim, compactForm: boolean) =>
+      claim.kind === "fact_check"
+        ? `says ${claim.speaker} rated it; ${compactForm ? `"tied_by": ${claim.speaker}'s own page, or 0` : `give in "tied_by" the number of a source on ${claim.speaker}'s own site (or its own upload) that shows it published this rating, or 0`}`
+        : claim.kind === "attribution" && from === "image"
+        ? `says ${claim.speaker} posted these words; ${compactForm ? `"tied_by": a source tying the words to ${claim.speaker}, or 0` : `give in "tied_by" the number of a source that ties the words to ${claim.speaker} (a news report quoting the post, or their own post), or 0`}`
+        : null;
+    const fromWhat = from === "image" ? "the text a model read in the image" : `a machine transcript${from === "video" ? "" : ` of the ${noun}'s speech`}`;
     const { search, factChecks, firstFactCheckNumber } = numberedEvidence(limits);
     const numbers = (pick: (s: any) => boolean) => search.map((src, i) => (pick(src) ? i + 1 : 0)).filter((n) => n > 0);
     const factCheckNumbers = (id: string) => factChecks.map((fc: any, i) => (fc.video_claims?.includes(id) ? firstFactCheckNumber + i : 0)).filter((n) => n > 0);
     if (limits.compact) {
       const { claimLineChars } = limits.compact;
       let compact =
-        "\n\nCLAIMS MADE IN THE VIDEO (from a machine transcript, which may have errors; the most important ones; rate each in \"video_claims\"):\n";
+        from === "video"
+          ? "\n\nCLAIMS MADE IN THE VIDEO (from a machine transcript, which may have errors; the most important ones; rate each in \"video_claims\"):\n"
+          : `\n\nCLAIMS MADE IN THE ${noun.toUpperCase()} (from ${fromWhat}, which may have errors; the most important ones; rate each in "video_claims"):\n`;
       for (const claim of claims) {
         const own = [...numbers((src) => Boolean(src.video_claims?.includes(claim.id)) || src.shown_article_for === claim.id), ...factCheckNumbers(claim.id)];
         const kind =
-          claim.kind === "footage"
-            ? "says what the footage shows; \"tied_by\": a source tying this video to it, or 0"
+          kindText(claim, true) ??
+          (claim.kind === "footage"
+            ? from === "video"
+              ? "says what the footage shows; \"tied_by\": a source tying this video to it, or 0"
+              : `says what the ${noun} shows; "tied_by": a source tying this ${noun} to it, or 0`
             : claim.kind === "attribution"
             ? `says ${claim.speaker} said it; "tied_by": a source tying the words to ${claim.speaker}, or 0`
-            : "a fact; \"tied_by\" 0";
+            : "a fact; \"tied_by\" 0");
         compact +=
-          `- ${claim.id} at ${formatClock(claim.start)}: "${lineAroundQuote(claim.transcript_line, claim.quote, claimLineChars)}"\n` +
+          `- ${claim.id} ${where(claim) ?? `at ${formatClock(claim.start)}`}: "${lineAroundQuote(claim.transcript_line, claim.quote, claimLineChars)}"\n` +
           `  Claim: "${claim.claim}" (${kind}). Sources found for it: ${own.map((n) => `[${n}]`).join(", ") || "none"}` +
           (claim.uncertain.length > 0 ? `. Uncertain (cannot be Supported, Contradicted or Misleading): ${clipText(claim.uncertain.join(" "), 160)}` : "") +
           (claim.shown_article?.status === "found" ? `. Article shown on screen found; judge "shown_article_says_claim" and "shown_article_older"` : "") +
@@ -6797,13 +6930,16 @@ async function verifyClaimCascade(
       }
       compact +=
         "Rules for \"video_claims\": one entry per claim above. Judge each against every numbered source; \"reasoning\" cites the sources it rests on, like [3]; \"relevant_sources\" lists those that speak to the claim, [] if none. " +
-        "A screenshot in the video is never evidence by itself. A claim no source speaks to is Unverified. \"shown_article_says_claim\" and \"shown_article_older\" are \"not_found\" unless the line says to judge them. " +
+        (from === "video" ? "A screenshot in the video is never evidence by itself. " : `The ${noun} itself is never evidence: only a numbered source is. `) +
+        "A claim no source speaks to is Unverified. \"shown_article_says_claim\" and \"shown_article_older\" are \"not_found\" unless the line says to judge them. " +
         "With no text of its own, the post's overall verdict follows these claims. Keep each \"reasoning\" to one short sentence.\n";
       return compact;
     }
     const quoted = (label: string, value: string | null) => (value ? `${label} "${value}"` : null);
     let block =
-      "\n\nCLAIMS MADE IN THE VIDEO (picked from a machine transcript of the video's speech, which may have errors; rate each in \"video_claims\"):\n";
+      from === "video"
+        ? "\n\nCLAIMS MADE IN THE VIDEO (picked from a machine transcript of the video's speech, which may have errors; rate each in \"video_claims\"):\n"
+        : `\n\nCLAIMS MADE IN THE ${noun.toUpperCase()} (picked from ${fromWhat}, which may have errors; rate each in "video_claims"):\n`;
     for (const claim of claims) {
       const screen = claim.screen;
       const onScreen = screen ? [quoted("headline", screen.headline), quoted("outlet", screen.outlet), quoted("date", screen.date), quoted("slide text", screen.slide_text)].filter(Boolean).join(", ") : "";
@@ -6812,17 +6948,22 @@ async function verifyClaimCascade(
       const shown = claim.shown_article;
       const shownNumber = numbers((src) => src.shown_article_for === claim.id)[0];
       block +=
-        `- ${claim.id}, said at ${formatClock(claim.start)}: "${clipText(claim.transcript_line, 300)}"\n` +
+        `- ${claim.id}, ${where(claim) ?? `said at ${formatClock(claim.start)}`}: "${clipText(claim.transcript_line, 300)}"\n` +
         `  Claim: "${claim.claim}"\n` +
         `  Topic: ${claim.topic || "none given"} (group ${claim.group})\n` +
         `  Kind: ${
-          claim.kind === "footage"
-            ? "says what the footage shows; give in \"tied_by\" the number of a source that ties this video to it, or 0"
+          kindText(claim, false) ??
+          (claim.kind === "footage"
+            ? from === "video"
+              ? "says what the footage shows; give in \"tied_by\" the number of a source that ties this video to it, or 0"
+              : `says what the ${noun} shows; give in "tied_by" the number of a source that ties this ${noun} to it, or 0`
             : claim.kind === "attribution"
             ? `says ${claim.speaker} said these words; give in "tied_by" the number of a source that ties the words to ${claim.speaker} (a news report quoting them, or the original upload), or 0`
-            : "states a fact; \"tied_by\" is 0"
+            : "states a fact; \"tied_by\" is 0")
         }\n` +
-        `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n` +
+        (from === "video"
+          ? `  On screen at that moment (read from a frame by a model, not evidence): ${onScreen || (claim.frame_seconds !== null ? "no headline, outlet, date or slide text read" : "not read")}\n`
+          : "") +
         (claim.names && claim.names.length > 0
           ? `  Names, and where the speaker said them: ${claim.names
               .map((n) => `${n.name} (${n.from === "line" ? "in this line" : n.from === "before" ? "in the 3 lines before; rate what this line itself says" : n.from === "context" ? "elsewhere in the video or the post, not near this line: rate what this line itself says" : "said nowhere"})`)
@@ -6846,17 +6987,23 @@ async function verifyClaimCascade(
     block +=
       "Rules for \"video_claims\": one entry per claim above, with its \"claim_id\". Judge each claim against every numbered source above, not only the ones found for it. \"verdict\" is Supported, Contradicted, Misleading or Unverified, by the same rules as the overall verdict, and \"reasoning\" cites the numbered sources it rests on, like [3]. " +
       "\"relevant_sources\" lists the numbers of the sources that speak to that claim itself (they report on what it states), or [] when none does. " +
-      "What the video shows on screen, a screenshot of an article included, is never evidence by itself: only a numbered source is. A claim no numbered source speaks to is Unverified, with \"relevant_sources\" []. " +
+      (from === "video"
+        ? "What the video shows on screen, a screenshot of an article included, is never evidence by itself: only a numbered source is. "
+        : `What the ${noun} shows or says, a screenshot of a post, an article or a fact-check included, is never evidence by itself: only a numbered source is. `) +
+      "A claim no numbered source speaks to is Unverified, with \"relevant_sources\" []. " +
       "\"shown_article_says_claim\": for a claim whose shown article was found, whether that article says what the speaker claims (yes, partly, no or unclear); else \"not_found\". " +
       "\"shown_article_older\": for a claim whose shown article was found, \"yes\" when it is older than the video presents it (for example the speaker presents it as recent news, but it was published long before the post), \"no\" or \"unclear\"; else \"not_found\". " +
       "An article that was not found does not by itself make the claim false. " +
-      "When the post's own text is only an opinion or a reaction, the overall verdict follows these claims; otherwise rate the post as usual and treat these as more of what it presents. Keep each \"reasoning\" to one short sentence.\n";
+      (from === "video"
+        ? "When the post's own text is only an opinion or a reaction, the overall verdict follows these claims; otherwise rate the post as usual and treat these as more of what it presents. "
+        : `No text was sent with the ${noun}, so the overall verdict follows these claims. `) +
+      "Keep each \"reasoning\" to one short sentence.\n";
     return block;
   };
 
   // The media checks, started before the search, are done by now or finish here
   const [mediaAnalysis, sensedAcoustic, postImagePrepared] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads]);
-  const videoSpeech = await videoSpeechReady;
+  const videoSpeech = (await videoSpeechReady) ?? imageSpeech;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
   // The preview of an uploaded video: a small thumbnail of its first sampled frame
@@ -7002,7 +7149,11 @@ async function verifyClaimCascade(
         `- Size: ${mediaBuffer ? Math.round(mediaBuffer.length / 1024) : 0} KB\n` +
         (rawInput ? `- User Inquiry / Claim: "${rawInput}"\n` : "") +
         (!hasEvidenceQuery && videoClaimCount > 0
-          ? `\nTask: No claim text was submitted with this file. Rate the claims made in the video, listed under CLAIMS MADE IN THE VIDEO, and give the overall verdict from them. ${mediaInput === "uploaded_file" ? "Describe the attached video only as far as it shows something itself." : "The file itself is not attached: do not describe it beyond the transcript lines and the on-screen text given."}`
+          ? speechForQuery?.from === "image" || speechForQuery?.from === "audio"
+            ? `\nTask: No claim text was submitted with this file. Rate the claims made in the ${mediaNoun(speechForQuery.from)}, listed under CLAIMS MADE IN THE ${mediaNoun(speechForQuery.from).toUpperCase()}, and give the overall verdict from them. ${
+                mediaInput === "uploaded_file" ? `Describe the attached ${mediaNoun(speechForQuery.from)} only as far as it shows something itself.` : `The file itself is not attached: do not describe it beyond the ${speechForQuery.from === "image" ? "text lines" : "transcript lines"} given.`
+              }`
+            : `\nTask: No claim text was submitted with this file. Rate the claims made in the video, listed under CLAIMS MADE IN THE VIDEO, and give the overall verdict from them. ${mediaInput === "uploaded_file" ? "Describe the attached video only as far as it shows something itself." : "The file itself is not attached: do not describe it beyond the transcript lines and the on-screen text given."}`
           : mediaInput !== "uploaded_file"
           ? `\nTask: Assess only the user's text claim (if any) against the search context. If there is no text claim that can be checked without the file, return the verdict "Unverified" and state that the uploaded media was not analyzed.`
           : hasEvidenceQuery

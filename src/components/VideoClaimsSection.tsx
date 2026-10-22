@@ -6,6 +6,7 @@ import { falseClaimsByLine, highlightLine } from "../lib/transcriptHighlight";
 import { clock } from "../lib/claimTimeline";
 import { videoClaimCardId } from "./ClaimTimeline";
 import { useVideoSeek } from "./VideoSeek";
+import { claimMediaNoun, imageLineRole } from "../lib/mediaFacts";
 
 
 const SAYS_LABEL: Record<string, string> = {
@@ -34,11 +35,20 @@ function VerdictBadge({ verdict }: { verdict: VideoClaim["verdict"] }) {
 const label = "text-[#7D756D] dark:text-neutral-400";
 
 // What each kind of claim needs beyond its sources (see videoClaimKind in server/evidenceRule.ts)
-const KIND_LABEL: Record<"fact" | "footage" | "attribution", (speaker: string) => string> = {
-  fact: () => "states a fact",
-  footage: () => "says what the footage shows: needs a source tying this video to it",
-  attribution: (speaker) => `says ${speaker || "a named person"} said it: needs a source tying the words to them`,
-};
+function kindLabel(claim: VideoClaim, from: VideoSpeech["from"]): string {
+  const noun = claimMediaNoun(from);
+  const speaker = claim.speaker || (claim.kind === "fact_check" ? "a fact-checker" : "a named person");
+  switch (claim.kind ?? "fact") {
+    case "footage":
+      return from === "image" || from === "audio" ? `says what the ${noun} shows: needs a source tying this ${noun} to it` : "says what the footage shows: needs a source tying this video to it";
+    case "attribution":
+      return from === "image" ? `says ${speaker} posted it: needs a source tying the words to them` : `says ${speaker} said it: needs a source tying the words to them`;
+    case "fact_check":
+      return `says ${speaker} rated it: needs ${speaker}'s own page showing the rating`;
+    default:
+      return "states a fact";
+  }
+}
 
 function ScreenText({ claim }: { claim: VideoClaim }) {
   const screen = claim.screen;
@@ -113,7 +123,10 @@ function ShownArticle({ claim }: { claim: VideoClaim }) {
   );
 }
 
-const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = ({ claim, citations }) => {
+const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[]; speech: VideoSpeech }> = ({ claim, citations, speech }) => {
+  const from = speech.from;
+  const inImage = from === "image";
+  const lineRole = inImage ? imageLineRole(speech.transcript?.segments[claim.segment]?.role) : null;
   // Offered only while the report's player can seek (see VideoSeek)
   const { canSeek, seek } = useVideoSeek();
   return (
@@ -137,10 +150,10 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
           )}
           <div className="space-y-1 min-w-0">
             <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400">
-              {claim.id} · said at {clock(claim.start)} · {KIND_LABEL[claim.kind ?? "fact"](claim.speaker ?? "")}
+              {claim.id} · {inImage ? `in the ${lineRole}` : `said at ${clock(claim.start)}`} · {kindLabel(claim, from)}
             </span>
             <p className="font-semibold text-[#2D2A26] dark:text-[#EDE8E1] break-words">{claim.claim}</p>
-            {canSeek && (
+            {canSeek && !inImage && (
               <button
                 type="button"
                 onClick={() => seek(claim.start)}
@@ -160,7 +173,9 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
           {claim.names
             .map(
               (n) =>
-                `${n.name} (${n.from === "line" ? "said in this line" : n.from === "before" ? "said just before" : n.from === "context" ? "from context: elsewhere in the video, on screen or in the post" : "said nowhere"})`
+                inImage
+                  ? `${n.name} (${n.from === "line" ? "in this line" : n.from === "before" ? "in the lines just before" : n.from === "context" ? "from context: elsewhere in the image" : "written nowhere"})`
+                  : `${n.name} (${n.from === "line" ? "said in this line" : n.from === "before" ? "said just before" : n.from === "context" ? `from context: elsewhere in the ${claimMediaNoun(from)}, on screen or in the post` : "said nowhere"})`
             )
             .join(", ")}
         </p>
@@ -172,16 +187,22 @@ const ClaimCard: React.FC<{ claim: VideoClaim; citations: SourceCitation[] }> = 
       ))}
       {claim.number_check && claim.number_check.status !== "ok" && (
         <p className="text-amber-700 dark:text-amber-400 break-words">
-          The picked claim said {claim.number_check.picked.join(", ")}, which is not what the speaker said
+          The picked claim said {claim.number_check.picked.join(", ")}, which is not what the {inImage ? "text says" : "speaker said"}
           {claim.number_check.said.length > 0 ? ` (${claim.number_check.said.join(", ")})` : ""}, so{" "}
-          {claim.number_check.status === "fixed" ? "it now uses the spoken number." : "the claim is the transcript line itself."}
+          {claim.number_check.status === "fixed"
+            ? inImage
+              ? "it now uses the written number."
+              : "it now uses the spoken number."
+            : inImage
+            ? "the claim is the line itself."
+            : "the claim is the transcript line itself."}
         </p>
       )}
       <div className="space-y-1">
-        <span className={`${label} font-medium block`}>Transcript line</span>
+        <span className={`${label} font-medium block`}>{inImage ? `Text line (the ${lineRole}, as read by a model)` : "Transcript line"}</span>
         <p className="italic text-[#5C554E] dark:text-[#D6CEC3] break-words">&ldquo;{claim.transcript_line}&rdquo;</p>
       </div>
-      <ScreenText claim={claim} />
+      {(from ?? "video") === "video" && <ScreenText claim={claim} />}
       <ShownArticle claim={claim} />
       <div className="space-y-1">
         <span className={`${label} font-medium block`}>
@@ -243,8 +264,8 @@ const TranscriptLines: React.FC<{ speech: VideoSpeech; citations: SourceCitation
         const panelId = claim ? `transcript-claim-${claim.id}` : undefined;
         const sources = claim ? citations.filter((c) => (claim.relevant_sources ?? []).includes(c.number)) : [];
         return (
-          <li key={i} className="grid grid-cols-[3rem_1fr] gap-2">
-            <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5">{clock(seg.start)}</span>
+          <li key={i} className={`grid ${speech.from === "image" ? "grid-cols-[6.5rem_1fr]" : "grid-cols-[3rem_1fr]"} gap-2`}>
+            <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5 break-words">{speech.from === "image" ? imageLineRole(seg.role) : clock(seg.start)}</span>
             <div className="min-w-0">
               <span className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">
                 {claim
@@ -336,7 +357,8 @@ const TranscriptLines: React.FC<{ speech: VideoSpeech; citations: SourceCitation
 /**
  * "Claims made in the video": the claims picked from a linked video's machine transcript, each
  * with its transcript line and time, what was on screen, the article shown (found or not) and
- * its verdict, then the transcript itself, collapsed.
+ * its verdict, then the transcript itself, collapsed. The same for an audio file's speech, and
+ * for the text read in an uploaded image, line by line with what each line is.
  */
 export const VideoClaimsSection: React.FC<{
   speech: VideoSpeech;
@@ -348,31 +370,44 @@ export const VideoClaimsSection: React.FC<{
   // Checked: rated, with at least one numbered source that speaks to the claim
   const checked = speech.claims.filter((c) => c.verdict && (c.relevant_sources?.length ?? 0) > 0).length;
   const highlighted = falseClaimsByLine<VideoClaim>(speech.claims).size;
+  const noun = claimMediaNoun(speech.from);
+  const inImage = speech.from === "image";
+  const about = inImage
+    ? transcript
+      ? `The image's text was read, line by line, by a model (${transcript.model}) in ${transcript.seconds}s, and ` +
+        (speech.claim_picker
+          ? `${speech.claims.length === 0 ? "no check-worthy factual claim was found in it" : `its check-worthy claims were picked by ${speech.claim_picker}`}. `
+          : "no model picked claims from it. ") +
+        "Who posted a post shown in the image, and a fact-check card's rating, are checked as claims of their own. The image itself is never evidence: only sources found by search are."
+      : "No text was read in the image."
+    : transcript
+    ? `The ${noun}'s speech was transcribed by a machine (Groq, ${transcript.model}) in ${transcript.seconds}s, and ` +
+      (speech.claim_picker
+        ? `${speech.claims.length === 0 ? "no check-worthy factual claim was found in it" : `its check-worthy claims were picked by ${speech.claim_picker}`}. `
+        : "no claims were picked from it. ") +
+      (speech.from === "audio"
+        ? "The audio file itself is never evidence: only sources found by search are."
+        : "The text on screen at each claim was read from one frame by a model. A screenshot in the video is never evidence by itself: only sources found by search are.")
+    : `The ${noun}'s speech was not transcribed.`;
   return (
     <div className="print-flow p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-4">
       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] flex items-center gap-2">
         <Mic className="w-4 h-4 text-violet-500" />
-        Claims made in the video
+        Claims made in the {noun}
       </h3>
 
       {speech.claims.length > 0 && (
         <p className="text-sm font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
           {speech.claims.length} claim{speech.claims.length === 1 ? "" : "s"} found, {checked} checked
           <span className={`block text-[11px] font-normal leading-relaxed ${label}`}>
-            Checked means rated with at least one source that speaks to the claim. When the overall verdict rests on the video, it comes from the 3 most
+            Checked means rated with at least one source that speaks to the claim. When the overall verdict rests on the {noun}, it comes from the 3 most
             important claims; any other claim rated Contradicted or Misleading stops it from being Supported.
           </span>
         </p>
       )}
 
       <p className={`text-[11px] leading-relaxed ${label}`}>
-        {transcript
-          ? `The video's speech was transcribed by a machine (Groq, ${transcript.model}) in ${transcript.seconds}s, and ` +
-            (speech.claim_picker
-              ? `${speech.claims.length === 0 ? "no check-worthy factual claim was found in it" : `its check-worthy claims were picked by ${speech.claim_picker}`}. `
-              : "no claims were picked from it. ") +
-            "The text on screen at each claim was read from one frame by a model. A screenshot in the video is never evidence by itself: only sources found by search are."
-          : "The video's speech was not transcribed."}
+        {about}
         {speech.reason ? ` ${speech.reason}` : ""}
       </p>
 
@@ -385,7 +420,7 @@ export const VideoClaimsSection: React.FC<{
       {speech.claims.length > 0 && (
         <div className="space-y-3">
           {speech.claims.map((claim) => (
-            <ClaimCard key={claim.id} claim={claim} citations={citations} />
+            <ClaimCard key={claim.id} claim={claim} citations={citations} speech={speech} />
           ))}
         </div>
       )}
@@ -393,7 +428,7 @@ export const VideoClaimsSection: React.FC<{
       {transcript && transcript.segments.length > 0 && (
         <details className="group text-xs rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110]">
           <summary className="cursor-pointer select-none px-4 py-3 font-medium text-[#2D2A26] dark:text-[#EDE8E1]">
-            Machine transcript ({transcript.segments.length} line{transcript.segments.length === 1 ? "" : "s"}
+            {inImage ? "Text read in the image" : "Machine transcript"} ({transcript.segments.length} line{transcript.segments.length === 1 ? "" : "s"}
             {transcript.language ? `, ${transcript.language}` : ""}
             {transcript.script ? `, ${transcript.script} script` : ""}): may contain errors
             {highlighted > 0 && (
@@ -405,7 +440,7 @@ export const VideoClaimsSection: React.FC<{
           </summary>
           <div className="px-4 pb-4 space-y-1.5">
             <p className={`text-[11px] ${label}`}>
-              Made by {transcript.model} on Groq. Words, names and numbers can be misheard.
+              {inImage ? `Read by ${transcript.model}. Words, names and numbers can be misread.` : `Made by ${transcript.model} on Groq. Words, names and numbers can be misheard.`}
               {transcript.detected_language ? ` Language detected: ${transcript.detected_language}.` : ""}
               {transcript.asked_language
                 ? transcript.language && transcript.language !== transcript.detected_language

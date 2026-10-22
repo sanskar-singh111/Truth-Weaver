@@ -6,6 +6,7 @@ import {
   atomicConsistency,
   attributionTied,
   canTieMedia,
+  factCheckerTied,
   citedSourceNumbers,
   evidenceRuleBreach,
   isOwnUpload,
@@ -249,4 +250,35 @@ test("an uploaded video sent with a claim keeps the media rule; its spoken facts
   assert.equal(videoClaimTieBreach({ kind: "fact", speaker: null, verdict: "Supported" }, null), null);
   assert.notEqual(videoClaimTieBreach({ kind: "footage", speaker: null, verdict: "Supported" }, null), null);
   assert.notEqual(videoClaimTieBreach({ kind: "attribution", speaker: "Meera Rao", verdict: "Supported" }, null), null);
+});
+
+test("a fact-check card's rating is tied only by the fact-checker's own page or upload", () => {
+  const page = (url: string, source_type = "fact-checker") => ({ source_type, url });
+  assert.equal(factCheckerTied(page("https://www.altnews.in/viral-claim-dam/"), "Alt News"), true);
+  assert.equal(factCheckerTied(page("https://www.boomlive.in/fact-check/dam"), "BOOM"), true);
+  assert.equal(factCheckerTied(page("https://pib.gov.in/PressReleasePage.aspx", "official"), "PIB Fact Check"), true);
+  assert.equal(factCheckerTied(page("https://www.indiatoday.in/fact-check/story/dam", "news"), "India Today Fact Check"), true);
+  // Another fact-checker's page, or a site whose name is only a word like "fact", is not its page
+  assert.equal(factCheckerTied(page("https://www.boomlive.in/fact-check/dam"), "Alt News"), false);
+  assert.equal(factCheckerTied(page("https://fact.example/dam", "other"), "Fact Crescendo"), false);
+  assert.equal(factCheckerTied(page("https://hilltimes.example/story", "news"), "Valley Fact Desk"), false);
+  // On social media only its own account counts
+  assert.equal(factCheckerTied(page("https://x.com/AltNews/status/1", "social media"), "Alt News"), true);
+  assert.equal(factCheckerTied(page("https://x.com/someone/status/1", "social media"), "Alt News"), false);
+  assert.equal(factCheckerTied(null, "Alt News"), false);
+});
+
+test("a fact-check claim needs the fact-checker's own page to be Supported", () => {
+  const claim = { kind: "fact_check" as const, speaker: "Alt News", verdict: "Supported" };
+  assert.match(videoClaimTieBreach(claim, null) ?? "", /no cited source shows Alt News published that rating/);
+  assert.match(videoClaimTieBreach(claim, news("Alt News rated the dam claim false")) ?? "", /no cited source shows/);
+  assert.equal(videoClaimTieBreach(claim, { ...news("x"), source_type: "fact-checker", url: "https://www.altnews.in/dam" }), null);
+  assert.equal(videoClaimKind("fact_check", "Alt News rated the dam claim False.", "Alt News"), "fact_check");
+  assert.equal(videoClaimKind("fact_check", "A card rated the dam claim False.", ""), "fact");
+});
+
+test("a claim that says what an image shows is a footage claim, and its tie names the image", () => {
+  assert.equal(videoClaimKind("fact", "This photo shows the dam bursting last week.", null), "footage");
+  assert.equal(videoClaimKind("fact", "इस तस्वीर में बांध टूटता दिख रहा है", null), "footage");
+  assert.match(videoClaimTieBreach({ kind: "footage", speaker: null, verdict: "Supported" }, null, "image") ?? "", /what the image shows, and no cited source ties this image/);
 });

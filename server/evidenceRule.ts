@@ -192,17 +192,22 @@ export function falseVideoClaimBlocksSupported(verdictLabel: string, videoVerdic
 //                to that (see canTieMedia).
 //   attribution  it says a named person said these words. "They said it" is its own part and
 //                needs a source that ties the words to that person: a report quoting them, or the
-//                original upload. The video could be edited or generated.
+//                original upload. The video could be edited or generated. A screenshot of a post
+//                is the same: "this account posted it" needs that tie.
+//   fact_check   it says a named fact-checker rated a claim (a fact-check card in an image). It
+//                needs a source showing that fact-checker published it: a page on its own site,
+//                or its own upload (see factCheckerTied). A card is easy to fake.
+// The same kinds apply to the claims read in an uploaded image or heard in an audio file.
 
-export type VideoClaimKind = "fact" | "footage" | "attribution";
+export type VideoClaimKind = "fact" | "footage" | "attribution" | "fact_check";
 
 // Wording that says what a video, clip or footage shows, in English and Hindi
 const FOOTAGE_PATTERNS = [
-  /\b(this|the|that)\s+(video|clip|footage|recording)\s+(clearly\s+)?(shows?|showing|captures?|reveals?|proves?)\b/i,
-  /\b(seen|shown|visible|captured)\s+(in|on)\s+(this|the|that)\s+(video|clip|footage|recording)\b/i,
+  /\b(this|the|that)\s+(video|clip|footage|recording|photo|photograph|image|picture|pic)\s+(clearly\s+)?(shows?|showing|captures?|reveals?|proves?)\b/i,
+  /\b(seen|shown|visible|captured)\s+(in|on)\s+(this|the|that)\s+(video|clip|footage|recording|photo|photograph|image|picture|pic)\b/i,
   /\bfootage\s+(shows?|of)\b/i,
-  /(इस|यह|ये)\s+(वीडियो|क्लिप)\s+में/,
-  /वीडियो\s+में\s+(दिख|देख)/,
+  /(इस|यह|ये)\s+(वीडियो|क्लिप|तस्वीर|फोटो|फ़ोटो)\s+में/,
+  /(वीडियो|तस्वीर|फोटो|फ़ोटो)\s+में\s+(दिख|देख)/,
 ];
 
 /** True when a text says what a video, clip or footage shows (see FOOTAGE_PATTERNS) */
@@ -218,6 +223,7 @@ export function saysWhatFootageShows(text: string): boolean {
 export function videoClaimKind(modelKind: unknown, claimText: string, speaker: string | null): VideoClaimKind {
   if (modelKind === "footage" || saysWhatFootageShows(claimText)) return "footage";
   if (modelKind === "attribution" && speaker && speaker.trim()) return "attribution";
+  if (modelKind === "fact_check" && speaker && speaker.trim()) return "fact_check";
   return "fact";
 }
 
@@ -262,22 +268,66 @@ export function attributionTied(source: { source_type: string; text: string; url
   return source.source_type !== "social media" || isOwnUpload(source.url, speaker);
 }
 
+// The parts of a site's host that name it: "www.boomlive.in" gives "boomlive", "factcheck.afp.com"
+// gives "factcheck" and "afp"
+const HOST_ENDINGS = new Set(["www", "com", "org", "net", "in", "co", "gov", "nic", "info", "news", "uk", "us", "edu", "int", "media", "live", "tv"]);
+function siteNames(url: string): string[] {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return [];
+  }
+  return host.split(".").filter((part) => part.length >= 3 && !HOST_ENDINGS.has(part));
+}
+
+const squash = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+// Words in many fact-checkers' names, which say nothing about which one it is
+const GENERIC_NAME_WORDS = new Set(["fact", "facts", "check", "checker", "factcheck", "news", "live", "media", "team", "desk", "times", "daily"]);
+
+/**
+ * Whether a numbered source shows that the named fact-checker published the rating on a
+ * fact-check card: the source is on the fact-checker's own site, or it is the fact-checker's own
+ * upload on social media (see isOwnUpload). Its own site: a site name that holds the whole name
+ * ("Alt News", altnews.in), is the name's first word when that is not a word like "fact" ("PIB Fact Check", pib.gov.in), begins the
+ * name and has six or more letters ("India Today Fact Check", indiatoday.in), or holds a word of
+ * the name of four or more letters that is not a word like "fact" or "news" ("BOOM", boomlive.in).
+ */
+export function factCheckerTied(source: { source_type: string; url: string } | null | undefined, publisher: string): boolean {
+  if (!source || !publisher.trim()) return false;
+  if (source.source_type === "social media") return isOwnUpload(source.url, publisher);
+  const name = squash(publisher);
+  const firstWord = squash(publisher.trim().split(/\s+/)[0] ?? "");
+  const first = GENERIC_NAME_WORDS.has(firstWord) ? "" : firstWord;
+  const words = nameParts(publisher).map(squash).filter((w) => !GENERIC_NAME_WORDS.has(w));
+  return siteNames(source.url).some(
+    (site) => site.includes(name) || site === first || (site.length >= 6 && name.startsWith(site)) || words.some((w) => site.includes(w))
+  );
+}
+
 /**
  * Why a video claim's "Supported" rating breaks the tie its kind needs, or null when it keeps
  * it: a footage claim needs `tiedBy` to name a source that can tie this video to what it is said
  * to show (see canTieMedia); an attribution claim needs `tiedBy` to name a source that ties the
- * words to the speaker (see attributionTied). A fact claim needs neither.
+ * words to the speaker (see attributionTied); a fact-check claim needs `tiedBy` to be the
+ * fact-checker's own page (see factCheckerTied). A fact claim needs none.
  */
 export function videoClaimTieBreach(
   claim: { kind: VideoClaimKind; speaker: string | null; verdict: string | null },
-  tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string } | null
+  tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string } | null,
+  // What the claim was found in: "video", "image" or "audio file"
+  media: string = "video"
 ): string | null {
   if (claim.verdict !== "Supported" || claim.kind === "fact") return null;
   if (claim.kind === "footage") {
     if (tiedBy && tiedBy.source_type !== "social media" && tiedBy.can_tie_media) return null;
-    return "This claim says what the video shows, and no cited source ties this video to it, so it is shown as Unverified.";
+    return `This claim says what the ${media} shows, and no cited source ties this ${media} to it, so it is shown as Unverified.`;
   }
   const speaker = claim.speaker ?? "";
+  if (claim.kind === "fact_check") {
+    if (factCheckerTied(tiedBy, speaker)) return null;
+    return `This claim says ${speaker} rated it, and no cited source shows ${speaker} published that rating (a page on its own site), so it is shown as Unverified.`;
+  }
   if (attributionTied(tiedBy, speaker)) return null;
   return `This claim says ${speaker} said these words, and no cited source ties the words to ${speaker} (a report quoting them, or the original upload), so it is shown as Unverified.`;
 }

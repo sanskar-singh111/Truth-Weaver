@@ -32,8 +32,19 @@ export function audioOutputFor(codec: string | null | undefined): { extension: s
   return known ? { extension: known, copy: true } : { extension: "flac", copy: false };
 }
 
+// What a VideoSpeech's lines and claims come from: a video's speech, an audio file's speech, or
+// the text read in an uploaded image (see server/imageText.ts). Absent in results saved before
+// audio files and images had claims: a video.
+export type ClaimMedia = "video" | "audio" | "image";
+
+/** What to call the media the claims were found in: "video", "audio file" or "image" */
+export function mediaNoun(from: ClaimMedia | null | undefined): string {
+  return from === "audio" ? "audio file" : from === "image" ? "image" : "video";
+}
+
 // The speech and screen check of one video, as the report gets it
 export interface VideoSpeech {
+  from?: ClaimMedia;
   // "done": it ran to the end. "skipped": it did not apply (see reason). "failed": a step
   // failed. "timed_out": its time limit ran out; what was finished before is kept.
   status: "done" | "skipped" | "failed" | "timed_out";
@@ -89,6 +100,8 @@ export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  // For a line read in an image: what it is (see ImageTextRole in server/imageText.ts)
+  role?: string;
 }
 
 export interface Transcript {
@@ -607,7 +620,9 @@ export function applyVideoClaimAnswers(
   source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
   coverage: SourceCoverage | null = null,
   thin: ThinSourceCheck | null = null,
-  givenText: ((n: number) => string | null) | null = null
+  givenText: ((n: number) => string | null) | null = null,
+  // What the claims were found in, for the reasons given (see mediaNoun)
+  media: string = "video"
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
@@ -637,7 +652,7 @@ export function applyVideoClaimAnswers(
       claim.verdict_note = `The model rated this claim "${verdict}" without citing a numbered source that is not social media, so it is shown as Unverified.`;
       claim.verdict = "Unverified";
     }
-    const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null);
+    const tieBreach = videoClaimTieBreach(claim, claim.tied_by !== null ? source(claim.tied_by) : null, media);
     if (tieBreach) {
       claim.verdict_note = tieBreach;
       claim.verdict = "Unverified";

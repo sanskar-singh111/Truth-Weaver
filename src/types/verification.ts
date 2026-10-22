@@ -238,7 +238,8 @@ export interface VisualNotes {
   provider?: "Gemini" | "OpenRouter";
   // Why Gemini wrote no notes, when OpenRouter wrote them
   gemini_error?: string | null;
-  media: "post_image" | "video_frames";
+  // "uploaded_image": an image uploaded with no claim, whose text lines were read too
+  media: "post_image" | "video_frames" | "uploaded_image";
   images: number;
   place: string | null;
   // A document's subject line, or a screenshot's headline
@@ -255,6 +256,8 @@ export interface VisualNotes {
   error: string | null;
   // The model that wrote the search query with the notes; null when no query was written
   query_writer: string | null;
+  // For an uploaded image: every line of its text, with what each line is (see server/imageText.ts)
+  text_lines?: Array<{ start: number; end: number; text: string; role?: string }>;
 }
 
 // What a linked video says and what is on screen while it says it (server/videoSpeech.ts)
@@ -298,7 +301,8 @@ export interface VideoClaim {
   claim: string;
   query: string;
   // "fact": no tie needed; "footage": needs a source tying the video to it; "attribution":
-  // needs a source tying the words to `speaker`
+  // needs a source tying the words to `speaker`; "fact_check": needs `speaker`'s (a
+  // fact-checker's) own page showing it published the rating
   // The claim's numbers checked in code against its transcript line: "fixed" or "line" when the
   // picking model's number was not the one said
   number_check?: { status: "ok" | "fixed" | "line"; said: string[]; picked: string[] };
@@ -306,7 +310,7 @@ export interface VideoClaim {
   uncertain?: string[];
   // Where each name in the claim was found; null or absent when not checked
   names?: Array<{ name: string; from: "line" | "before" | "context" | null }> | null;
-  kind?: "fact" | "footage" | "attribution";
+  kind?: "fact" | "footage" | "attribution" | "fact_check";
   speaker?: string | null;
   tied_by?: number | null;
   frame_seconds: number | null;
@@ -328,6 +332,9 @@ export interface VideoClaim {
 }
 
 export interface VideoSpeech {
+  // What the lines and claims come from: a video's speech (also when absent, in older results),
+  // an audio file's speech, or the text read in an uploaded image
+  from?: "video" | "audio" | "image";
   status: "done" | "skipped" | "failed" | "timed_out";
   reason: string | null;
   video_seconds: number | null;
@@ -340,7 +347,8 @@ export interface VideoSpeech {
     detected_language?: string | null;
     asked_language?: string | null;
     script?: "Devanagari" | "Arabic" | "Latin" | "other" | null;
-    segments: Array<{ start: number; end: number; text: string }>;
+    // `role`: for a line read in an image, what it is (the post's text, a headline...)
+    segments: Array<{ start: number; end: number; text: string; role?: string }>;
     dropped_segments: number;
     seconds: number;
   } | null;

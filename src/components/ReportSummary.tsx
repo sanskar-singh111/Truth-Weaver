@@ -22,8 +22,10 @@ export const ReportSummary: React.FC<{
   claimSet: ClaimSet | null;
   // The verdict rests on the video's top claims (verdict_basis "video_claims")
   verdictFromVideo: boolean;
+  // What the claims were found in: "video", "audio file" or "image"
+  mediaNoun?: string;
   thumbnail: { src: string; caption: string; alt: string } | null;
-}> = ({ claimSet, verdictFromVideo, thumbnail }) => {
+}> = ({ claimSet, verdictFromVideo, mediaNoun = "video", thumbnail }) => {
   if (!claimSet && !thumbnail) return null;
   const claims = claimSet?.claims ?? [];
   const top = claims.slice(0, SUMMARY_TOP_CLAIMS);
@@ -31,8 +33,8 @@ export const ReportSummary: React.FC<{
   const topNote =
     claimSet?.kind === "video"
       ? claims.length === 1
-        ? `The one claim made in the video${verdictFromVideo ? "; the verdict rests on it" : ""}.`
-        : `The ${top.length === claims.length ? `${claims.length} claims` : `${top.length} most important claims`} made in the video${verdictFromVideo ? "; the verdict rests on these" : ""}.`
+        ? `The one claim made in the ${mediaNoun}${verdictFromVideo ? "; the verdict rests on it" : ""}.`
+        : `The ${top.length === claims.length ? `${claims.length} claims` : `${top.length} most important claims`} made in the ${mediaNoun}${verdictFromVideo ? "; the verdict rests on these" : ""}.`
       : claims.length === 1
       ? "The one claim the model rated."
       : `The ${top.length === claims.length ? `${claims.length} claims` : `first ${top.length} claims`} the model rated, in the order it listed them.`;

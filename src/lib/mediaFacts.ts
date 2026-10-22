@@ -97,6 +97,36 @@ export function sightengineUsageText(sensors?: VideoForensics | null): string | 
 // The line under the verdict when it rates the claims made in a post's video, not the post
 export const VIDEO_CLAIMS_BASIS_NOTE = "Rated on the claims made in the video";
 
+/** What the claims were found in (VideoSpeech "from"): "video", "audio file" or "image" */
+export function claimMediaNoun(from: "video" | "audio" | "image" | null | undefined): string {
+  return from === "audio" ? "audio file" : from === "image" ? "image" : "video";
+}
+
+// What a line read in an uploaded image is (server/imageText.ts names the same roles)
+const IMAGE_TEXT_ROLE_LABEL: Record<string, string> = {
+  post_author: "post's author",
+  post_text: "post's text",
+  post_date: "post's date",
+  fact_check_publisher: "fact-checker",
+  fact_check_claim: "claim the fact-check rates",
+  fact_check_rating: "fact-check rating",
+  headline: "headline",
+  outlet: "outlet or site",
+  date: "date",
+  caption: "caption",
+  other: "other text",
+};
+
+/** A line read in an image, named by its role: "post's text" */
+export function imageLineRole(role: string | undefined): string {
+  return IMAGE_TEXT_ROLE_LABEL[role ?? "other"] ?? IMAGE_TEXT_ROLE_LABEL.other;
+}
+
+/** VIDEO_CLAIMS_BASIS_NOTE for the media the claims were found in */
+export function claimsBasisNote(from: "video" | "audio" | "image" | null | undefined): string {
+  return `Rated on the claims made in the ${claimMediaNoun(from)}`;
+}
+
 // Shown where an uploaded video's player was: it plays from this browser's own copy of the file,
 // which the server does not send back and a reload or a saved result does not keep
 export const UPLOADED_VIDEO_NOT_KEPT = "The uploaded video is not kept: it plays only until the page is reloaded. To play it again, upload the file again.";

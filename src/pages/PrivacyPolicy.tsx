@@ -33,6 +33,12 @@ const PROVIDERS: Provider[] = [
         page gives them, the month it was posted, and those notes on its media), or of a long claim, to write the
         search query, and a claim in Hindi to be translated into English for the search; and when Groq does not
         pick a video&apos;s claims, the video&apos;s machine transcript and the post&apos;s text, to pick them.
+        For an image you upload with no claim and no link, that smallest model is sent the image (scaled down when it
+        is larger than 1536 pixels) to list the same notes and to read every line of its text (at most 40, under the
+        same instruction not to copy those personal details, and the same filter), each with what it is: a
+        post&apos;s author or text, a fact-check card&apos;s publisher, claim or rating, a headline, a caption.
+        The answering model is then sent the claims picked from those lines. When Groq does not pick them, the
+        lines are sent to Gemini&apos;s smallest model to pick them.
       </>
     ),
     terms: (
@@ -56,8 +62,9 @@ const PROVIDERS: Provider[] = [
         readings, and a video&apos;s claims with their transcript lines and on-screen text). For a social post&apos;s
         linked video, and for a video you upload, of up to five minutes, the video&apos;s audio track is sent to Groq&apos;s speech-to-text model
         (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
-        the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to 15 factual claims from it. No other
-        file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
+        the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to 15 factual claims from it. For an image you
+        upload with no claim, the lines of text read in it (see Google Gemini API) are sent to that model to pick
+        its claims; the image itself is not. No other file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
         them, the month it was posted, the notes Gemini (or, when Gemini writes none, OpenRouter) wrote on what its image or video frames show, with phone numbers, email addresses and
         street addresses left out, and the claims picked from its video&apos;s transcript), or of a
@@ -83,8 +90,8 @@ const PROVIDERS: Provider[] = [
         When Gemini and Groq do not answer: the same text as above, a video&apos;s claims with their transcript lines
         and on-screen text included. An uploaded image, or the first image of a
         linked social post, is sent to the models that accept images. When Gemini&apos;s smallest model writes no
-        notes on a post&apos;s image or a video&apos;s frames (see Google Gemini API), the same images with the same
-        labels (the post&apos;s image, or up to four frames of the video and the frames cut at its claims with their
+        notes on a post&apos;s image, a video&apos;s frames or an image you upload with no claim (see Google Gemini
+        API), the same images with the same labels (the post&apos;s image, or up to four frames of the video and the frames cut at its claims with their
         transcript lines) are sent to OpenRouter&apos;s free Gemma 4 models for those notes, under the same
         instruction and the same filter. This service uses OpenRouter&apos;s free (&ldquo;:free&rdquo;) models.
       </>
@@ -120,7 +127,10 @@ const PROVIDERS: Provider[] = [
         added, as a search of fact-checkers&apos; sites only. For a video whose speech is checked, up to four more
         searches: a query for each topic the claims picked from its machine transcript are grouped under, most
         important first, then, with any search left, the
-        headline and outlet of an article shown on screen, as read from a frame; email addresses and runs of six or more digits are taken out of these
+        headline and outlet of an article shown on screen, as read from a frame. For an image you upload with no
+        claim, the same up to four searches for the claims picked from its text; for a screenshot of a post, one of
+        them may be the author&apos;s name with the first words of the post, and for a fact-check card, the
+        fact-checker&apos;s name with the claim it rates. Email addresses and runs of six or more digits are taken out of these
         queries first. The name and handle of the account that posted something are left out of queries unless the
         claim is about that person.
       </>
@@ -152,7 +162,8 @@ const PROVIDERS: Provider[] = [
         To look up published fact-checks, at most two queries: the model-written neutral version of the search
         query (or, without one, the search query made from your claim or the text read from your link), and a
         short query of the names in it. For a video whose speech is checked, also one query for each claim picked
-        from its machine transcript (up to 15): the claim&apos;s search query without its numbers.
+        from its machine transcript (up to 15): the claim&apos;s search query without its numbers. The same for the
+        claims picked from the text of an image you upload with no claim.
       </>
     ),
     terms: <>Google&apos;s API terms say Google may use information submitted to its APIs under its privacy policies.</>,

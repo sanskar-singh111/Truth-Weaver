@@ -43,7 +43,8 @@ import {
   NO_CAMERA_METADATA_HINT,
   NOT_MEASURED,
   OPINION_NOTE,
-  VIDEO_CLAIMS_BASIS_NOTE,
+  claimMediaNoun,
+  claimsBasisNote,
   headlineConfidence,
   imageMetadataFacts,
   isMediaCheck,
@@ -641,9 +642,9 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
       : isFallback
       ? "NOT CHECKED (no model answered)"
       : adjustment
-      ? `${ov.verdict_label.toUpperCase()} (changed by the server's checks: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})${result.verdict_basis === "video_claims" ? `. ${VIDEO_CLAIMS_BASIS_NOTE}` : ""}`
+      ? `${ov.verdict_label.toUpperCase()} (changed by the server's checks: the model answered ${adjustment.original_verdict}${hasConfidence ? ` with ${confidence}% confidence` : ""})${result.verdict_basis === "video_claims" ? `. ${claimsBasisNote(result.video_speech?.from)}` : ""}`
       : result.verdict_basis === "video_claims"
-      ? `${ov.verdict_label.toUpperCase()} (${VIDEO_CLAIMS_BASIS_NOTE})`
+      ? `${ov.verdict_label.toUpperCase()} (${claimsBasisNote(result.video_speech?.from)})`
       : isOpinion
       ? "OPINION (a view, not a factual claim, so it is not rated true or false)"
       : `${ov.verdict_label.toUpperCase()} (${hasConfidence ? `${confidence}% model confidence` : "confidence not provided"})`;
@@ -777,7 +778,7 @@ Takeaway: ${ov.takeaway}`;
                 : isFallback
                 ? "No model answered. This is not a fact-check result."
                 : result.verdict_basis === "video_claims"
-                ? `${VIDEO_CLAIMS_BASIS_NOTE}. ${result.verdict_basis_reason === "no_text" ? "No text was sent with the video." : "The post's own text is an opinion and is not rated."}`
+                ? `${claimsBasisNote(result.video_speech?.from)}. ${result.verdict_basis_reason === "no_text" ? `No text was sent with the ${claimMediaNoun(result.video_speech?.from)}.` : "The post's own text is an opinion and is not rated."}`
                 : adjustment
                 ? `Shown as ${ov.verdict_label} by the server's checks. See the notice below.`
                 : isOpinion
@@ -847,7 +848,9 @@ Takeaway: ${ov.takeaway}`;
       </motion.div>
 
       {/* The summary, joined to the banner: the media, the top claims and the count of verdicts */}
-      {summaryShown && <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} thumbnail={summaryThumbnail} />}
+      {summaryShown && (
+        <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} mediaNoun={claimMediaNoun(result.video_speech?.from)} thumbnail={summaryThumbnail} />
+      )}
 
       {/* The post the result is about: who posted it, when, and a link to it */}
       {social?.post_url && <PostCard social={social} />}
@@ -1064,7 +1067,7 @@ Takeaway: ${ov.takeaway}`;
                 {visualNotes && (
                   <div className="pt-3 border-t border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
                     <span className="text-[#7D756D] dark:text-neutral-400 font-medium block">
-                      What the search step was told about the media
+                      {visualNotes.media === "uploaded_image" ? "What a model read in the image" : "What the search step was told about the media"}
                     </span>
                     {visualNotes.status === "made" ? (
                       <>
@@ -1076,9 +1079,13 @@ Takeaway: ${ov.takeaway}`;
                           from{" "}
                           {visualNotes.media === "video_frames"
                             ? `${visualNotes.images} frame${visualNotes.images === 1 ? "" : "s"} of the video`
+                            : visualNotes.media === "uploaded_image"
+                            ? "the uploaded image"
                             : "the post's image"}
                           ,{" "}
-                          {visualNotes.query_writer
+                          {visualNotes.media === "uploaded_image"
+                            ? `with ${visualNotes.text_lines?.length ?? 0} line${visualNotes.text_lines?.length === 1 ? "" : "s"} of its text, which the claims below were picked from.`
+                            : visualNotes.query_writer
                             ? `given to the query writer, ${visualNotes.query_writer}, as clues for the search.`
                             : "given to the query writer, which wrote no query, so the search used the post's own text."}{" "}
                           They list what is visible, not what happened, and no verdict rests on them.
@@ -1122,7 +1129,9 @@ Takeaway: ${ov.takeaway}`;
                       </>
                     ) : (
                       <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
-                        The notes step failed, so the search used the post&apos;s text alone.
+                        {visualNotes.media === "uploaded_image"
+                          ? `The image's text could not be read (${visualNotes.error ?? "reason not recorded"}), so no claims in it were checked.`
+                          : "The notes step failed, so the search used the post\u2019s text alone."}
                       </p>
                     )}
                   </div>
@@ -1130,7 +1139,7 @@ Takeaway: ${ov.takeaway}`;
 
               </div>
 
-              {videoClaims.length > 0 && (
+              {videoClaims.length > 0 && result.video_speech?.from !== "image" && (
                 <div className="md:col-span-12">
                   <ClaimTimeline
                     claims={videoClaims}
@@ -1280,7 +1289,7 @@ Takeaway: ${ov.takeaway}`;
                   : factCheckLookup.status === "not_configured"
                   ? "Fact Check API not configured"
                   : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
-                  ? `No lookup for the post as a whole, which had no text; each of the video's claims was looked up on its own: ${describeClaimLookups(claimLookups)}, shown with each claim.`
+                  ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups)}, shown with each claim.`
                   : factCheckLookup.status === "skipped_no_claim_text"
                   ? "Not searched: this request had no claim text or post text to look up."
                   : factCheckLookup.status === "error"
