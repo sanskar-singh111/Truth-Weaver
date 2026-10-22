@@ -454,6 +454,8 @@ export interface VerificationResult {
   visual_notes?: VisualNotes | null;
   // Google Lens's exact matches for an X post's image (server/reverseImage.ts); null or absent when not searched
   reverse_image?: ReverseImage | null;
+  // Set when the same file and text were checked within 24 hours and this is that kept result
+  result_cache?: { hit: boolean; checked_at: string; expires_at: string } | null;
   // The speech and screen check of a linked video; null or absent when it was not asked for
   video_speech?: VideoSpeech | null;
   // Who the post or its video's claims say spoke the video's words, and whether a source ties

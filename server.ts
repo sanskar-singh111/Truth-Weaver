@@ -112,6 +112,7 @@ import {
   type TranscriptSegment,
 } from "./server/videoSpeech";
 import { exifDateCheck } from "./server/dateGap";
+import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
@@ -1251,6 +1252,10 @@ async function runSerpApiSearchLive(
 // Longest the whole web-search step may take. Each provider gets this once, shared across
 // its keys, so a slow key cannot stack timeouts.
 const SEARCH_TIMEOUT_MS = 12_000;
+
+// Results of uploads, by the file's SHA-256 and the text sent with it, for 24 hours (see
+// server/resultCache.ts). Results only: no copy of a file is kept.
+const resultCache = createResultCache();
 
 // Google Lens searches (SerpAPI's google_lens engine) are counted apart from web searches and
 // stop at LENS_MONTHLY_LIMIT this UTC month, so SerpAPI's web-search fallback keeps the rest of
@@ -8495,7 +8500,38 @@ async function startServer() {
             eval_tape: { mode, file: path.relative(process.cwd(), file), calls: run.calls, misses: run.misses, approximate: run.approximate },
           });
         }
+        // The same file sent again with the same text and link within 24 hours gets the result
+        // kept for it (see server/resultCache.ts); the file's own preview comes from this upload
+        const upload = req.file;
+        const uploadDataUrl = upload
+          ? uploadedMediaPreview({ isVideo: upload.mimetype.startsWith("video/") || /\.(mp4|mov|webm|avi|mkv)$/i.test(upload.originalname ?? ""), buffer: upload.buffer, mime: upload.mimetype })
+          : null;
+        const cacheKey = upload
+          ? uploadCacheKey({ fileSha256: crypto.createHash("sha256").update(upload.buffer).digest("hex"), mime: upload.mimetype, claimText, url: targetUrl })
+          : null;
+        if (cacheKey) {
+          const kept = resultCache.get(cacheKey, uploadDataUrl);
+          if (kept) {
+            const checkedAt = new Date(kept.storedAt).toISOString();
+            console.log(`[Cache] The same upload and text were checked at ${checkedAt}; the kept result is sent, and nothing is searched or asked again.`);
+            return res.json(
+              guardResponseSize({
+                ...kept.result,
+                result_cache: { hit: true, checked_at: checkedAt, expires_at: new Date(kept.storedAt + RESULT_CACHE_TTL_MS).toISOString() },
+              })
+            );
+          }
+        }
         const result = await verify();
+        if (cacheKey) {
+          const notKept = notCacheableReason(result);
+          const stored = !notKept && resultCache.set(cacheKey, result, uploadDataUrl);
+          const stats = resultCache.stats();
+          console.log(
+            `[Cache] Result ${stored ? "kept for 24 hours" : `not kept (${notKept ?? "larger than the cache"})`}; ` +
+              `the cache holds ${stats.entries} result(s), ${Math.round(stats.bytes / 1024)} KB.`
+          );
+        }
         return res.json(guardResponseSize(result));
       } catch (err: any) {
         console.error("[Server Error]", err);

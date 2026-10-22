@@ -852,6 +852,17 @@ Takeaway: ${ov.takeaway}`;
         <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} mediaNoun={claimMediaNoun(result.video_speech?.from)} thumbnail={summaryThumbnail} />
       )}
 
+      {/* A result kept from an earlier check of the same file and text (server/resultCache.ts) */}
+      {result.result_cache?.hit && (
+        <p className="no-print mt-3 px-4 py-2.5 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50 dark:bg-sky-950/30 text-xs leading-relaxed text-sky-900 dark:text-sky-200 flex items-start gap-2">
+          <Info className="w-4 h-4 shrink-0 mt-px" aria-hidden="true" />
+          <span>
+            This file was checked with the same text at {new Date(result.result_cache.checked_at).toLocaleString()}, and this is that result: nothing was
+            searched or asked again. Results are kept for 24 hours; upload it again after that for a new check.
+          </span>
+        </p>
+      )}
+
       {/* The post the result is about: who posted it, when, and a link to it */}
       {social?.post_url && <PostCard social={social} />}
 

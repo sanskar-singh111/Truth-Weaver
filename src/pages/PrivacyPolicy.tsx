@@ -231,7 +231,7 @@ export default function PrivacyPolicy() {
             Do not submit personal or sensitive information: photos of people, identity documents, private messages,
             health, financial or legal details, or anything you would not want a third party to see.
           </li>
-          <li>Your past results are kept only in your own browser.</li>
+          <li>Your past results are kept in your own browser. The server keeps the result of an uploaded file in memory for up to 24 hours (results, not files; see below).</li>
         </ul>
       </LegalSection>
 
@@ -341,6 +341,16 @@ export default function PrivacyPolicy() {
             (which is made from your claim or post) and the results Tavily or SerpAPI returned for it are kept in the
             server&apos;s memory for up to 24 hours, so the same search is not sent again. They are not written to disk
             and are gone when the server restarts.
+          </li>
+          <li>
+            <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Results of uploads:</span> the result
+            of a check of an uploaded file is kept in the server&apos;s memory for up to 24 hours, under a fingerprint
+            (SHA-256) of the file&apos;s bytes with the text and link sent with it, so the same file sent again with the
+            same text gets that result without being checked again. This cache holds results, not files: the
+            verdict, the sources, the text read in an image or the transcript of a video or audio file, and the small
+            frame thumbnails a result shows. The copy of an uploaded image or audio file a result carries is taken out
+            before it is kept. At most 200 results (50 MB) are kept, oldest dropped first; nothing is written to disk,
+            and all of it is gone when the server restarts.
           </li>
           <li>
             <span className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">Uploaded files:</span> held in memory
