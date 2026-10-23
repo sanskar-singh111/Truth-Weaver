@@ -1204,7 +1204,8 @@ Takeaway: ${ov.takeaway}`;
       )}
 
       {/* What the video says and what was on screen while it said it */}
-      {result.video_speech && !mediaCheck && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
+      {/* Shown in a media check too: it says which step stopped and why no claim was checked */}
+      {result.video_speech && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
 
       {/* 9. Atomic Claims Decomposition, as the claims when the video made none */}
       {videoClaims.length === 0 && atomicClaimsSection}

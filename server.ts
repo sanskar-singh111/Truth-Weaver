@@ -3216,7 +3216,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   for (const skipGroq of tries) {
     const timeoutMs = Math.min(CLAIM_PICKER_TIMEOUT_MS, stage.deadlineAt - Date.now());
     if (timeoutMs <= 500) {
-      failures.push("no time left");
+      failures.push(`no time left: the ${mediaNoun(from)}'s time limit for this step ran out`);
       break;
     }
     const answer = await askQuickModel(instruction, input, {
@@ -3272,7 +3272,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   result.claims = withCodeClaims([]);
   result.reason =
     from === "image"
-      ? `The image's text was read, but no model could pick its claims (${clipText(failures.join("; "), 200)}).${result.claims.length > 0 ? " Only who says what in it is checked." : ""}`
+      ? `The image's text was read, but the check stopped while picking its claims: no model could pick them (${clipText(failures.join("; "), 200)}).${result.claims.length > 0 ? " Only who says what in it is checked." : " None of its claims is checked."}`
       : `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
 }
 
@@ -3302,7 +3302,7 @@ function hindiMediaNoun(from: ClaimMedia | null | undefined): string {
 }
 
 // Longest the claims in an uploaded image's text may take to pick, once the text is read
-const IMAGE_CLAIMS_BUDGET_MS = 15_000;
+const IMAGE_CLAIMS_BUDGET_MS = envMs("IMAGE_CLAIMS_BUDGET_MS", 15_000);
 
 /**
  * The claims in the text read from an uploaded image sent with no claim (see
@@ -3337,7 +3337,7 @@ async function claimsInImageText(notes: VisualNotes | null): Promise<VideoSpeech
     await pickVideoClaims(stage, { text: "", postedMonth: null }, "image");
   } catch (err: any) {
     result.status = "failed";
-    result.reason = `The image's claims could not be picked: ${clipText(String(err?.message || err), 200)}`;
+    result.reason = `The image's text was read, but the check stopped while picking its claims: ${clipText(String(err?.message || err), 200)}. None of its claims is checked.`;
     console.warn(`[Image] ${result.reason}`);
   }
   result.seconds = Number(secondsSince(startedAt));
