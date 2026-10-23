@@ -221,7 +221,7 @@ export interface ChronologicalMilestone {
 
 // Whether the model that answered was actually given the media
 export interface MediaInspection {
-  media_kind: "image" | "video";
+  media_kind: "image" | "video" | "audio";
   media_source: "upload" | "url";
   model_saw_media: boolean;
   model_input: "uploaded_file" | "sampled_frame" | "post_image" | "none";
@@ -262,6 +262,17 @@ export interface VisualNotes {
   query_writer: string | null;
   // For an uploaded image: every line of its text, with what each line is (see server/imageText.ts)
   text_lines?: Array<{ start: number; end: number; text: string; role?: string }>;
+}
+
+// Facts about an uploaded audio file: from its bytes, and its length and codec as ffprobe read
+// them for the speech check (null when not read)
+export interface AudioFileFacts {
+  file_name: string | null;
+  mime_type: string | null;
+  file_size_bytes: number | null;
+  sha256: string | null;
+  duration_seconds: number | null;
+  codec: string | null;
 }
 
 // A reverse image search of an X post's image (server/reverseImage.ts)
@@ -467,6 +478,9 @@ export interface VerificationResult {
   // With "video_claims": the post's text is only an opinion, or no text was sent with the video
   verdict_basis_reason?: "opinion" | "no_text" | null;
   is_video: boolean;
+  // An uploaded audio file (never called an image or a video), and what was read from it
+  is_audio?: boolean;
+  audio_file?: AudioFileFacts | null;
   video_url?: string;
   // true when the server's video proxy is turned off: the result has no playable link for the
   // X video, and the page shows its thumbnail and a link to the post instead of a player

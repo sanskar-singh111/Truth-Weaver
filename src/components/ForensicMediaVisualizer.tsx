@@ -19,6 +19,7 @@ import {
   NO_CAMERA_METADATA_HINT,
   NOT_IN_FILE,
   NOT_MEASURED,
+  audioFileFacts,
   imageMetadataFacts,
   lacksCameraMetadata,
   sightengineUsageText,
@@ -44,6 +45,10 @@ function formatBytes(bytes?: number | null): string {
  */
 export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = ({ result }) => {
   const isVideo = result.is_video === true;
+  // An uploaded audio file: its own facts, no image or video wording, no Sightengine readings
+  const isAudio = result.is_audio === true;
+  const audioMeta = result.audio_file;
+  const kindNoun = (kind: string) => (kind === "audio" ? "audio file" : kind);
   const inspection = result.media_inspection;
   const sensors = result.data.video_forensics;
   const vidMeta = result.backend_vid_data;
@@ -73,7 +78,15 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   const mixedFrames =
     temporalFrames.some((f) => f.ai_generated >= SIGNAL_HIGH) && temporalFrames.some((f) => f.ai_generated < SIGNAL_MEDIUM);
 
-  const fileFacts: Array<{ label: string; value: string; mono?: boolean }> = isVideo
+  const fileFacts: Array<{ label: string; value: string; mono?: boolean }> = isAudio
+    ? [
+        { label: "File name", value: audioMeta?.file_name || NOT_MEASURED },
+        { label: "Type", value: audioMeta?.mime_type || NOT_MEASURED },
+        { label: "Size", value: formatBytes(audioMeta?.file_size_bytes) },
+        ...audioFileFacts(audioMeta),
+        { label: "SHA-256 of file", value: audioMeta?.sha256 || NOT_MEASURED, mono: true },
+      ]
+    : isVideo
     ? [
         { label: "File name", value: vidMeta?.file_name || NOT_MEASURED },
         { label: "Type", value: vidMeta?.mime_type || NOT_MEASURED },
@@ -100,7 +113,9 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
   // out and only the line saying why is shown
   const anyFileFactMeasured = fileFacts.some((fact) => fact.value !== NOT_MEASURED);
 
-  const fileFactsSource = isVideo
+  const fileFactsSource = isAudio
+    ? "Size and SHA-256 computed from the uploaded bytes; duration and audio codec read with ffprobe for the speech check."
+    : isVideo
     ? vidMeta?.metadata_source === "ffprobe"
       ? "Size and SHA-256 computed from the uploaded bytes; duration, frame rate, resolution, codec and audio track read with ffprobe."
       : vidMeta?.sha256
@@ -119,13 +134,15 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
     >
       {/* Header Bar */}
       <div className="flex items-center gap-2 border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
-        {isVideo ? (
+        {isAudio ? (
+          <Mic className="w-4 h-4 text-violet-500" />
+        ) : isVideo ? (
           <Film className="w-4 h-4 text-sky-500" />
         ) : (
           <Camera className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />
         )}
         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589]">
-          {isVideo ? "Video: File Facts & Sensor Readings" : "Image: File Facts & Sensor Readings"}
+          {isAudio ? "Audio file: File Facts" : isVideo ? "Video: File Facts & Sensor Readings" : "Image: File Facts & Sensor Readings"}
         </h3>
       </div>
 
@@ -152,8 +169,8 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                     : `The model saw ${inspection.frames_sent} frames of this video`
                   : inspection.model_input === "post_image"
                   ? "The model received the post's image"
-                  : `The model received this ${inspection.media_kind}`
-                : `The model did not analyze this ${inspection.media_kind}`}
+                  : `The model received this ${kindNoun(inspection.media_kind)}`
+                : `The model did not analyze this ${kindNoun(inspection.media_kind)}`}
             </span>
             <p className="leading-relaxed">{inspection.note}</p>
           </div>
@@ -188,7 +205,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         )}
 
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{fileFactsSource}</p>
-        {!isVideo && imgMeta?.exif_date_check && (
+        {!isVideo && !isAudio && imgMeta?.exif_date_check && (
           <p
             className={`text-[11px] leading-relaxed ${
               imgMeta.exif_date_check.flagged ? "text-amber-700 dark:text-amber-400 font-medium" : "text-[#7D756D] dark:text-neutral-400"
@@ -198,9 +215,17 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             {imgMeta.exif_date_check.note}
           </p>
         )}
-        {!isVideo && (
+        {!isVideo && !isAudio && (
           <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
             Not checked by this app: C2PA content credentials, perceptual hash, error-level analysis.
+          </p>
+        )}
+        {isAudio && (
+          <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">
+            {result.video_speech?.transcript
+              ? "Speech transcript: a machine transcript of the audio file's speech is under \u201CClaims made in the audio file\u201D. "
+              : "Speech transcript: not made for this audio file (the reason is under \u201CClaims made in the audio file\u201D). "}
+            Sightengine checks images and video frames, so it does not check an audio file. Not produced by this app: voice-clone or waveform analysis of an uploaded audio file.
           </p>
         )}
         {isVideo && (
@@ -214,7 +239,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
       </div>
 
       {/* Sensor readings (Sightengine & Resemble AI) */}
-      {sensors && (
+      {sensors && !isAudio && (
         <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#151311] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[#2D2A26] dark:text-[#EDE8E1]">

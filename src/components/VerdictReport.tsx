@@ -28,6 +28,7 @@ import {
   BadgeCheck,
   MessageSquareQuote,
   Info,
+  Mic,
 } from "lucide-react";
 import { VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
@@ -45,6 +46,8 @@ import {
   OPINION_NOTE,
   claimMediaNoun,
   claimsBasisNote,
+  audioFileFacts,
+  uploadKindNoun,
   headlineConfidence,
   imageMetadataFacts,
   isMediaCheck,
@@ -423,7 +426,7 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   // Media with no claim text: the result is a media check, not a verdict
   const mediaCheck = isMediaCheck(result);
   const heroTheme = mediaCheck ? HERO_VERDICT_THEMES.Unverified : HERO_VERDICT_THEMES[ov.verdict_label] || HERO_VERDICT_THEMES.Unverified;
-  const HeroIcon = mediaCheck ? (result.is_video ? Film : ImageIcon) : heroTheme.icon;
+  const HeroIcon = mediaCheck ? (result.is_audio ? Mic : result.is_video ? Film : ImageIcon) : heroTheme.icon;
 
   // A fallback response is the server's non-answer: no model produced a verdict or scores
   const isFallback = Boolean(result.is_fallback);
@@ -619,7 +622,9 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
       ? "Sightengine returned no score"
       : sensors?.manipulation_status || "Not checked";
   const vidMeta = result.backend_vid_data;
-  const mediaFileFacts: Array<{ label: string; value: string }> = result.is_video
+  const mediaFileFacts: Array<{ label: string; value: string }> = result.is_audio
+    ? audioFileFacts(result.audio_file)
+    : result.is_video
     ? [
         { label: "Frames checked", value: typeof sensors?.frames_analyzed === "number" ? String(sensors.frames_analyzed) : NOT_MEASURED },
         { label: "Duration", value: typeof vidMeta?.duration_seconds === "number" ? `${vidMeta.duration_seconds}s` : NOT_MEASURED },
@@ -629,8 +634,13 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
     : imageMetadataFacts(result.backend_img_data || result.data.image_forensics);
   const mediaCheckFacts: Array<{ label: string; value: string }> = mediaCheck
     ? [
-        { label: "AI-generated (Sightengine)", value: sensorReading("AI-generation", sensors?.visual_analysis?.ai_generated_score_percent) },
-        { label: "Deepfake (Sightengine)", value: sensorReading("deepfake", sensors?.visual_analysis?.deepfake_score_percent) },
+        // Sightengine checks images and video frames, never an audio file
+        ...(result.is_audio
+          ? []
+          : [
+              { label: "AI-generated (Sightengine)", value: sensorReading("AI-generation", sensors?.visual_analysis?.ai_generated_score_percent) },
+              { label: "Deepfake (Sightengine)", value: sensorReading("deepfake", sensors?.visual_analysis?.deepfake_score_percent) },
+            ]),
         // Left out when none was read (a linked file is not downloaded); the media panel says why
         ...(mediaFileFacts.some((fact) => fact.value !== NOT_MEASURED) ? mediaFileFacts : []),
       ]
@@ -770,7 +780,7 @@ Takeaway: ${ov.takeaway}`;
 
             <p className="text-xs sm:text-sm font-medium text-white/80">
               {mediaCheck
-                ? `No claim was submitted with this ${result.is_video ? "video" : "image"}, so there was nothing to verify. These are automated sensor results and file metadata, not a verdict.`
+                ? `No claim was submitted with this ${uploadKindNoun(result)}, so there was nothing to verify. These are automated sensor results and file metadata, not a verdict.`
                 : noEvidence
                 ? result.grounding?.status === "limit_reached"
                   ? "Search limit is used up this month, so no evidence could be retrieved and no model was asked."
@@ -801,7 +811,7 @@ Takeaway: ${ov.takeaway}`;
                   ))}
                 </dl>
                 {sensors?.visual_checked && <p className="text-[11px] text-white/75 leading-relaxed">{DETECTOR_CAVEAT}</p>}
-                {!result.is_video && lacksCameraMetadata(result.backend_img_data || result.data.image_forensics) && (
+                {!result.is_video && !result.is_audio && lacksCameraMetadata(result.backend_img_data || result.data.image_forensics) && (
                   <p className="text-[11px] text-white/75 leading-relaxed">{NO_CAMERA_METADATA_HINT}</p>
                 )}
               </div>
@@ -1035,8 +1045,8 @@ Takeaway: ${ov.takeaway}`;
 
                   return (
                     <div className="w-full h-32 rounded-lg bg-[#F4F1EC] dark:bg-neutral-800 flex flex-col items-center justify-center text-[#5C554E] dark:text-neutral-300 text-xs gap-2">
-                      <ImageIcon className="w-6 h-6 text-[#3E664C] dark:text-emerald-400" />
-                      <span className="font-mono text-[11px]">No preview available</span>
+                      {result.is_audio ? <Mic className="w-6 h-6 text-violet-500" /> : <ImageIcon className="w-6 h-6 text-[#3E664C] dark:text-emerald-400" />}
+                      <span className="font-mono text-[11px]">{result.is_audio ? "Audio file: the server does not send it back" : "No preview available"}</span>
                     </div>
                   );
                 })()}
@@ -1046,7 +1056,7 @@ Takeaway: ${ov.takeaway}`;
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[#7D756D] dark:text-neutral-400 font-medium">Platform / Origin:</span>
                   <span className="px-2 py-0.5 rounded bg-[#F4F1EC] dark:bg-neutral-800 border border-[#E6E1DA] dark:border-[#2C2824] text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
-                    {social?.platform || (result.is_video ? "Uploaded video" : "Uploaded file")}
+                    {social?.platform || (result.is_video ? "Uploaded video" : result.is_audio ? "Uploaded audio file" : "Uploaded file")}
                   </span>
                   {social?.post_url && (
                     <a
@@ -1329,7 +1339,7 @@ Takeaway: ${ov.takeaway}`;
                   : factCheckLookup.status === "not_configured"
                   ? "Fact Check API not configured"
                   : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
-                  ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups)}, shown with each claim.`
+                  ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}, shown with each claim.`
                   : factCheckLookup.status === "skipped_no_claim_text"
                   ? "Not searched: this request had no claim text or post text to look up."
                   : factCheckLookup.status === "error"

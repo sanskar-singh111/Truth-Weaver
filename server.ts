@@ -1004,10 +1004,11 @@ const searchQuota = createSearchQuota({
 });
 
 /** Why a video's extra searches are skipped this month, or null when they may run */
-function videoSearchesRefused(): string | null {
+// `noun` names the media the claims are in: "video", "audio file" or "image" (see mediaNoun)
+function videoSearchesRefused(noun: string = "video"): string | null {
   const month = tavilyMonth.get();
   if (month.count < TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT) return null;
-  return `This month's Tavily searches (${month.count}) have reached the limit of ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT} set for this server's video checks, so the video's extra searches were skipped.`;
+  return `This month's Tavily searches (${month.count}) have reached the limit of ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT} set for this server's ${noun} checks, so the ${noun}'s extra searches were skipped.`;
 }
 
 /**
@@ -3111,7 +3112,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   };
   if (read.segments.length === 0) {
     result.status = "done";
-    result.reason = "No speech was found in the video's audio.";
+    result.reason = result.from === "audio" ? "No speech was found in the audio file." : "No speech was found in the video's audio.";
   }
 }
 
@@ -3191,7 +3192,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   if (segments.length === 0) return;
   const tag = from === "image" ? "[Image]" : "[Speech]";
   if (claimsTheBudgetCanSearch() === 0) {
-    result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused() ?? "No search provider is configured."}`;
+    result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused(mediaNoun(from)) ?? "No search provider is configured."}`;
     console.warn(`${tag} ${result.reason}`);
     return;
   }
@@ -3295,6 +3296,11 @@ const VIDEO_LAYOUT_KEEP_MS = 10 * 60_000;
  * its packets without decoding them; null when ffprobe is missing or fails. Never called for a
  * linked video read through the relay: listing its packets would download all of it.
  */
+/** mediaNoun in Hindi, for the notices written in Hindi: "वीडियो", "ऑडियो फ़ाइल" or "तस्वीर" */
+function hindiMediaNoun(from: ClaimMedia | null | undefined): string {
+  return from === "audio" ? "ऑडियो फ़ाइल" : from === "image" ? "तस्वीर" : "वीडियो";
+}
+
 // Longest the claims in an uploaded image's text may take to pick, once the text is read
 const IMAGE_CLAIMS_BUDGET_MS = 15_000;
 
@@ -3579,7 +3585,7 @@ async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: numb
  * Each claim's own Fact Check API lookup runs alongside (see lookupVideoClaimFactChecks).
  */
 async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
-  const refused = videoSearchesRefused();
+  const refused = videoSearchesRefused(mediaNoun(speech.from));
   if (refused) console.warn(`[Speech] ${refused}`);
   // Each claim with an article on screen that can be searched for
   for (const claim of speech.claims) {
@@ -4409,10 +4415,10 @@ function formatVerificationResponse(
       verdictAdjustment = {
         original_verdict: original,
         reason: isMostlyDevanagari(extras.claimText ?? "")
-          ? `पोस्ट का पाठ एक राय है, पर उसके वीडियो में तथ्य के दावे हैं (${rankedList}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
+          ? `पोस्ट का पाठ एक राय है, पर उसके ${hindiMediaNoun(speech?.from)} में तथ्य के दावे हैं (${rankedList}), इसलिए कुल नतीजा उन्हीं से तय हुआ: ${fromVideo}।`
           : noText
           ? `No text was sent with this ${mediaNoun(speech?.from)}, so its own claims were rated (${rankedList}); the overall verdict follows them: ${fromVideo}.`
-          : `The post's text is an opinion, but its video makes factual claims, rated ${rankedList}; the overall verdict follows them: ${fromVideo}.`,
+          : `The post's text is an opinion, but its ${mediaNoun(speech?.from)} makes factual claims, rated ${rankedList}; the overall verdict follows them: ${fromVideo}.`,
       };
       console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${rankedList}.`);
     } else {
@@ -4487,8 +4493,8 @@ function formatVerificationResponse(
     verdictAdjustment = {
       original_verdict: verdictAdjustment?.original_verdict ?? original,
       reason: isMostlyDevanagari(extras.claimText ?? "")
-        ? `पोस्ट का दावा Supported आँका गया, पर उसके वीडियो के दावे ${falseOnes} आँके गए, इसलिए यह नतीजा Mixed दिखाया गया है।`
-        : `The post's claim was rated Supported, but claims made in its video were rated ${falseOnes}, so this result is shown as Mixed.`,
+        ? `पोस्ट का दावा Supported आँका गया, पर उसके ${hindiMediaNoun(speech?.from)} के दावे ${falseOnes} आँके गए, इसलिए यह नतीजा Mixed दिखाया गया है।`
+        : `The post's claim was rated Supported, but claims made in its ${mediaNoun(speech?.from)} were rated ${falseOnes}, so this result is shown as Mixed.`,
     };
     reportedVerdict.verdict_label = blocked;
     console.warn(`[Evidence] Verdict changed from ${original} to Mixed: the video's claims ${falseOnes} were rated false.`);
@@ -4616,16 +4622,22 @@ function formatVerificationResponse(
   const isUploadedVideo = Boolean(
     isMedia && (mediaMime?.startsWith("video/") || fileName?.match(/\.(mp4|mov|webm|avi|mkv)$/i))
   );
+  // An audio file is neither an image nor a video: it gets its own facts and is never called either
+  const isUploadedAudio = Boolean(isMedia && !isUploadedVideo && mediaMime?.startsWith("audio/"));
   const isUploadedImage = Boolean(
-    isMedia && (mediaMime?.startsWith("image/") || fileName?.match(/\.(jpg|jpeg|png|webp|gif|bmp|svg)$/i) || (!isUploadedVideo && !!mediaBuffer))
+    isMedia && !isUploadedAudio && (mediaMime?.startsWith("image/") || fileName?.match(/\.(jpg|jpeg|png|webp|gif|bmp|svg)$/i) || (!isUploadedVideo && !!mediaBuffer))
   );
 
   let isVideo = false;
   let isImage = false;
+  let isAudio = false;
   let hasMedia = false;
 
   if (isUploadedVideo) {
     isVideo = true;
+    hasMedia = true;
+  } else if (isUploadedAudio) {
+    isAudio = true;
     hasMedia = true;
   } else if (isUploadedImage) {
     isImage = true;
@@ -4640,7 +4652,7 @@ function formatVerificationResponse(
     }
   }
 
-  const isUploadedMedia = isUploadedVideo || isUploadedImage;
+  const isUploadedMedia = isUploadedVideo || isUploadedImage || isUploadedAudio;
   const uploadedBytes = isUploadedMedia && mediaBuffer ? mediaBuffer : null;
   const uploadedSha256 = uploadedBytes ? crypto.createHash("sha256").update(uploadedBytes).digest("hex") : null;
 
@@ -4744,7 +4756,7 @@ function formatVerificationResponse(
   // so instead of presenting the verdict as a visual inspection.
   let mediaInspection: Record<string, unknown> | null = null;
   if (hasMedia) {
-    const kind = isVideo ? "video" : "image";
+    const kind = isVideo ? "video" : isAudio ? "audio file" : "image";
     const who = extras.answeredBy;
     const input: ModelMediaInput = who ? extras.modelMediaInput ?? "none" : "none";
     let note: string;
@@ -4766,7 +4778,7 @@ function formatVerificationResponse(
       note = `${who} was not sent the ${kind} from the linked post and did not analyze it. The verdict is based on the post text and any search results.`;
     }
     mediaInspection = {
-      media_kind: kind,
+      media_kind: isAudio ? "audio" : kind,
       media_source: isUploadedMedia ? "upload" : "url",
       model_saw_media: input !== "none",
       model_input: input,
@@ -4897,6 +4909,19 @@ function formatVerificationResponse(
     // result is the sensor readings and file facts, not a verdict
     media_check_only: mediaCheckOnly,
     is_video: isVideo,
+    // An uploaded audio file, with what was read from it; absent for anything else
+    is_audio: isAudio || undefined,
+    audio_file: isAudio
+      ? {
+          file_name: fileName || null,
+          mime_type: mediaMime || null,
+          file_size_bytes: uploadedBytes ? uploadedBytes.length : null,
+          sha256: uploadedSha256,
+          // Read by ffprobe for the speech check; null when it was not read
+          duration_seconds: extras.videoSpeech?.from === "audio" ? extras.videoSpeech.video_seconds : null,
+          codec: extras.videoSpeech?.from === "audio" ? extras.videoSpeech.audio?.codec ?? null : null,
+        }
+      : undefined,
     video_url: videoUrl,
     // Only present (true) when the media proxy is off and the video had a proxy link
     video_proxy_off: videoProxyOff || undefined,
@@ -6482,7 +6507,7 @@ async function verifyClaimCascade(
       }
     : null;
 
-  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : "image"} file` : "Text Claim (Bypassing)")}`);
+  console.log(`[Cascade] Hard Forensic Sensors Target: ${targetForensicMediaUrl || (mediaBuffer ? `Uploaded ${isUploadedVideo ? "video" : isUploadedAudio ? "audio" : "image"} file` : "Text Claim (Bypassing)")}`);
   // The frames cut from a video, handed over as soon as they are cut; null when none will be
   let handOverFrames: (frames: SampledFrame[] | null) => void = () => {};
   const videoFramesReady = new Promise<SampledFrame[] | null>((resolve) => (handOverFrames = resolve));
@@ -7073,7 +7098,9 @@ async function verifyClaimCascade(
     if (lines.length === 0) return "";
     return (
       `\nMACHINE READINGS OF THE MEDIA (instead of the media itself; they are not numbered sources, and say only what is visible or said, not what happened):\n${lines.join("\n")}\n` +
-      `Use them to understand what the post's media shows and says. Say that a detail comes from the video's notes or transcript, never that you saw or heard it. A verdict about a real-world event must still rest on the numbered sources.`
+      `Use them to understand what the post's media shows and says. Say that a detail comes from ${
+        speechForQuery?.from === "image" ? "the image's notes or text lines" : speechForQuery?.from === "audio" ? "the audio file's transcript" : "the video's notes or transcript"
+      }, never that you saw or heard it. A verdict about a real-world event must still rest on the numbered sources.`
     );
   };
 
@@ -7234,7 +7261,7 @@ async function verifyClaimCascade(
   const visualForensicData = mediaAnalysis?.visual ?? visualNotMeasured(SENSOR_NOT_APPLICABLE);
   // Resemble AI takes a media URL only, so the audio of an uploaded video is not checked
   const acousticForensicData = mediaBuffer
-    ? acousticNotMeasured(isUploadedVideo ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_NO_AUDIO)
+    ? acousticNotMeasured(isUploadedVideo || isUploadedAudio ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_NO_AUDIO)
     : sensedAcoustic;
 
   const forensicsTelemetry = {
@@ -7250,7 +7277,7 @@ async function verifyClaimCascade(
   const signalLines: string[] = [];
   if (hasAnyMedia) {
     signalLines.push(
-      `- Media checked: ${targetForensicMediaUrl || `Uploaded ${isUploadedVideo ? "video" : "image"} file`}`,
+      `- Media checked: ${targetForensicMediaUrl || `Uploaded ${isUploadedVideo ? "video" : isUploadedAudio ? "audio" : "image"} file`}`,
       `- Sightengine AI-generated score${sampledFrames ? " (highest sampled frame)" : ""}: ${measured(visualForensicData.ai_generated_score)}`,
       `- Sightengine deepfake score${sampledFrames ? " (highest sampled frame)" : ""}: ${measured(visualForensicData.deepfake_score)}`,
       `- Sightengine status: "${visualForensicData.manipulation_status}"${!visualForensicData.checked && visualForensicData.detail ? ` (${visualForensicData.detail})` : ""}`
@@ -7337,7 +7364,7 @@ async function verifyClaimCascade(
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
       prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
-        `- Asset Type: ${mediaMime || "Unknown"} (${isVideo ? "Video" : "Image / Document"})\n` +
+        `- Asset Type: ${mediaMime || "Unknown"} (${isVideo ? "Video" : isUploadedAudio ? "Audio" : "Image / Document"})\n` +
         `- File Name: ${fileName || "Uploaded Evidence"}\n` +
         `- Size: ${mediaBuffer ? Math.round(mediaBuffer.length / 1024) : 0} KB\n` +
         (rawInput ? `- User Inquiry / Claim: "${rawInput}"\n` : "") +

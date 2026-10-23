@@ -24,9 +24,9 @@ export function countClaimLookups(claims: Array<{ fact_check?: ClaimFactCheck | 
   return { lookups: sent.length, answered: answered.length, failed: sent.length - answered.length, entries: answered.reduce((n, f) => n + f.hits, 0) };
 }
 
-/** "3 entries from 6 lookups of the video's claims (1 failed)" */
-export function describeClaimLookups(count: ClaimLookupCount): string {
+/** "3 entries from 6 lookups of the video's claims (1 failed)"; `noun` names the media ("audio file", "image") */
+export function describeClaimLookups(count: ClaimLookupCount, noun: string = "video"): string {
   const entries = `${count.entries} ${count.entries === 1 ? "entry" : "entries"}`;
-  const lookups = `${count.lookups} ${count.lookups === 1 ? "lookup" : "lookups"} of the video's claims`;
+  const lookups = `${count.lookups} ${count.lookups === 1 ? "lookup" : "lookups"} of the ${noun}'s claims`;
   return `${entries} from ${lookups}${count.failed > 0 ? ` (${count.failed} failed)` : ""}`;
 }

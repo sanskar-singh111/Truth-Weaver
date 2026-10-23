@@ -15,6 +15,7 @@ test("the lookups sent for a video's claims are counted, with the entries they r
   assert.deepEqual(count, { lookups: 3, answered: 2, failed: 1, entries: 2 });
   assert.equal(describeClaimLookups(count!), "2 entries from 3 lookups of the video's claims (1 failed)");
   assert.equal(describeClaimLookups({ lookups: 1, answered: 1, failed: 0, entries: 1 }), "1 entry from 1 lookup of the video's claims");
+  assert.equal(describeClaimLookups({ lookups: 2, answered: 2, failed: 0, entries: 0 }, "audio file"), "0 entries from 2 lookups of the audio file's claims");
 });
 
 test("no lookup sent is null, not zero", () => {

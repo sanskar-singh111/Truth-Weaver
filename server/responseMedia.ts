@@ -67,11 +67,12 @@ const IMAGE_PREVIEW_MAX_BYTES = 15 * 1024 * 1024;
 /**
  * The preview an upload gets in the response: for a video, only the small thumbnail of one of
  * its frames (never the video), for an image the image itself as a data URL (up to
- * IMAGE_PREVIEW_MAX_BYTES). undefined when there is none.
+ * IMAGE_PREVIEW_MAX_BYTES), for an audio file none. undefined when there is none.
  */
 export function uploadedMediaPreview(input: { isVideo: boolean; buffer?: Buffer | null; mime?: string | null; videoThumbnail?: string | null }): string | undefined {
   if (input.isVideo) return input.videoThumbnail ?? undefined;
-  if (!input.buffer || !input.mime || input.buffer.length > IMAGE_PREVIEW_MAX_BYTES) return undefined;
+  // An audio file (or anything else) is never sent back
+  if (!input.buffer || !input.mime?.startsWith("image/") || input.buffer.length > IMAGE_PREVIEW_MAX_BYTES) return undefined;
   return `data:${input.mime};base64,${input.buffer.toString("base64")}`;
 }
 

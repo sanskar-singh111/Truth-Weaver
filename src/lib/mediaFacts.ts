@@ -1,4 +1,4 @@
-import { ImageForensics, VerificationResult, VideoForensics } from "../types/verification";
+import { AudioFileFacts, ImageForensics, VerificationResult, VideoForensics } from "../types/verification";
 
 export const NOT_MEASURED = "Not measured";
 // The file was read and does not hold this tag
@@ -40,6 +40,19 @@ export function imageMetadataFacts(meta?: ImageForensics | null): Array<{ label:
     { label: "Software (EXIF)", value: exif && exif.status === "read" && exif.software === undefined ? NOT_MEASURED : tag(exif?.software) },
     // Presence only: the server never sends the coordinates
     { label: "GPS (EXIF)", value: tag(exif?.gps_present ? "GPS location present" : null) },
+  ];
+}
+
+/** What the result's media is called: "audio file", "video" or "image" */
+export function uploadKindNoun(result: Pick<VerificationResult, "is_audio" | "is_video">): string {
+  return result.is_audio ? "audio file" : result.is_video ? "video" : "image";
+}
+
+/** An uploaded audio file's facts, each "Not measured" when it was not read */
+export function audioFileFacts(audio?: AudioFileFacts | null): Array<{ label: string; value: string }> {
+  return [
+    { label: "Duration", value: typeof audio?.duration_seconds === "number" ? `${audio.duration_seconds}s` : NOT_MEASURED },
+    { label: "Audio codec", value: audio?.codec || NOT_MEASURED },
   ];
 }
 

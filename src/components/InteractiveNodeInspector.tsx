@@ -1,7 +1,7 @@
 import React from "react";
 import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
-import { OPINION_NOTE, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
+import { OPINION_NOTE, claimMediaNoun, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
 import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 
@@ -83,7 +83,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const claimLookups = countClaimLookups(result.video_speech?.claims);
   const factChecksGiven =
     factCheckStatus === "skipped_no_claim_text" && claimLookups
-      ? describeClaimLookups(claimLookups)
+      ? describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))
       : factCheckStatus === "found"
       ? String(factCheckCount)
       : factCheckStatus === "none_found"
@@ -100,7 +100,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const hasMedia = Boolean(inspection);
   const sensors = result.data.video_forensics;
   const anySensorMeasured = Boolean(sensors?.visual_checked || sensors?.acoustic_checked);
-  const fileMeta = result.is_video ? result.backend_vid_data : result.backend_img_data || result.data.image_forensics;
+  const fileMeta = result.is_audio ? result.audio_file : result.is_video ? result.backend_vid_data : result.backend_img_data || result.data.image_forensics;
   const imageMeta = result.backend_img_data || result.data.image_forensics;
   const c2pa = describeC2pa(imageMeta?.content_credentials_c2pa);
 
@@ -121,7 +121,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const modelMediaInput = !inspection
     ? "No media in this request"
     : inspection.model_input === "uploaded_file"
-    ? `The uploaded ${inspection.media_kind}`
+    ? `The uploaded ${inspection.media_kind === "audio" ? "audio file" : inspection.media_kind}`
     : inspection.model_input === "sampled_frame"
     ? (inspection.frames_sent ?? 1) === 1
       ? "One sampled video frame"
@@ -183,7 +183,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
             given && factCheckStatus === "found"
               ? `${given.fact_checks} of ${factCheckCount}`
               : given && factCheckStatus === "skipped_no_claim_text" && claimLookups
-              ? `${given.fact_checks} (${describeClaimLookups(claimLookups)})`
+              ? `${given.fact_checks} (${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))})`
               : isFallback
               ? "None (no model answered)"
               : factChecksGiven,
@@ -303,7 +303,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
       telemetry: [
         { label: "SHA-256 of file", value: fileMeta?.sha256 ? fileMeta.sha256.slice(0, 16) + "..." : "Not computed" },
         { label: "C2PA credentials", value: c2pa.text },
-        { label: "EXIF metadata", value: imageMeta?.exif_data || "Not checked" },
+        { label: "EXIF metadata", value: result.is_audio ? "Not read (an audio file)" : imageMeta?.exif_data || "Not checked" },
       ],
       targetSectionId: hasMedia ? "section-media-visualizer" : undefined,
     },

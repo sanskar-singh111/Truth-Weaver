@@ -61,6 +61,8 @@ test("an uploaded video is never sent back: its preview is only the frame thumbn
   assert.equal(uploadedMediaPreview({ isVideo: true, buffer: video, mime: "video/mp4", videoThumbnail: null }), undefined);
   // An image is still shown from the response
   assert.match(uploadedMediaPreview({ isVideo: false, buffer: Buffer.from([1, 2, 3]), mime: "image/png" }) ?? "", /^data:image\/png;base64,/);
+  // An audio file is never sent back
+  assert.equal(uploadedMediaPreview({ isVideo: false, buffer: Buffer.from([1, 2, 3]), mime: "audio/mpeg" }), undefined);
 });
 
 // A response for an uploaded video, shaped like the server's, with every media field it can have

@@ -7,7 +7,7 @@ import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
 import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
-import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, claimMediaNoun, claimsBasisNote, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
+import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, audioFileFacts, claimMediaNoun, claimsBasisNote, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
 interface PrintDossierModalProps {
   isOpen: boolean;
@@ -89,7 +89,7 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     : factCheckLookup.status === "not_configured"
     ? "Fact Check API not configured"
     : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
-    ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups)}.`
+    ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}.`
     : factCheckLookup.status === "skipped_no_claim_text"
     ? "Not searched: this request had no claim text or post text to look up."
     : factCheckLookup.status === "error"
@@ -108,7 +108,18 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
   // Media facts for the report: only what the server measured or read for this request
   const percentOrUnmeasured = (v?: number | null, missing: string = NOT_MEASURED) => (typeof v === "number" ? `${v}%` : missing);
   const mediaRows: Array<{ label: string; value: string }> = [];
-  if (inspection) {
+  if (inspection && result.is_audio) {
+    // An audio file: its own facts; Sightengine checks images and video frames, never audio
+    const audio = result.audio_file;
+    mediaRows.push({ label: "Model access to media", value: inspection.note });
+    mediaRows.push({ label: "Visual sensor status", value: "Not checked: Sightengine checks images and video frames, not an audio file" });
+    mediaRows.push(
+      ...audioFileFacts(audio),
+      { label: "File name", value: audio?.file_name || NOT_MEASURED },
+      { label: "File size", value: typeof audio?.file_size_bytes === "number" ? `${audio.file_size_bytes} bytes` : NOT_MEASURED },
+      { label: "SHA-256 of file", value: audio?.sha256 || NOT_MEASURED }
+    );
+  } else if (inspection) {
     mediaRows.push({ label: "Model access to media", value: inspection.note });
     mediaRows.push({ label: "Visual sensor status", value: sensors?.manipulation_status || "Not checked" });
     mediaRows.push({
