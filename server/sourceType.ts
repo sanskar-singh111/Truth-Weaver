@@ -19,6 +19,8 @@ export const FACT_CHECK_DOMAINS = [
   // India
   "altnews.in", "boomlive.in", "factly.in", "factcrescendo.com", "vishvasnews.com", "newschecker.in",
   "factchecker.in", "dfrac.org", "smhoaxslayer.com", "youturn.in", "thip.media", "digiteye.in", "logicallyfacts.com",
+  // The Press Information Bureau's fact-check unit (its portal; pib.gov.in itself is official)
+  "factcheck.pib.gov.in",
 ];
 // Sites whose name says "fact check" but that are not fact-checkers: they rate outlets rather
 // than check claims, so they are typed "other"

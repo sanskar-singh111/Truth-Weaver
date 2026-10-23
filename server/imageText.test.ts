@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { imageTextForModel, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
+import { factCheckerKeys, imageTextForModel, labelFactCheckCard, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
 import { readPickedClaims } from "./videoSpeech";
 
 // The names, accounts and sites in these tests are made up
@@ -88,4 +88,70 @@ test("who says what comes with the picked claims, ranked and numbered together",
     ]
   );
   assert.equal(withWhoSaysWhat(picked, lines, 2).length, 2);
+});
+
+// Made-up fact-checkers, by address as the fact-checker list gives them
+const KEYS = factCheckerKeys(["valleyfacts.in", "factcheck.hpb.gov.in", "hoax-buster.org", "factcheck.org"]);
+
+test("a fact-checker's names come from its address", () => {
+  assert.deepEqual(KEYS, ["valleyfacts", "hpb", "hoaxbuster"]);
+});
+
+test("a line names a fact-checker by name or handle; a short name only next to 'fact check'", () => {
+  assert.equal(namesFactChecker("Valley Facts", KEYS), true);
+  assert.equal(namesFactChecker("@ValleyFacts", KEYS), true);
+  assert.equal(namesFactChecker("HPB FACT CHECK", KEYS), true);
+  assert.equal(namesFactChecker("X@HPBFactCheck", KEYS), true);
+  assert.equal(namesFactChecker("t.me/HPB_FactCheck", KEYS), true);
+  assert.equal(namesFactChecker("Hoax-Buster", KEYS), true);
+  // A short name alone, or inside another word, is not enough
+  assert.equal(namesFactChecker("HPB", KEYS), false);
+  assert.equal(namesFactChecker("The hpbx fact check", KEYS), false);
+  assert.equal(namesFactChecker("Meera Rao", KEYS), false);
+});
+
+const card = (rows: Array<[string, string]>) => readImageTextLines(rows.map(([role, text]) => ({ role, text })));
+
+test("a card the model did not label is found: name, stamp and headline", () => {
+  const lines = card([
+    ["other", "HPB FACT CHECK"],
+    ["headline", "Fake claim about the minister opening a dam in Hill Town"],
+    ["post_author", "Valley Daily"],
+    ["post_text", "The minister opened the new dam in Hill Town today."],
+    ["other", "FAIK FAKE FAKE"],
+    ["other", "X@HPBFactCheck"],
+  ]);
+  const labelled = labelFactCheckCard(lines, KEYS);
+  assert.deepEqual(
+    labelled.map((l) => l.role),
+    ["fact_check_publisher", "fact_check_claim", "post_author", "post_text", "fact_check_rating", "other"]
+  );
+  // The text read is never changed
+  assert.deepEqual(labelled.map((l) => l.text), lines.map((l) => l.text));
+  const claims = whoSaysWhatClaims(labelled);
+  const rated = claims.find((c) => c.kind === "fact_check");
+  assert.equal(rated?.speaker, "HPB FACT CHECK");
+  assert.equal(rated?.claim, 'HPB FACT CHECK rated the claim "Fake claim about the minister opening a dam in Hill Town" as FAKE');
+  // The post inside the card still means its author posted it
+  assert.equal(claims.find((c) => c.kind === "attribution")?.speaker, "Valley Daily");
+});
+
+test("a Hindi stamp, or a headline that begins with the rating, is the card's rating", () => {
+  const hindi = labelFactCheckCard(card([["other", "Valley Facts"], ["other", "भ्रामक"], ["headline", "बांध के बारे में दावा"]]), KEYS);
+  assert.deepEqual(hindi.map((l) => l.role), ["fact_check_publisher", "fact_check_rating", "fact_check_claim"]);
+  assert.match(whoSaysWhatClaims(hindi)[0]?.claim ?? "", /as भ्रामक$/);
+
+  const noStamp = labelFactCheckCard(card([["other", "@ValleyFacts"], ["headline", "Misleading claim about a dam in Hill Town"]]), KEYS);
+  assert.deepEqual(noStamp.map((l) => l.role), ["fact_check_publisher", "fact_check_claim"]);
+  assert.match(whoSaysWhatClaims(noStamp)[0]?.claim ?? "", /as Misleading$/);
+});
+
+test("no card without both a listed fact-checker and a rating", () => {
+  // A rating stamp with no fact-checker on the list
+  const unknown = card([["other", "Ridge Truth Team"], ["other", "FAKE"], ["headline", "Fake claim about a dam"]]);
+  assert.deepEqual(labelFactCheckCard(unknown, KEYS), unknown);
+  // A fact-checker named with no rating, and a long sentence that only contains "false"
+  const noRating = card([["other", "Valley Facts"], ["headline", "Dam opened in Hill Town"], ["caption", "Reports that the dam opened late are false, the minister said"]]);
+  assert.deepEqual(labelFactCheckCard(noRating, KEYS), noRating);
+  assert.equal(whoSaysWhatClaims(noRating).length, 0);
 });

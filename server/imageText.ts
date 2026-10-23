@@ -6,6 +6,7 @@
 // whoSaysWhatClaims). server.ts does the calls.
 
 import { cleanNoteText } from "./noteRedact";
+import { FACT_CHECK_DOMAINS } from "./sourceType";
 import { groupVideoClaims, type TranscriptSegment, type VideoClaim } from "./videoSpeech";
 import { rankClaims } from "./claimRank";
 
@@ -85,6 +86,89 @@ export function imageLinePlace(line: TranscriptSegment | undefined, index: numbe
   return `the ${roleLabel(line?.role)} (line ${index})`;
 }
 
+// ------------------------------------------------------------------------------
+// Fact-check cards
+// ------------------------------------------------------------------------------
+
+// Parts of a fact-checker's address that do not name it
+const ADDRESS_PARTS = new Set(["www", "com", "org", "net", "in", "co", "gov", "nic", "info", "uk", "es", "no", "media", "factcheck", "fact-check"]);
+
+/**
+ * The names that identify each fact-checker on a list of addresses (FACT_CHECK_DOMAINS), from its address: the parts
+ * of its host that name it, hyphens taken out ("altnews.in" gives "altnews", "factcheck.afp.com"
+ * gives "afp", "hoax-slayer.net" gives "hoaxslayer"). A host that is only a generic word
+ * ("factcheck.org") gives none.
+ */
+export function factCheckerKeys(domains: string[]): string[] {
+  return [...new Set(domains.flatMap((domain) => domain.toLowerCase().split(".").filter((part) => part.length >= 3 && !ADDRESS_PARTS.has(part)).map((part) => part.replace(/-/g, ""))))];
+}
+export const FACT_CHECKER_KEYS = factCheckerKeys(FACT_CHECK_DOMAINS);
+
+const tokensOf = (text: string) => text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+const FACT_CHECK_WORDS = /^(factcheck|factchecker|factchecking)$/;
+
+/**
+ * Whether a line names a fact-checker on FACT_CHECK_DOMAINS, written out or as a handle: a name
+ * of six or more letters anywhere in it ("Alt News", "@AltNews", "boomlive.in"); a shorter one
+ * only as a whole word next to "fact check" or as a handle ending in it ("PIB FACT CHECK",
+ * "@PIBFactCheck", "t.me/PIB_FactCheck"), so a short name inside another word does not count.
+ */
+export function namesFactChecker(text: string, keys: string[] = FACT_CHECKER_KEYS): boolean {
+  const tokens = tokensOf(text);
+  const squashed = tokens.join("");
+  const saysFactCheck = /factcheck/.test(squashed);
+  return keys.some((key) => {
+    if (key.length >= 6) return squashed.includes(key);
+    return tokens.some((t) => t === key && saysFactCheck) || tokens.some((t) => t.startsWith(key) && FACT_CHECK_WORDS.test(t.slice(key.length)));
+  });
+}
+
+// The ratings a fact-check card stamps on a claim, in English and Hindi
+const RATING_WORDS = new Set(["fake", "false", "misleading", "फर्जी", "फ़र्ज़ी", "भ्रामक", "गलत", "ग़लत"]);
+// A stamp is a few words at most ("FAKE", "FAKE FAKE FAKE"); a longer line is a sentence
+const STAMP_MAX_WORDS = 4;
+
+/** The rating word a line is a stamp of ("FAKE"), as written; null when it is not one */
+export function stampRating(text: string): string | null {
+  const words = text.split(/[^\p{L}\p{M}]+/u).filter(Boolean);
+  if (words.length === 0 || words.length > STAMP_MAX_WORDS) return null;
+  return words.find((w) => RATING_WORDS.has(w.normalize("NFC").toLowerCase())) ?? null;
+}
+
+/** The rating word a line begins with ("Fake claim about..."), as written; null otherwise */
+export function leadingRating(text: string): string | null {
+  const first = text.trim().split(/[^\p{L}\p{M}]+/u)[0] ?? "";
+  return RATING_WORDS.has(first.normalize("NFC").toLowerCase()) ? first : null;
+}
+
+/**
+ * The lines with a fact-check card's parts labelled, when the model did not label them: the
+ * image is a card when one line names a fact-checker on the list (see namesFactChecker) and one
+ * line is a rating stamp ("FAKE", "भ्रामक") or a headline begins with a rating word ("Fake claim
+ * about..."). That line names the publisher (a written name before a handle or a link), the
+ * stamp is the rating, and the headline is the claim being rated (and its rating, when it begins
+ * with one). Only roles change, never the text read. Lines the model already labelled keep their
+ * roles; with no card, the lines come back unchanged.
+ */
+export function labelFactCheckCard(lines: TranscriptSegment[], keys: string[] = FACT_CHECKER_KEYS): TranscriptSegment[] {
+  const out = lines.map((line) => ({ ...line }));
+  const has = (role: ImageTextRole) => out.some((l) => l.role === role);
+  const isHandleOrLink = (text: string) => /[@/]|\.(me|com|in|org)\b/i.test(text);
+  const named = out.map((l, i) => ({ l, i })).filter(({ l }) => l.role !== "post_author" && l.role !== "post_text" && namesFactChecker(l.text, keys));
+  const publisher = has("fact_check_publisher") ? null : named.find(({ l }) => !isHandleOrLink(l.text)) ?? named[0] ?? null;
+  const stamp = has("fact_check_rating") ? null : out.findIndex((l) => l.role !== "post_text" && stampRating(l.text) !== null);
+  const headline = out.findIndex((l) => l.role === "headline");
+  const ratedByHeadline = headline !== -1 && leadingRating(out[headline].text) !== null;
+  const hasPublisher = has("fact_check_publisher") || publisher !== null;
+  const hasRating = has("fact_check_rating") || (stamp !== null && stamp !== -1) || ratedByHeadline;
+  if (!hasPublisher || !hasRating) return lines;
+  if (publisher) out[publisher.i].role = "fact_check_publisher";
+  if (stamp !== null && stamp !== -1) out[stamp].role = "fact_check_rating";
+  const claimAt = out.findIndex((l) => l.role === "headline");
+  if (!has("fact_check_claim") && claimAt !== -1) out[claimAt].role = "fact_check_claim";
+  return out;
+}
+
 const words = (text: string, max: number) => text.split(/\s+/).filter(Boolean).slice(0, max).join(" ");
 const CLAIM_QUOTE_MAX_CHARS = 200;
 
@@ -145,19 +229,22 @@ export function whoSaysWhatClaims(lines: TranscriptSegment[]): VideoClaim[] {
     );
   }
   const publisher = first("fact_check_publisher");
-  const rating = first("fact_check_rating");
-  if (publisher !== -1 && rating !== -1) {
+  const stamp = first("fact_check_rating");
+  const rated = first("fact_check_claim");
+  // The rating: a stamp's rating word ("FAKE" in "FAIK FAKE FAKE"), else the rated claim's first word
+  const ratingAt = stamp !== -1 ? stamp : rated !== -1 && leadingRating(lines[rated].text) ? rated : -1;
+  if (publisher !== -1 && ratingAt !== -1) {
     const who = lines[publisher].text.slice(0, 80);
-    const rated = first("fact_check_claim");
+    const rating = ratingAt === stamp ? stampRating(lines[stamp].text) ?? lines[stamp].text : (leadingRating(lines[rated].text) as string);
     const what = rated !== -1 ? lines[rated].text : null;
     const clipped = what && what.length > CLAIM_QUOTE_MAX_CHARS ? `${what.slice(0, CLAIM_QUOTE_MAX_CHARS).trim()}…` : what;
     claims.push(
       codeClaim({
-        segment: rating,
-        transcript_line: lines[rating].text,
-        quote: lines[rating].text,
+        segment: ratingAt,
+        transcript_line: lines[ratingAt].text,
+        quote: lines[ratingAt].text,
         topic: "who rated it",
-        claim: clipped ? `${who} rated the claim "${clipped}" as ${lines[rating].text}` : `${who} gave the rating "${lines[rating].text}" shown in this image`,
+        claim: clipped ? `${who} rated the claim "${clipped}" as ${rating}` : `${who} gave the rating "${rating}" shown in this image`,
         query: `${who.replace(/["#@]/g, " ").trim()} fact check ${words((what ?? "").replace(/["#@]/g, " "), 10)}`.replace(/\s+/g, " ").trim().slice(0, 160),
         kind: "fact_check",
         speaker: who,

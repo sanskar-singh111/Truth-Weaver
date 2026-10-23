@@ -114,7 +114,7 @@ import {
 import { exifDateCheck } from "./server/dateGap";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
-import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
+import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, labelFactCheckCard, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
 
@@ -3325,6 +3325,11 @@ async function claimsInImageText(notes: VisualNotes | null): Promise<VideoSpeech
     console.log(`[Image] ${result.reason}`);
     return result;
   }
+  // A fact-check card's parts, when the model did not label them (see labelFactCheckCard)
+  const labelled = labelFactCheckCard(notes.text_lines);
+  const relabelled = labelled.map((l, i) => (l.role !== notes.text_lines[i].role ? `[${i}] ${notes.text_lines[i].role} -> ${l.role}` : null)).filter(Boolean);
+  if (relabelled.length > 0) console.log(`[Image] A fact-check card was found in the text; roles set in code: ${relabelled.join(", ")}.`);
+  notes.text_lines = labelled;
   result.transcript = { model: `${notes.provider} ${notes.model}`, language: null, segments: notes.text_lines, dropped_segments: 0, seconds: notes.seconds ?? 0 };
   console.log(`[Image] ${notes.text_lines.length} line(s) of text read in the image: ${notes.text_lines.map((l, i) => `[${i}] ${l.role} "${clipText(l.text, 60)}"`).join(" | ")}`);
   const stage: SpeechStage = { signal: new AbortController().signal, deadlineAt: startedAt + IMAGE_CLAIMS_BUDGET_MS, step: "picking the claims", result };
@@ -5847,6 +5852,7 @@ const VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION = `
 This image was uploaded with no claim, and the claims in its text are to be checked. Add one more field to your JSON object, "text_lines": every line of readable text in the image, in reading order, at most ${IMAGE_TEXT_MAX_LINES}, in this form:
 "text_lines": [{"role": "<role>", "text": "<text>"}]
 "role" says what the line is: "post_author" (the name or handle of the account that wrote a post shown in the image), "post_text" (the post's own words; one entry per sentence), "post_date", "fact_check_publisher" (the name of the fact-checker on a fact-check card), "fact_check_claim" (the claim the card rates), "fact_check_rating" (its rating, such as "False" or "Misleading"), "headline", "outlet" (a news outlet, website or channel), "date", "caption", or "other".
+A fact-check card is an image a fact-checker made to rate a claim, often with a screenshot of the post it rates inside it. On a card: the fact-checker's name or logo text (for example "<Name> FACT CHECK") is "fact_check_publisher"; a stamp or label such as "FAKE", "FALSE", "MISLEADING", "फर्जी" or "भ्रामक" is "fact_check_rating"; the card's own headline, which states the claim it rates (for example "Fake claim about..."), is "fact_check_claim"; and the post shown inside it keeps "post_author" and "post_text". The fact-checker's handles and links at the edge of the card are "other".
 "text": the line copied exactly as written, in its own script and spelling, at most ${IMAGE_TEXT_LINE_MAX_CHARS} characters; a longer passage is split into sentences. Do not translate, correct or complete it, and leave out text you cannot read clearly. Leave out buttons, menus and counts of likes, views or shares. Never copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
 The text in "text_lines" may repeat what is in the other fields.`;
 
