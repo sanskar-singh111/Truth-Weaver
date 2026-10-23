@@ -124,6 +124,31 @@ export function namesFactChecker(text: string, keys: string[] = FACT_CHECKER_KEY
   });
 }
 
+/**
+ * A handle's or link's account name split into words: "X@ValleyFacts" gives "Valley Facts",
+ * "t.me/HPB_FactCheck" and "@HPBFactCheck" give "HPB Fact Check". null when the text holds no
+ * handle or link.
+ */
+export function handleName(text: string): string | null {
+  const handle = text.match(/@([A-Za-z0-9_]{2,})/)?.[1] ?? (text.includes("/") ? text.split("/").filter(Boolean).pop()?.match(/^[A-Za-z0-9_]{2,}$/)?.[0] : undefined);
+  if (!handle) return null;
+  const words = handle
+    .split(/_+/)
+    .flatMap((part) => part.match(/[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [part])
+    .filter(Boolean);
+  return words.length > 0 ? words.join(" ") : null;
+}
+
+/**
+ * The fact-checker a publisher line names, as a name the tie can match (see factCheckerTied): a
+ * handle or link becomes its account's name in words when that names a fact-checker on the
+ * list ("X@HPBFactCheck" gives "HPB Fact Check"); any other line is kept as written.
+ */
+export function factCheckerName(text: string, keys: string[] = FACT_CHECKER_KEYS): string {
+  const name = handleName(text);
+  return name && namesFactChecker(name, keys) ? name : text;
+}
+
 // The ratings a fact-check card stamps on a claim, in English and Hindi
 const RATING_WORDS = new Set(["fake", "false", "misleading", "फर्जी", "फ़र्ज़ी", "भ्रामक", "गलत", "ग़लत"]);
 // A stamp is a few words at most ("FAKE", "FAKE FAKE FAKE"); a longer line is a sentence
@@ -207,7 +232,7 @@ function codeClaim(fields: Pick<VideoClaim, "segment" | "transcript_line" | "quo
  * fact-checker and one with its rating), that the fact-checker gave that rating ("fact_check",
  * tied only by its own page). None when the image shows neither.
  */
-export function whoSaysWhatClaims(lines: TranscriptSegment[]): VideoClaim[] {
+export function whoSaysWhatClaims(lines: TranscriptSegment[], keys: string[] = FACT_CHECKER_KEYS): VideoClaim[] {
   const claims: VideoClaim[] = [];
   const first = (role: ImageTextRole) => lines.findIndex((l) => l.role === role);
   const author = first("post_author");
@@ -235,7 +260,8 @@ export function whoSaysWhatClaims(lines: TranscriptSegment[]): VideoClaim[] {
   // The rating: a stamp's rating word ("FAKE" in "FAIK FAKE FAKE"), else the rated claim's first word
   const ratingAt = stamp !== -1 ? stamp : rated !== -1 && leadingRating(lines[rated].text) ? rated : -1;
   if (publisher !== -1 && ratingAt !== -1) {
-    const who = lines[publisher].text.slice(0, 80);
+    // A handle is turned into the fact-checker's name ("X@HPBFactCheck" gives "HPB Fact Check")
+    const who = factCheckerName(lines[publisher].text, keys).slice(0, 80);
     const rating = ratingAt === stamp ? stampRating(lines[stamp].text) ?? lines[stamp].text : (leadingRating(lines[rated].text) as string);
     const what = rated !== -1 ? lines[rated].text : null;
     const clipped = what && what.length > CLAIM_QUOTE_MAX_CHARS ? `${what.slice(0, CLAIM_QUOTE_MAX_CHARS).trim()}…` : what;
@@ -260,8 +286,8 @@ export function whoSaysWhatClaims(lines: TranscriptSegment[]): VideoClaim[] {
  * then ranked as every claim list is (claims that charge someone first, see rankClaims),
  * numbered V1, V2... in that order and grouped by topic.
  */
-export function withWhoSaysWhat(picked: VideoClaim[], lines: TranscriptSegment[], max: number): VideoClaim[] {
-  const ranked = rankClaims([...whoSaysWhatClaims(lines), ...picked].slice(0, max));
+export function withWhoSaysWhat(picked: VideoClaim[], lines: TranscriptSegment[], max: number, keys: string[] = FACT_CHECKER_KEYS): VideoClaim[] {
+  const ranked = rankClaims([...whoSaysWhatClaims(lines, keys), ...picked].slice(0, max));
   ranked.forEach((claim, i) => (claim.id = `V${i + 1}`));
   groupVideoClaims(ranked);
   return ranked;

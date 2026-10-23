@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { factCheckerKeys, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
+import { factCheckerKeys, factCheckerName, handleName, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
 import { readPickedClaims } from "./videoSpeech";
 
 // The names, accounts and sites in these tests are made up
@@ -186,4 +186,22 @@ test("a genuine fact-check found for a card is a source for the card's claim and
   assert.deepEqual(results[2].video_claims, [id("fact_check")]);
   // An image with no card links nothing
   assert.deepEqual(linkFactCheckCardSources(picked, results), []);
+});
+
+test("a handle line becomes the fact-checker's name, when that fact-checker is on the list", () => {
+  assert.equal(handleName("X@HPBFactCheck"), "HPB Fact Check");
+  assert.equal(handleName("t.me/HPB_FactCheck"), "HPB Fact Check");
+  assert.equal(handleName("/ValleyFacts"), "Valley Facts");
+  assert.equal(handleName("Valley Facts"), null);
+  assert.equal(factCheckerName("X@HPBFactCheck", KEYS), "HPB Fact Check");
+  assert.equal(factCheckerName("@valleyfacts", KEYS), "valleyfacts");
+  // A handle of no listed fact-checker, and a written name, are kept as they are
+  assert.equal(factCheckerName("@RidgeTruthTeam", KEYS), "@RidgeTruthTeam");
+  assert.equal(factCheckerName("HPB FACT CHECK", KEYS), "HPB FACT CHECK");
+
+  // With only a handle on the card, the claim names the fact-checker, not the handle
+  const lines = labelFactCheckCard(card([["headline", "Fake claim about a dam in Hill Town"], ["other", "FAKE"], ["other", "X@HPBFactCheck"]]), KEYS);
+  const rated = whoSaysWhatClaims(lines, KEYS).find((c) => c.kind === "fact_check");
+  assert.equal(rated?.speaker, "HPB Fact Check");
+  assert.equal(rated?.claim, 'HPB Fact Check rated the claim "Fake claim about a dam in Hill Town" as FAKE');
 });
