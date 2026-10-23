@@ -4,7 +4,7 @@
 import type { SourceType } from "./sourceOrder";
 
 const SOCIAL_MEDIA_DOMAINS = [
-  "facebook.com", "fb.com", "fb.watch", "x.com", "twitter.com", "instagram.com", "threads.net", "tiktok.com",
+  "facebook.com", "fb.com", "fb.watch", "x.com", "twitter.com", "instagram.com", "threads.net", "threads.com", "tiktok.com",
   "youtube.com", "youtu.be", "reddit.com", "linkedin.com", "pinterest.com", "tumblr.com", "snapchat.com",
   "t.me", "telegram.org", "whatsapp.com", "quora.com", "vk.com", "weibo.com", "bsky.app", "mastodon.social",
   "sharechat.com", "koo.in",

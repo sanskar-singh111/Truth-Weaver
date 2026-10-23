@@ -53,3 +53,8 @@ test("a site that rates outlets is not a fact-checker, though its name says fact
   assert.equal(classifySourceType("https://mediabiasfactcheck.com/some-outlet/"), "other");
   assert.equal(classifySourceType("https://www.mediabiasfactcheck.com/fact-check/some-outlet/"), "other");
 });
+
+test("a Threads post is social media at either of its addresses", () => {
+  assert.equal(classifySourceType("https://www.threads.com/@valleydaily/post/AbC123"), "social media");
+  assert.equal(classifySourceType("https://www.threads.net/@valleydaily/post/AbC123"), "social media");
+});
