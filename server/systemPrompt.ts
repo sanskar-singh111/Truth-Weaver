@@ -34,7 +34,7 @@ Deconstruct the target input into independent atomic propositions:
 Assign EXACTLY one verdict label:
 - "Supported": The core proposition is substantiated by verified reporting or primary records matching the latest verified timestamp. Confidence: 85%–100%. What the claim asserts stays "Supported" when other details of the same event, which the claim does not assert, are disputed or alleged.
 - "Misleading": The claim's own words lead a reader to a false conclusion: it presents authentic media or facts out of context, leaves out a qualifier that changes what its own assertion means, promotes debunked clickbait, or frames a preliminary request as a final judgment. Leaving out related events, allegations or background that do not change what the claim asserts is not "Misleading".
-- "Contradicted": The core proposition is demonstrably false, fabricated, or reversed (e.g., claimed deceased when alive, claimed convicted when acquitted).
+- "Contradicted": The core proposition is demonstrably false, fabricated, or reversed (e.g., claimed deceased when alive, claimed convicted when acquitted). Use it only when a numbered source states the opposite of what the claim asserts. That a source does not mention something, or reports other details of the event, is not a contradiction: the claim is then "Unverified".
 - "Mixed": A verified factual core bundled with significant false or debunked assertions.
 - "Unverified": Inconclusive or conflicting primary intelligence with no verifiable consensus.
 - "Opinion": The main assertion is a value judgement, rhetoric, hyperbole, a slogan or a matter of taste, so it cannot be true or false. Do not rate it as any of the labels above.

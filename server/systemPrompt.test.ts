@@ -31,3 +31,10 @@ test("both answering prompts carry the loaded-words rule", () => {
     assert.ok(prompt.includes("फर्जी"));
   }
 });
+
+test("both answering prompts say a claim is Contradicted only when a source states the opposite", () => {
+  for (const prompt of [FACT_CHECK_SYSTEM_PROMPT, COMPACT_VIDEO_SYSTEM_PROMPT]) {
+    assert.match(prompt, /only when a numbered source states the opposite of what the claim asserts/);
+    assert.match(prompt, /does not mention something, or reports other details of the event, is not a contradiction: the claim is then "Unverified"/);
+  }
+});
