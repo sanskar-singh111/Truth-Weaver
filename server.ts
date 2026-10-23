@@ -4428,6 +4428,9 @@ function formatVerificationResponse(
     const original = reportedVerdict.verdict_label;
     // A video sent with no text at all has no text of its own to be an opinion
     const noText = !(extras.ownText ?? "").trim();
+    const noun = mediaNoun(speech?.from);
+    // For the log: why the verdict follows the media's claims
+    const whyFromClaims = noText ? `no text was sent with this ${noun}, so its own claims` : `the post's text is an opinion and its ${noun}'s claims`;
     if (original !== fromVideo) {
       verdictAdjustment = {
         original_verdict: original,
@@ -4437,9 +4440,9 @@ function formatVerificationResponse(
           ? `No text was sent with this ${mediaNoun(speech?.from)}, so its own claims were rated (${rankedList}); the overall verdict follows them: ${fromVideo}.`
           : `The post's text is an opinion, but its ${mediaNoun(speech?.from)} makes factual claims, rated ${rankedList}; the overall verdict follows them: ${fromVideo}.`,
       };
-      console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: the post's text is an opinion and its video's claims were rated ${rankedList}.`);
+      console.warn(`[Evidence] Verdict changed from ${original} to ${fromVideo}: ${whyFromClaims} were rated ${rankedList}.`);
     } else {
-      console.log(`[Evidence] The post's text is an opinion; the overall verdict ${fromVideo} follows its video's claims (${rankedList}).`);
+      console.log(`[Evidence] ${noText ? `No text was sent with this ${noun}` : "The post's text is an opinion"}; the overall verdict ${fromVideo} follows its ${noun}'s claims (${rankedList}).`);
     }
     reportedVerdict.verdict_label = fromVideo;
   }
