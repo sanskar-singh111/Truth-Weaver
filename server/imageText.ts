@@ -7,7 +7,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./sourceType";
-import { factCheckerTied } from "./evidenceRule";
+import { factCheckerTied, reportsFactCheckRating } from "./evidenceRule";
 import { groupVideoClaims, type TranscriptSegment, type VideoClaim } from "./videoSpeech";
 import { rankClaims } from "./claimRank";
 
@@ -198,7 +198,7 @@ export function labelFactCheckCard(lines: TranscriptSegment[], keys: string[] = 
 const words = (text: string, max: number) => text.split(/\s+/).filter(Boolean).slice(0, max).join(" ");
 const CLAIM_QUOTE_MAX_CHARS = 200;
 
-function codeClaim(fields: Pick<VideoClaim, "segment" | "transcript_line" | "quote" | "topic" | "claim" | "query" | "kind" | "speaker">): VideoClaim {
+function codeClaim(fields: Pick<VideoClaim, "segment" | "transcript_line" | "quote" | "topic" | "claim" | "query" | "kind" | "speaker"> & { rated_claim?: string | null }): VideoClaim {
   return {
     id: "",
     start: 0,
@@ -276,6 +276,7 @@ export function whoSaysWhatClaims(lines: TranscriptSegment[], keys: string[] = F
         query: `${who.replace(/["#@]/g, " ").trim()} fact check ${words((what ?? "").replace(/["#@]/g, " "), 10)}`.replace(/\s+/g, " ").trim().slice(0, 160),
         kind: "fact_check",
         speaker: who,
+        rated_claim: what,
       })
     );
   }
@@ -296,15 +297,15 @@ export function withWhoSaysWhat(picked: VideoClaim[], lines: TranscriptSegment[]
 
 /**
  * For an image that is a fact-check card: every source found for its claims that is the
- * fact-checker's own page or account, or its Google Fact Check API entry (see factCheckerTied),
- * is the genuine fact-check. It is listed for the card's own claim ("this fact-checker rated
+ * fact-checker's own page or account, its Google Fact Check API entry (see factCheckerTied), or
+ * a report that it rated this same claim (see reportsFactCheckRating), is the genuine fact-check. It is listed for the card's own claim ("this fact-checker rated
  * it") and for each claim the card rates: the image's claims of fact and of what it shows. The
  * card itself never is a source. Returns the URLs of the genuine fact-checks found; `video_claims`
  * of those sources is extended in place.
  */
 export function linkFactCheckCardSources(
   claims: VideoClaim[],
-  results: Array<{ url: string; video_claims?: string[] }>,
+  results: Array<{ url: string; title?: unknown; snippet?: unknown; video_claims?: string[] }>,
   factChecks: Array<{ url: string; publisher: string | null; video_claims?: string[] }> = []
 ): string[] {
   const cards = claims.filter((c) => c.kind === "fact_check" && c.speaker);
@@ -312,12 +313,12 @@ export function linkFactCheckCardSources(
   const rated = claims.filter((c) => c.kind === "fact" || c.kind === "footage").map((c) => c.id);
   const found: string[] = [];
   const entries = [
-    ...results.map((r) => ({ item: r, source: { source_type: classifySourceType(r.url), url: r.url } })),
-    ...factChecks.map((f) => ({ item: f, source: { source_type: "fact-checker", url: f.url, kind: "fact_check", publisher: f.publisher } })),
+    ...results.map((r) => ({ item: r, source: { source_type: classifySourceType(r.url), url: r.url, text: `${r.title ?? ""} ${r.snippet ?? ""}` } })),
+    ...factChecks.map((f) => ({ item: f, source: { source_type: "fact-checker", url: f.url, kind: "fact_check", publisher: f.publisher, text: "" } })),
   ];
   for (const card of cards) {
     for (const { item, source } of entries) {
-      if (!factCheckerTied(source, card.speaker as string)) continue;
+      if (!factCheckerTied(source, card.speaker as string) && !reportsFactCheckRating(source, card.speaker as string, card.rated_claim)) continue;
       item.video_claims = [...new Set([...(item.video_claims ?? []), card.id, ...rated])];
       if (!found.includes(item.url)) found.push(item.url);
     }

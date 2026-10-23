@@ -4,6 +4,7 @@
 // carries a decisive verdict about a real-world event.
 
 import { containsWord } from "./relevance";
+import { aboutClaimWithoutAnchors } from "./pageExcerpt";
 
 // Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
 // nothing, so the citation rule must never turn it into "Unverified".
@@ -341,15 +342,43 @@ export function factCheckerTied(
   );
 }
 
+// The ratings fact-checkers give a claim, in English and Hindi
+export const FACT_CHECK_RATING_WORDS = ["fake", "false", "misleading", "फर्जी", "फ़र्ज़ी", "भ्रामक", "गलत", "ग़लत"];
+
+/**
+ * Whether a numbered source reports that the named fact-checker rated this same claim, as a news
+ * report quoting a person ties words to them: it is not social media, it names the fact-checker
+ * (its whole name, or its distinct name with "Fact Check"), it uses a rating word (see
+ * FACT_CHECK_RATING_WORDS), and it is about the claim the card rates (see
+ * aboutClaimWithoutAnchors). A report of the same fact-checker rating another claim fails the
+ * last test.
+ */
+export function reportsFactCheckRating(source: { source_type: string; text: string } | null | undefined, publisher: string, ratedClaim: string | null | undefined): boolean {
+  if (!source || source.source_type === "social media" || !ratedClaim?.trim()) return false;
+  // Its whole name, or its distinct name with "Fact Check" ("HPB Fact Check" for "HPB FACT
+  // CHECK"); a word of its name alone can be a place or a person in the claim
+  const distinct = publisher
+    .normalize("NFKC")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w && !GENERIC_NAME_WORDS.has(w.toLowerCase()))
+    .join(" ");
+  const named = containsWord(source.text, publisher.trim()) || (distinct !== "" && [`${distinct} Fact Check`, `${distinct} Fact-Check`, `${distinct} FactCheck`].some((n) => containsWord(source.text, n)));
+  if (!named) return false;
+  if (!FACT_CHECK_RATING_WORDS.some((w) => containsWord(source.text, w))) return false;
+  return aboutClaimWithoutAnchors(source.text, ratedClaim);
+}
+
 /**
  * Why a video claim's "Supported" rating breaks the tie its kind needs, or null when it keeps
  * it: a footage claim needs `tiedBy` to name a source that can tie this video to what it is said
  * to show (see canTieMedia); an attribution claim needs `tiedBy` to name a source that ties the
  * words to the speaker (see attributionTied); a fact-check claim needs `tiedBy` to be the
- * fact-checker's own page (see factCheckerTied). A fact claim needs none.
+ * fact-checker's own page (see factCheckerTied) or a report that it rated this claim (see
+ * reportsFactCheckRating). A fact claim needs none.
  */
 export function videoClaimTieBreach(
-  claim: { kind: VideoClaimKind; speaker: string | null; verdict: string | null },
+  // rated_claim: for a fact-check claim, the claim the card rates (its headline)
+  claim: { kind: VideoClaimKind; speaker: string | null; verdict: string | null; rated_claim?: string | null },
   tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string; kind?: string; publisher?: string | null } | null,
   // What the claim was found in: "video", "image" or "audio file"
   media: string = "video"
@@ -361,8 +390,8 @@ export function videoClaimTieBreach(
   }
   const speaker = claim.speaker ?? "";
   if (claim.kind === "fact_check") {
-    if (factCheckerTied(tiedBy, speaker)) return null;
-    return `This claim says ${speaker} rated it, and no cited source shows ${speaker} published that rating (a page on its own site or account, or its entry in the Google Fact Check API); the card itself can be forged, so it is shown as Unverified.`;
+    if (factCheckerTied(tiedBy, speaker) || reportsFactCheckRating(tiedBy, speaker, claim.rated_claim)) return null;
+    return `This claim says ${speaker} rated it, and no cited source shows ${speaker} published that rating (a page on its own site or account, its entry in the Google Fact Check API, or a report that it rated this claim); the card itself can be forged, so it is shown as Unverified.`;
   }
   if (attributionTied(tiedBy, speaker)) return null;
   return `This claim says ${speaker} said these words, and no cited source ties the words to ${speaker} (a report quoting them, or the original upload), so it is shown as Unverified.`;

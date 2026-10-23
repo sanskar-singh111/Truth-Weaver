@@ -355,6 +355,8 @@ export interface VideoClaim {
   // true for a claim made in code from an image's text (who posted it, who rated it; see
   // server/imageText.ts), not picked by a model
   made_in_code?: boolean;
+  // For a fact-check claim: the claim the card rates, as read (its headline); null when none was read
+  rated_claim?: string | null;
 }
 
 // Results a group's search adds to the sources, at most

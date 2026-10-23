@@ -7,6 +7,7 @@ import {
   attributionTied,
   canTieMedia,
   factCheckerTied,
+  reportsFactCheckRating,
   sameFactChecker,
   citedSourceNumbers,
   evidenceRuleBreach,
@@ -300,4 +301,22 @@ test("a fact-check card is tied by the fact-checker's Fact Check API entry too, 
   const claim = { kind: "fact_check" as const, speaker: "HPB FACT CHECK", verdict: "Supported" };
   assert.equal(videoClaimTieBreach(claim, { ...entry("HPB Fact Check"), can_tie_media: false, text: "x" }), null);
   assert.match(videoClaimTieBreach(claim, null) ?? "", /the card itself can be forged/);
+});
+
+test("a news report that the fact-checker rated this same claim ties a card; one about another claim does not", () => {
+  const headline = "Fake claim about the Hill Town minister opening the Ridge dam";
+  const report = (text: string, source_type = "news") => ({ source_type, text, url: "https://valleytimes.example/x", can_tie_media: false });
+  const same = report("HPB Fact Check calls viral claim fake: the Hill Town minister did not open the Ridge dam, it said.");
+  assert.equal(reportsFactCheckRating(same, "HPB Fact Check", headline), true);
+  // The same fact-checker rating a different claim
+  assert.equal(reportsFactCheckRating(report("HPB Fact Check calls viral letter about a Valley school fake."), "HPB Fact Check", headline), false);
+  // Another fact-checker, no rating word, social media, or no headline read
+  assert.equal(reportsFactCheckRating(same, "Ridge Facts", headline), false);
+  assert.equal(reportsFactCheckRating(report("HPB Fact Check looked at the Hill Town minister and the Ridge dam opening."), "HPB Fact Check", headline), false);
+  assert.equal(reportsFactCheckRating(report(same.text, "social media"), "HPB Fact Check", headline), false);
+  assert.equal(reportsFactCheckRating(same, "HPB Fact Check", null), false);
+
+  const claim = { kind: "fact_check" as const, speaker: "HPB Fact Check", verdict: "Supported", rated_claim: headline };
+  assert.equal(videoClaimTieBreach(claim, same), null);
+  assert.match(videoClaimTieBreach(claim, report("HPB Fact Check calls viral letter about a Valley school fake.")) ?? "", /or a report that it rated this claim/);
 });

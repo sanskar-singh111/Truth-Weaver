@@ -7139,7 +7139,7 @@ async function verifyClaimCascade(
     const where = (claim: VideoClaim) => (from === "image" ? `in ${imageLinePlace(lines[claim.segment], claim.segment)}` : null);
     const kindText = (claim: VideoClaim, compactForm: boolean) =>
       claim.kind === "fact_check"
-        ? `says ${claim.speaker} rated it; ${compactForm ? `"tied_by": ${claim.speaker}'s own page, or 0` : `give in "tied_by" the number of a source on ${claim.speaker}'s own site or account, or its published fact-check entry, that shows it published this rating, or 0. The card in the image is never that source: cards can be forged`}`
+        ? `says ${claim.speaker} rated it; ${compactForm ? `"tied_by": ${claim.speaker}'s own page, or 0` : `give in "tied_by" the number of a source on ${claim.speaker}'s own site or account, its published fact-check entry, or a news report that ${claim.speaker} rated this same claim, that shows it published this rating, or 0. The card in the image is never that source: cards can be forged`}`
         : claim.kind === "attribution" && from === "image"
         ? `says ${claim.speaker} posted these words; ${compactForm ? `"tied_by": a source tying the words to ${claim.speaker}, or 0` : `give in "tied_by" the number of a source that ties the words to ${claim.speaker} (a news report quoting the post, or their own post), or 0`}`
         : null;

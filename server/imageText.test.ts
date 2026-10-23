@@ -207,3 +207,13 @@ test("a handle line becomes the fact-checker's name, when that fact-checker is o
   assert.equal(rated?.made_in_code, true);
   assert.equal(rated?.claim, 'HPB Fact Check rated the claim "Fake claim about a dam in Hill Town" as FAKE');
 });
+
+test("a report that the fact-checker rated the card's claim is linked like its own page", () => {
+  const lines = labelFactCheckCard(card([["other", "Valley Facts"], ["headline", "Fake claim about the minister opening a dam in Hill Town"], ["other", "FAKE"]]), KEYS);
+  const claims = withWhoSaysWhat([], lines, 15, KEYS);
+  const results = [
+    { url: "https://hillpress.example/a", title: "Valley Facts: claim about minister opening dam in Hill Town is fake", snippet: "" },
+    { url: "https://hillpress.example/b", title: "Valley Facts calls a viral school letter fake", snippet: "" },
+  ];
+  assert.deepEqual(linkFactCheckCardSources(claims, results), ["https://hillpress.example/a"]);
+});
