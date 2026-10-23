@@ -203,5 +203,7 @@ test("a handle line becomes the fact-checker's name, when that fact-checker is o
   const lines = labelFactCheckCard(card([["headline", "Fake claim about a dam in Hill Town"], ["other", "FAKE"], ["other", "X@HPBFactCheck"]]), KEYS);
   const rated = whoSaysWhatClaims(lines, KEYS).find((c) => c.kind === "fact_check");
   assert.equal(rated?.speaker, "HPB Fact Check");
+  // A claim made in code is marked so the name check leaves its text as it is
+  assert.equal(rated?.made_in_code, true);
   assert.equal(rated?.claim, 'HPB Fact Check rated the claim "Fake claim about a dam in Hill Town" as FAKE');
 });

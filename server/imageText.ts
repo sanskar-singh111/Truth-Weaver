@@ -221,6 +221,7 @@ function codeClaim(fields: Pick<VideoClaim, "segment" | "transcript_line" | "quo
     verdict: null,
     reasoning: null,
     verdict_note: null,
+    made_in_code: true,
     ...fields,
   };
 }

@@ -352,6 +352,9 @@ export interface VideoClaim {
   reasoning: string | null;
   // Set when the server changed the model's rating, saying why
   verdict_note: string | null;
+  // true for a claim made in code from an image's text (who posted it, who rated it; see
+  // server/imageText.ts), not picked by a model
+  made_in_code?: boolean;
 }
 
 // Results a group's search adds to the sources, at most

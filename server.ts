@@ -6591,7 +6591,9 @@ async function verifyClaimCascade(
             : `The on-screen text was not read: no visual notes were made (${visualNotes?.error ?? "not asked for"}).`;
       }
       // Every name in the claim must have been said nearby, shown on screen or be in the post
-      // (see checkClaimNames)
+      // (see checkClaimNames). A claim made in code (who posted or who rated an image's text)
+      // quotes its lines as they are, so there is nothing to check and nothing is written into it.
+      if (claim.made_in_code) continue;
       const named = checkClaimNames({
         claim: claim.claim,
         named: claim.named,
