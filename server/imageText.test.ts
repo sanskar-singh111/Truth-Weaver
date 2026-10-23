@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { factCheckerKeys, imageTextForModel, labelFactCheckCard, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
+import { factCheckerKeys, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
 import { readPickedClaims } from "./videoSpeech";
 
 // The names, accounts and sites in these tests are made up
@@ -154,4 +154,36 @@ test("no card without both a listed fact-checker and a rating", () => {
   const noRating = card([["other", "Valley Facts"], ["headline", "Dam opened in Hill Town"], ["caption", "Reports that the dam opened late are false, the minister said"]]);
   assert.deepEqual(labelFactCheckCard(noRating, KEYS), noRating);
   assert.equal(whoSaysWhatClaims(noRating).length, 0);
+});
+
+test("a genuine fact-check found for a card is a source for the card's claim and the claims it rates", () => {
+  const lines = labelFactCheckCard(
+    card([
+      ["other", "Valley Facts"],
+      ["headline", "Fake claim about the minister opening a dam in Hill Town"],
+      ["post_author", "Valley Daily"],
+      ["post_text", "The minister opened the new dam in Hill Town today."],
+      ["other", "FAKE"],
+    ]),
+    KEYS
+  );
+  const picked = readPickedClaims({ claims: [{ segment: 3, quote: "The minister opened the new dam", claim: "The minister opened the new dam in Hill Town.", topic: "dam", query: "minister dam Hill Town" }] }, lines);
+  const claims = withWhoSaysWhat(picked, lines, 15);
+  const id = (kind: string) => claims.find((c) => c.kind === kind)?.id as string;
+  const results = [
+    { url: "https://www.valleyfacts.in/fake-dam-claim", video_claims: [id("fact_check")] },
+    { url: "https://hillpress.example/dam", video_claims: [id("fact")] },
+    { url: "https://x.com/someone/status/1", video_claims: [id("fact_check")] },
+  ];
+  const entries = [{ url: "https://checkers.example/review/9", publisher: "Valley Facts", video_claims: [id("fact")] }];
+  // Only the fact-checker's own page and its own API entry are genuine
+  assert.deepEqual(linkFactCheckCardSources(claims, results, entries), ["https://www.valleyfacts.in/fake-dam-claim", "https://checkers.example/review/9"]);
+  assert.deepEqual(results[0].video_claims.sort(), [id("fact_check"), id("fact")].sort());
+  assert.deepEqual(entries[0].video_claims.sort(), [id("fact_check"), id("fact")].sort());
+  // Not the post's author, which is its own question, nor a page that is not the fact-checker's
+  assert.equal(results[0].video_claims.includes(id("attribution")), false);
+  assert.deepEqual(results[1].video_claims, [id("fact")]);
+  assert.deepEqual(results[2].video_claims, [id("fact_check")]);
+  // An image with no card links nothing
+  assert.deepEqual(linkFactCheckCardSources(picked, results), []);
 });

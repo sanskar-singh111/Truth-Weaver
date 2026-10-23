@@ -653,7 +653,7 @@ export function applyVideoClaimAnswers(
   answer: unknown,
   claims: VideoClaim[],
   citations: Array<{ number: number; source_type: string; title?: string | null }>,
-  source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string } | null = () => null,
+  source: (n: number) => { source_type: string; can_tie_media: boolean; text: string; url: string; kind?: string; publisher?: string | null } | null = () => null,
   coverage: SourceCoverage | null = null,
   thin: ThinSourceCheck | null = null,
   givenText: ((n: number) => string | null) | null = null,

@@ -285,17 +285,53 @@ const squash = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[
 // Words in many fact-checkers' names, which say nothing about which one it is
 const GENERIC_NAME_WORDS = new Set(["fact", "facts", "check", "checker", "factcheck", "news", "live", "media", "team", "desk", "times", "daily"]);
 
+/** A fact-checker's name without the words many names share: "PIB Fact Check" gives "pib" */
+function distinctName(name: string): string {
+  return name
+    .normalize("NFKC")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w && !GENERIC_NAME_WORDS.has(w))
+    .join("");
+}
+
+/** Whether two names are the same fact-checker ("PIB Fact Check" and "PIB FACT CHECK", "Alt News" and "AltNews") */
+export function sameFactChecker(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = distinctName(a ?? "");
+  const y = distinctName(b ?? "");
+  if (!x || !y) return false;
+  return x === y || (x.length >= 4 && y.includes(x)) || (y.length >= 4 && x.includes(y));
+}
+
 /**
  * Whether a numbered source shows that the named fact-checker published the rating on a
- * fact-check card: the source is on the fact-checker's own site, or it is the fact-checker's own
- * upload on social media (see isOwnUpload). Its own site: a site name that holds the whole name
- * ("Alt News", altnews.in), is the name's first word when that is not a word like "fact" ("PIB Fact Check", pib.gov.in), begins the
- * name and has six or more letters ("India Today Fact Check", indiatoday.in), or holds a word of
- * the name of four or more letters that is not a word like "fact" or "news" ("BOOM", boomlive.in).
+ * fact-check card: the source is on the fact-checker's own site, it is a post by the
+ * fact-checker's own account on social media, or it is a Google Fact Check API entry whose
+ * publisher is that fact-checker (see sameFactChecker). The card itself is never a source: a
+ * card can be forged. Its own site: a site name that holds the whole name ("Alt News",
+ * altnews.in), is the name's first word when that is not a word like "fact" ("PIB Fact Check",
+ * pib.gov.in), begins the name and has six or more letters ("India Today Fact Check",
+ * indiatoday.in), or holds a word of the name of four or more letters that is not a word like
+ * "fact" or "news" ("BOOM", boomlive.in).
  */
-export function factCheckerTied(source: { source_type: string; url: string } | null | undefined, publisher: string): boolean {
+export function factCheckerTied(
+  source: { source_type: string; url: string; kind?: string; publisher?: string | null } | null | undefined,
+  publisher: string
+): boolean {
   if (!source || !publisher.trim()) return false;
-  if (source.source_type === "social media") return isOwnUpload(source.url, publisher);
+  if (source.kind === "fact_check" && sameFactChecker(source.publisher, publisher)) return true;
+  if (source.source_type === "social media") {
+    // Its own account: the account's name holds the fact-checker's distinct name ("@PIBFactCheck"
+    // for "PIB Fact Check"), not only a word many fact-checkers share
+    const distinct = distinctName(publisher);
+    let account = "";
+    try {
+      account = squash(new URL(source.url).pathname.split("/").filter(Boolean)[0] ?? "");
+    } catch {
+      return false;
+    }
+    return distinct.length >= 3 && account.includes(distinct);
+  }
   const name = squash(publisher);
   const firstWord = squash(publisher.trim().split(/\s+/)[0] ?? "");
   const first = GENERIC_NAME_WORDS.has(firstWord) ? "" : firstWord;
@@ -314,7 +350,7 @@ export function factCheckerTied(source: { source_type: string; url: string } | n
  */
 export function videoClaimTieBreach(
   claim: { kind: VideoClaimKind; speaker: string | null; verdict: string | null },
-  tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string } | null,
+  tiedBy: { source_type: string; can_tie_media: boolean; text: string; url: string; kind?: string; publisher?: string | null } | null,
   // What the claim was found in: "video", "image" or "audio file"
   media: string = "video"
 ): string | null {
@@ -326,7 +362,7 @@ export function videoClaimTieBreach(
   const speaker = claim.speaker ?? "";
   if (claim.kind === "fact_check") {
     if (factCheckerTied(tiedBy, speaker)) return null;
-    return `This claim says ${speaker} rated it, and no cited source shows ${speaker} published that rating (a page on its own site), so it is shown as Unverified.`;
+    return `This claim says ${speaker} rated it, and no cited source shows ${speaker} published that rating (a page on its own site or account, or its entry in the Google Fact Check API); the card itself can be forged, so it is shown as Unverified.`;
   }
   if (attributionTied(tiedBy, speaker)) return null;
   return `This claim says ${speaker} said these words, and no cited source ties the words to ${speaker} (a report quoting them, or the original upload), so it is shown as Unverified.`;

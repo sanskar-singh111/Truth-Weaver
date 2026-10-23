@@ -7,6 +7,7 @@ import {
   attributionTied,
   canTieMedia,
   factCheckerTied,
+  sameFactChecker,
   citedSourceNumbers,
   evidenceRuleBreach,
   isOwnUpload,
@@ -281,4 +282,22 @@ test("a claim that says what an image shows is a footage claim, and its tie name
   assert.equal(videoClaimKind("fact", "This photo shows the dam bursting last week.", null), "footage");
   assert.equal(videoClaimKind("fact", "इस तस्वीर में बांध टूटता दिख रहा है", null), "footage");
   assert.match(videoClaimTieBreach({ kind: "footage", speaker: null, verdict: "Supported" }, null, "image") ?? "", /what the image shows, and no cited source ties this image/);
+});
+
+test("a fact-check card is tied by the fact-checker's Fact Check API entry too, never by another's", () => {
+  const entry = (publisher: string, url = "https://hillpress.example/fc/1") => ({ source_type: "fact-checker", url, kind: "fact_check", publisher });
+  assert.equal(sameFactChecker("HPB FACT CHECK", "HPB Fact Check"), true);
+  assert.equal(sameFactChecker("Valley Facts", "ValleyFacts"), true);
+  assert.equal(sameFactChecker("Valley Facts", "Ridge Facts"), false);
+  assert.equal(sameFactChecker("Fact Check", "Fact Check Desk"), false);
+  assert.equal(factCheckerTied(entry("HPB Fact Check"), "HPB FACT CHECK"), true);
+  // Its own account, not any account with "fact" in its name
+  assert.equal(factCheckerTied({ source_type: "social media", url: "https://x.com/HPBFactCheck/status/1" }, "HPB FACT CHECK"), true);
+  assert.equal(factCheckerTied({ source_type: "social media", url: "https://x.com/FactCheckRidge/status/1" }, "HPB FACT CHECK"), false);
+  assert.equal(factCheckerTied(entry("Ridge Facts"), "HPB FACT CHECK"), false);
+  // A search result is not an API entry, whatever its publisher field says
+  assert.equal(factCheckerTied({ source_type: "news", url: "https://hillpress.example/a", publisher: "HPB Fact Check" }, "HPB FACT CHECK"), false);
+  const claim = { kind: "fact_check" as const, speaker: "HPB FACT CHECK", verdict: "Supported" };
+  assert.equal(videoClaimTieBreach(claim, { ...entry("HPB Fact Check"), can_tie_media: false, text: "x" }), null);
+  assert.match(videoClaimTieBreach(claim, null) ?? "", /the card itself can be forged/);
 });

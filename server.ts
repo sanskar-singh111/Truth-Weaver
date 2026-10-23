@@ -114,7 +114,7 @@ import {
 import { exifDateCheck } from "./server/dateGap";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
-import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, labelFactCheckCard, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
+import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
 
@@ -3663,6 +3663,18 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
     else shown.reason = refused ?? `The video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to its topics first, so this article was not searched for.`;
   }
   const [found, factChecks] = await Promise.all([Promise.all(work).then((lists) => lists.flat()), lookupVideoClaimFactChecks(speech.claims, deadlineAt)]);
+  // A fact-check card in an image: its fact-checker's own page, when found, is a source for the
+  // card's claim and for the claims the card rates (see linkFactCheckCardSources)
+  const card = speech.claims.find((c) => c.kind === "fact_check");
+  if (card) {
+    const genuine = linkFactCheckCardSources(speech.claims, found, factChecks);
+    console.log(
+      `[Image] Fact-check card by ${card.speaker} (${card.id}): ` +
+        (genuine.length > 0
+          ? `${genuine.length} source(s) from the fact-checker itself found, listed for ${card.id} and the claims it rates: ${genuine.join(", ")}.`
+          : "no source from the fact-checker itself was found; the card alone is not evidence.")
+    );
+  }
   return { sources: found, factChecks };
 }
 
@@ -4353,7 +4365,7 @@ function formatVerificationResponse(
     const texts = extras.evidenceGiven?.source_texts ?? {};
     const sourceFor = (n: number) => {
       const c = citations.find((x) => x.number === n);
-      return c ? { source_type: c.source_type, can_tie_media: c.can_tie_media, text: texts[n] ?? `${c.title ?? ""} ${c.publisher ?? ""}`, url: c.url } : null;
+      return c ? { source_type: c.source_type, can_tie_media: c.can_tie_media, text: texts[n] ?? `${c.title ?? ""} ${c.publisher ?? ""}`, url: c.url, kind: c.kind, publisher: c.publisher } : null;
     };
     // A tier with a small token limit is asked to rate only the most important claims
     const asked = extras.evidenceGiven?.video_claims_rated ?? speech.claims.length;
@@ -7122,7 +7134,7 @@ async function verifyClaimCascade(
     const where = (claim: VideoClaim) => (from === "image" ? `in ${imageLinePlace(lines[claim.segment], claim.segment)}` : null);
     const kindText = (claim: VideoClaim, compactForm: boolean) =>
       claim.kind === "fact_check"
-        ? `says ${claim.speaker} rated it; ${compactForm ? `"tied_by": ${claim.speaker}'s own page, or 0` : `give in "tied_by" the number of a source on ${claim.speaker}'s own site (or its own upload) that shows it published this rating, or 0`}`
+        ? `says ${claim.speaker} rated it; ${compactForm ? `"tied_by": ${claim.speaker}'s own page, or 0` : `give in "tied_by" the number of a source on ${claim.speaker}'s own site or account, or its published fact-check entry, that shows it published this rating, or 0. The card in the image is never that source: cards can be forged`}`
         : claim.kind === "attribution" && from === "image"
         ? `says ${claim.speaker} posted these words; ${compactForm ? `"tied_by": a source tying the words to ${claim.speaker}, or 0` : `give in "tied_by" the number of a source that ties the words to ${claim.speaker} (a news report quoting the post, or their own post), or 0`}`
         : null;

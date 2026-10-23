@@ -6,7 +6,8 @@
 // whoSaysWhatClaims). server.ts does the calls.
 
 import { cleanNoteText } from "./noteRedact";
-import { FACT_CHECK_DOMAINS } from "./sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS } from "./sourceType";
+import { factCheckerTied } from "./evidenceRule";
 import { groupVideoClaims, type TranscriptSegment, type VideoClaim } from "./videoSpeech";
 import { rankClaims } from "./claimRank";
 
@@ -264,4 +265,35 @@ export function withWhoSaysWhat(picked: VideoClaim[], lines: TranscriptSegment[]
   ranked.forEach((claim, i) => (claim.id = `V${i + 1}`));
   groupVideoClaims(ranked);
   return ranked;
+}
+
+/**
+ * For an image that is a fact-check card: every source found for its claims that is the
+ * fact-checker's own page or account, or its Google Fact Check API entry (see factCheckerTied),
+ * is the genuine fact-check. It is listed for the card's own claim ("this fact-checker rated
+ * it") and for each claim the card rates: the image's claims of fact and of what it shows. The
+ * card itself never is a source. Returns the URLs of the genuine fact-checks found; `video_claims`
+ * of those sources is extended in place.
+ */
+export function linkFactCheckCardSources(
+  claims: VideoClaim[],
+  results: Array<{ url: string; video_claims?: string[] }>,
+  factChecks: Array<{ url: string; publisher: string | null; video_claims?: string[] }> = []
+): string[] {
+  const cards = claims.filter((c) => c.kind === "fact_check" && c.speaker);
+  if (cards.length === 0) return [];
+  const rated = claims.filter((c) => c.kind === "fact" || c.kind === "footage").map((c) => c.id);
+  const found: string[] = [];
+  const entries = [
+    ...results.map((r) => ({ item: r, source: { source_type: classifySourceType(r.url), url: r.url } })),
+    ...factChecks.map((f) => ({ item: f, source: { source_type: "fact-checker", url: f.url, kind: "fact_check", publisher: f.publisher } })),
+  ];
+  for (const card of cards) {
+    for (const { item, source } of entries) {
+      if (!factCheckerTied(source, card.speaker as string)) continue;
+      item.video_claims = [...new Set([...(item.video_claims ?? []), card.id, ...rated])];
+      if (!found.includes(item.url)) found.push(item.url);
+    }
+  }
+  return found;
 }
