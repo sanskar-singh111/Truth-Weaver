@@ -346,12 +346,24 @@ export function factCheckerTied(
 export const FACT_CHECK_RATING_WORDS = ["fake", "false", "misleading", "फर्जी", "फ़र्ज़ी", "भ्रामक", "गलत", "ग़लत"];
 
 /**
+ * The claim a card's headline rates, without the rating phrase it begins with: "Fake claim
+ * about X" gives "X", "भ्रामक दावा: X" gives "X". The rating words would otherwise match any
+ * report of the same fact-checker rating any claim.
+ */
+export function ratedClaimCore(headline: string): string {
+  const rating = FACT_CHECK_RATING_WORDS.join("|");
+  const lead = new RegExp(`^\\s*(?:viral\\s+)?(?:${rating})\\s+(?:news\\s+|viral\\s+)?(?:claims?|दावा|दावे|ख़बर|खबर)?\\s*(?:about|that|of|regarding|on|:|-|–)?\\s*`, "iu");
+  const core = headline.replace(lead, "").trim();
+  return core || headline;
+}
+
+/**
  * Whether a numbered source reports that the named fact-checker rated this same claim, as a news
  * report quoting a person ties words to them: it is not social media, it names the fact-checker
  * (its whole name, or its distinct name with "Fact Check"), it uses a rating word (see
- * FACT_CHECK_RATING_WORDS), and it is about the claim the card rates (see
- * aboutClaimWithoutAnchors). A report of the same fact-checker rating another claim fails the
- * last test.
+ * FACT_CHECK_RATING_WORDS), and it is about the claim the card rates, its rating phrase left
+ * out (see ratedClaimCore and aboutClaimWithoutAnchors). A report of the same fact-checker
+ * rating another claim fails the last test.
  */
 export function reportsFactCheckRating(source: { source_type: string; text: string } | null | undefined, publisher: string, ratedClaim: string | null | undefined): boolean {
   if (!source || source.source_type === "social media" || !ratedClaim?.trim()) return false;
@@ -365,7 +377,7 @@ export function reportsFactCheckRating(source: { source_type: string; text: stri
   const named = containsWord(source.text, publisher.trim()) || (distinct !== "" && [`${distinct} Fact Check`, `${distinct} Fact-Check`, `${distinct} FactCheck`].some((n) => containsWord(source.text, n)));
   if (!named) return false;
   if (!FACT_CHECK_RATING_WORDS.some((w) => containsWord(source.text, w))) return false;
-  return aboutClaimWithoutAnchors(source.text, ratedClaim);
+  return aboutClaimWithoutAnchors(source.text, ratedClaimCore(ratedClaim));
 }
 
 /**

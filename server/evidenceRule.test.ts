@@ -8,6 +8,7 @@ import {
   canTieMedia,
   factCheckerTied,
   reportsFactCheckRating,
+  ratedClaimCore,
   sameFactChecker,
   citedSourceNumbers,
   evidenceRuleBreach,
@@ -319,4 +320,19 @@ test("a news report that the fact-checker rated this same claim ties a card; one
   const claim = { kind: "fact_check" as const, speaker: "HPB Fact Check", verdict: "Supported", rated_claim: headline };
   assert.equal(videoClaimTieBreach(claim, same), null);
   assert.match(videoClaimTieBreach(claim, report("HPB Fact Check calls viral letter about a Valley school fake.")) ?? "", /or a report that it rated this claim/);
+});
+
+test("a card's rating phrase is not what makes a report about the same claim", () => {
+  assert.equal(ratedClaimCore("Fake claim about Chief Minister attending an event where a scarecrow was burnt"), "Chief Minister attending an event where a scarecrow was burnt");
+  assert.equal(ratedClaimCore("Misleading claim that the Ridge dam burst"), "the Ridge dam burst");
+  assert.equal(ratedClaimCore("फर्जी दावा: बांध टूट गया"), "बांध टूट गया");
+  assert.equal(ratedClaimCore("Ridge dam burst"), "Ridge dam burst");
+
+  const headline = "Fake claim about Chief Minister attending an event where a scarecrow was burnt";
+  const report = (text: string) => ({ source_type: "news", text, url: "https://valleytimes.example/x" });
+  // The same fact-checker calling other claims about the Chief Minister fake does not count
+  assert.equal(reportsFactCheckRating(report('HPB Fact Check: Deepfake video falsely shows Chief Minister threatening farmers. "This video is fake," HPB Fact Check said; the Chief Minister made no such claim.'), "HPB Fact Check", headline), false);
+  assert.equal(reportsFactCheckRating(report("HPB Fact Check debunks fake letter claiming the Chief Minister resigned"), "HPB Fact Check", headline), false);
+  // A report of this same rating does
+  assert.equal(reportsFactCheckRating(report("HPB Fact Check: claim that the Chief Minister attended an event where a scarecrow effigy was burnt is fake"), "HPB Fact Check", headline), true);
 });
