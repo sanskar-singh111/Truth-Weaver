@@ -1804,6 +1804,8 @@ const RESEMBLE_API_KEY = process.env.RESEMBLE_API_KEY?.trim() || "";
 // Statuses for a sensor that produced no measurement. None of them ever carries a score.
 const SENSOR_NOT_APPLICABLE = "N/A - Text Claim";
 const SENSOR_NO_AUDIO = "N/A - Not a video";
+// For an uploaded image, which is never a video and has no audio
+const SENSOR_IMAGE_NO_AUDIO = "N/A - An image has no audio";
 const SENSOR_NOT_CHECKED = "Not checked (no API key)";
 const SENSOR_ERROR = "Not checked (sensor error)";
 const SENSOR_UNAVAILABLE = "Not checked (sensor unavailable)";
@@ -7302,7 +7304,7 @@ async function verifyClaimCascade(
   const visualForensicData = mediaAnalysis?.visual ?? visualNotMeasured(SENSOR_NOT_APPLICABLE);
   // Resemble AI takes a media URL only, so the audio of an uploaded video is not checked
   const acousticForensicData = mediaBuffer
-    ? acousticNotMeasured(isUploadedVideo || isUploadedAudio ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_NO_AUDIO)
+    ? acousticNotMeasured(isUploadedVideo || isUploadedAudio ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_IMAGE_NO_AUDIO)
     : sensedAcoustic;
 
   const forensicsTelemetry = {
