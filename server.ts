@@ -3567,7 +3567,7 @@ const VIDEO_FACT_CHECKS_MAX = 12;
  * VIDEO_CLAIM_FACT_CHECKS_MAX entries each, VIDEO_FACT_CHECKS_MAX in all, each listed once and
  * tagged with every claim whose lookup returned it. Sets each claim's fact_check.
  */
-async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: number): Promise<Array<PublishedFactCheck & { video_claims: string[] }>> {
+async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: number, noun: string = "video"): Promise<Array<PublishedFactCheck & { video_claims: string[] }>> {
   const startedAt = Date.now();
   const queries = claims.map((claim) => factCheckQueryFor(claim.query));
   const lookups = await Promise.all(queries.map((query) => lookupPublishedFactChecks(query, Math.min(FACTCHECK_TIMEOUT_MS, deadlineAt - Date.now()))));
@@ -3585,7 +3585,7 @@ async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: numb
     }
   });
   console.log(
-    `[FactCheck] The video's ${claims.length} claim lookup(s) in ${secondsSince(startedAt)}s: ` +
+    `[FactCheck] The ${noun}'s ${claims.length} claim lookup(s) in ${secondsSince(startedAt)}s: ` +
       `${claims.map((c) => `${c.id} ${c.fact_check?.status === "error" ? "failed" : `${c.fact_check?.hits ?? 0} hit(s)`}`).join(", ")}; ${found.length} kept.`
   );
   return found;
@@ -3680,7 +3680,7 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
     if (plan.articleSearches.includes(claim.id)) work.push(searchShownArticle(claim, postDate, deadlineAt).then((source) => (source ? [source] : [])));
     else shown.reason = refused ?? `The video's ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to its topics first, so this article was not searched for.`;
   }
-  const [found, factChecks] = await Promise.all([Promise.all(work).then((lists) => lists.flat()), lookupVideoClaimFactChecks(speech.claims, deadlineAt)]);
+  const [found, factChecks] = await Promise.all([Promise.all(work).then((lists) => lists.flat()), lookupVideoClaimFactChecks(speech.claims, deadlineAt, mediaNoun(speech.from))]);
   // A fact-check card in an image: its fact-checker's own page, when found, is a source for the
   // card's claim and for the claims the card rates (see linkFactCheckCardSources)
   const card = speech.claims.find((c) => c.kind === "fact_check");

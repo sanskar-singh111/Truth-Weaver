@@ -57,7 +57,7 @@ import {
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
-import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
+import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
@@ -1341,6 +1341,8 @@ Takeaway: ${ov.takeaway}`;
                   ? "Fact Check API not configured"
                   : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
                   ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}, shown with each claim.`
+                  : factCheckLookup.status === "skipped_no_claim_text" && unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
+                  ? unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
                   : factCheckLookup.status === "skipped_no_claim_text"
                   ? "Not searched: this request had no claim text or post text to look up."
                   : factCheckLookup.status === "error"

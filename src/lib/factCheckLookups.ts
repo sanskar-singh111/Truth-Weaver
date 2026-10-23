@@ -24,6 +24,18 @@ export function countClaimLookups(claims: Array<{ fact_check?: ClaimFactCheck | 
   return { lookups: sent.length, answered: answered.length, failed: sent.length - answered.length, entries: answered.reduce((n, f) => n + f.hits, 0) };
 }
 
+/**
+ * For a request with no overall lookup whose media has claims, none of them looked up on its
+ * own: that, in one sentence; null when there are no claims or some were looked up
+ */
+export function unlookedClaimsText(claims: Array<{ fact_check?: ClaimFactCheck | null }> | null | undefined, noun: string = "video"): string | null {
+  const list = claims ?? [];
+  if (list.length === 0 || countClaimLookups(list)) return null;
+  const notConfigured = list.every((c) => c.fact_check?.status === "not_configured");
+  const claimsText = `${list.length} claim${list.length === 1 ? "" : "s"}`;
+  return `No lookup for the post as a whole, which had no text, and none of the ${noun}'s ${claimsText} was looked up on its own${notConfigured ? ": the Fact Check API is not configured on this server" : ""}.`;
+}
+
 /** "3 entries from 6 lookups of the video's claims (1 failed)"; `noun` names the media ("audio file", "image") */
 export function describeClaimLookups(count: ClaimLookupCount, noun: string = "video"): string {
   const entries = `${count.entries} ${count.entries === 1 ? "entry" : "entries"}`;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countClaimLookups, describeClaimLookups } from "./factCheckLookups";
+import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "./factCheckLookups";
 
 test("the lookups sent for a video's claims are counted, with the entries they returned", () => {
   const claims = [
@@ -22,4 +22,17 @@ test("no lookup sent is null, not zero", () => {
   assert.equal(countClaimLookups(undefined), null);
   assert.equal(countClaimLookups([]), null);
   assert.equal(countClaimLookups([{ fact_check: { status: "not_configured", hits: 0 } }]), null);
+});
+
+test("claims that exist but were not looked up are said so, never called a request with no text", () => {
+  assert.equal(unlookedClaimsText([]), null);
+  assert.equal(unlookedClaimsText([{ fact_check: { status: "found", hits: 1 } }, {}], "image"), null);
+  assert.equal(
+    unlookedClaimsText([{ fact_check: null }, {}], "image"),
+    "No lookup for the post as a whole, which had no text, and none of the image's 2 claims was looked up on its own."
+  );
+  assert.equal(
+    unlookedClaimsText([{ fact_check: { status: "not_configured", hits: 0 } }], "image"),
+    "No lookup for the post as a whole, which had no text, and none of the image's 1 claim was looked up on its own: the Fact Check API is not configured on this server."
+  );
 });

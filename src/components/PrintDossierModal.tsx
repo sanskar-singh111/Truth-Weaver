@@ -5,7 +5,7 @@ import { PostTextHighlighter, extractIncorrectSegments } from "./PostTextHighlig
 import { CitedText } from "./CitedText";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { unmeasuredVisualScore } from "../lib/sensorLabels";
-import { countClaimLookups, describeClaimLookups } from "../lib/factCheckLookups";
+import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "../lib/factCheckLookups";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 import { DETECTOR_CAVEAT, NO_CAMERA_METADATA_HINT, audioFileFacts, claimMediaNoun, claimsBasisNote, hidesClaimConfidence, imageMetadataFacts, isMediaCheck, lacksCameraMetadata, sightengineUsageText } from "../lib/mediaFacts";
 
@@ -90,6 +90,8 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     ? "Fact Check API not configured"
     : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
     ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}.`
+    : factCheckLookup.status === "skipped_no_claim_text" && unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
+    ? unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
     : factCheckLookup.status === "skipped_no_claim_text"
     ? "Not searched: this request had no claim text or post text to look up."
     : factCheckLookup.status === "error"

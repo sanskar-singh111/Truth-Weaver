@@ -81,6 +81,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const given = result.model_evidence;
   // With no claim text there is no overall lookup, but each video claim can have had its own
   const claimLookups = countClaimLookups(result.video_speech?.claims);
+  const claimCount = result.video_speech?.claims.length ?? 0;
   const factChecksGiven =
     factCheckStatus === "skipped_no_claim_text" && claimLookups
       ? describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))
@@ -90,6 +91,8 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
       ? "0 (none found)"
       : factCheckStatus === "not_configured"
       ? "None (API not configured)"
+      : factCheckStatus === "skipped_no_claim_text" && claimCount > 0
+      ? `None (none of the ${claimMediaNoun(result.video_speech?.from)}'s ${claimCount} claim${claimCount === 1 ? "" : "s"} was looked up)`
       : factCheckStatus === "skipped_no_claim_text"
       ? "None (no claim text)"
       : factCheckStatus === "error"
