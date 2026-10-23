@@ -1011,6 +1011,14 @@ function videoSearchesRefused(noun: string = "video"): string | null {
   return `This month's Tavily searches (${month.count}) have reached the limit of ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT} set for this server's ${noun} checks, so the ${noun}'s extra searches were skipped.`;
 }
 
+// The start of the search note on a claim that was not searched because of that limit
+const SEARCH_LIMIT_NOT_SEARCHED = "Not searched: this month's search limit";
+
+/** The search note on a claim the limit above kept from being searched */
+function searchLimitNote(noun: string): string {
+  return `${SEARCH_LIMIT_NOT_SEARCHED} (${tavilyMonth.get().count} of the ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT} Tavily searches set for this server's ${noun} checks). It is judged against the sources this request already has.`;
+}
+
 /**
  * The sources to keep from search results, which arrive best first, up to maxResults:
  * sources that are not social media fill the slots first, and social results that are not on
@@ -3117,9 +3125,12 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
 }
 
 // How many claims a video may have picked: up to VIDEO_CLAIMS_MAX, none when this month's
-// Tavily limit for video searches is reached or no search provider is configured
-function claimsTheBudgetCanSearch(): number {
-  if (videoSearchesRefused() || (!tavilyPool.hasKeys() && !serpApiPool.hasKeys())) return 0;
+// Tavily limit for video searches is reached or no search provider is configured. An image's
+// claims are picked even past that limit: its text is already read, and each claim is still
+// looked up in the Fact Check API and judged against the sources the request has.
+function claimsToPick(from: ClaimMedia = "video"): number {
+  if (!tavilyPool.hasKeys() && !serpApiPool.hasKeys()) return 0;
+  if (videoSearchesRefused() && from !== "image") return 0;
   return VIDEO_CLAIMS_MAX;
 }
 
@@ -3191,11 +3202,12 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   const segments = result.transcript?.segments ?? [];
   if (segments.length === 0) return;
   const tag = from === "image" ? "[Image]" : "[Speech]";
-  if (claimsTheBudgetCanSearch() === 0) {
+  if (claimsToPick(from) === 0) {
     result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused(mediaNoun(from)) ?? "No search provider is configured."}`;
     console.warn(`${tag} ${result.reason}`);
     return;
   }
+  if (videoSearchesRefused()) console.warn(`${tag} ${videoSearchesRefused(mediaNoun(from))} Its claims are still picked, and each is marked not searched.`);
   stage.step = "picking the claims";
   const startedAt = Date.now();
   // An image's text: the lines with their roles, and who says what in it added in code
@@ -3204,7 +3216,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     from === "image"
       ? `Text read in the image:\n${imageTextForModel(segments, CLAIM_PICKER_INPUT_MAX_CHARS)}`
       : `Post text (context only): "${clipText(post.text, 400)}"\n` + `Posted: ${post.postedMonth ?? "not known"}\n` + `Transcript:\n${transcriptForModel(segments)}`;
-  const withCodeClaims = (claims: VideoClaim[]) => (from === "image" ? withWhoSaysWhat(claims, segments, claimsTheBudgetCanSearch()) : claims);
+  const withCodeClaims = (claims: VideoClaim[]) => (from === "image" ? withWhoSaysWhat(claims, segments, claimsToPick(from)) : claims);
   const failures: string[] = [];
   // The output room Groq's per-minute token limit leaves after the prompt
   const room = Math.min(CLAIM_PICKER_MAX_TOKENS, GROQ_TPM_LIMIT - estimateTokens(instruction + input) - GROQ_TOKEN_MARGIN);
@@ -3237,7 +3249,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsTheBudgetCanSearch()));
+    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsToPick(from)));
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
     // The first transcript's lines, those it left out included (see unclearNumbers)
     const first = result.transcript?.first_pass ?? null;
@@ -3592,6 +3604,12 @@ async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: numb
 async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
   const refused = videoSearchesRefused(mediaNoun(speech.from));
   if (refused) console.warn(`[Speech] ${refused}`);
+  // The claims picked past the limit (an image's, see claimsToPick) say so, each and together
+  const limitNote = refused ? searchLimitNote(mediaNoun(speech.from)) : null;
+  if (refused && speech.claims.length > 0) {
+    const note = `This month's search limit was reached, so none of the ${mediaNoun(speech.from)}'s claims was searched; each is judged against the sources this request already has and its own Fact Check API lookup.`;
+    speech.reason = [speech.reason, note].filter(Boolean).join(" ");
+  }
   // Each claim with an article on screen that can be searched for
   for (const claim of speech.claims) {
     const headline = claim.screen?.headline ?? null;
@@ -3651,7 +3669,7 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
         status: "skipped",
         query: claim.query,
         reason:
-          refused ??
+          limitNote ??
           `No search of its own: the ${mediaNoun(speech.from)}'s ${VIDEO_EXTRA_SEARCH_BUDGET} extra searches went to more important topics. It is judged against every source found for the ${mediaNoun(speech.from)}.`,
         results: 0,
         added: 0,
@@ -7213,7 +7231,7 @@ async function verifyClaimCascade(
               .join("; ")}\n`
           : "") +
         (claim.uncertain.length > 0 ? `  Uncertain, found by a check in code (this claim cannot be rated Supported, Contradicted or Misleading): ${claim.uncertain.join(" ")}\n` : "") +
-        `  Sources from its topic's search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : "none (its topic had no search of its own)")}` +
+        `  Sources from its topic's search: ${own.map((n) => `[${n}]`).join(", ") || (claim.search?.status === "ran" ? "none kept" : claim.search?.reason?.startsWith(SEARCH_LIMIT_NOT_SEARCHED) ? `none (${SEARCH_LIMIT_NOT_SEARCHED.toLowerCase()})` : "none (its topic had no search of its own)")}` +
         `; from its own fact-check lookup: ${ownFactChecks.map((n) => `[${n}]`).join(", ") || "none"}\n` +
         `  Article shown on screen: ${
           !shown
