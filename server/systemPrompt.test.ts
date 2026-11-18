@@ -38,3 +38,10 @@ test("both answering prompts say a claim is Contradicted only when a source stat
     assert.match(prompt, /does not mention something, or reports other details of the event, is not a contradiction: the claim is then "Unverified"/);
   }
 });
+
+test("both answering prompts say a claim is Supported only when the sources state every part of it", () => {
+  for (const prompt of [FACT_CHECK_SYSTEM_PROMPT, COMPACT_VIDEO_SYSTEM_PROMPT]) {
+    assert.match(prompt, /is "Supported" only when the numbered sources state every part of it/);
+    assert.match(prompt, /When the sources state one part and none states another, the claim is "Unverified"; when a source contradicts one part, it is "Mixed"/);
+  }
+});

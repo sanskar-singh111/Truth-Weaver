@@ -5,7 +5,7 @@
 import { loadedWordsReason, missingLoadedWords } from "./loadedWords";
 import { rankClaims } from "./claimRank";
 import { cleanNoteText } from "./noteRedact";
-import { DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
+import { cardRatedClaimBreach, DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
 import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, keyFigures, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, textHasFigure, type NumberCheck } from "./indianNumbers";
 
@@ -663,7 +663,10 @@ export function applyVideoClaimAnswers(
   thin: ThinSourceCheck | null = null,
   givenText: ((n: number) => string | null) | null = null,
   // What the claims were found in, for the reasons given (see mediaNoun)
-  media: string = "video"
+  media: string = "video",
+  // The claims a fact-check card in the image rates (its headlines); by default those of the
+  // card's claims among `claims` (see cardRatedClaimBreach)
+  ratedByCard: Array<string | null | undefined> = claims.filter((c) => c.kind === "fact_check").map((c) => c.rated_claim)
 ): string[] {
   const entries: any[] = Array.isArray(answer) ? answer : [];
   for (const claim of claims) {
@@ -743,6 +746,16 @@ export function applyVideoClaimAnswers(
       );
       if (missing.length > 0) {
         claim.verdict_note = `The model rated this claim "Supported". ${loadedWordsReason(missing)}`;
+        claim.verdict = "Unverified";
+      }
+    }
+    // On every tier: a claim a fact-check card in the image rates is not Supported unless a
+    // source it rests on states it directly; the card itself is never evidence either way
+    if (claim.verdict === "Supported" && ratedByCard.some(Boolean)) {
+      const own = [...new Set([...cited, ...claim.relevant_sources])].filter(usable);
+      const breach = cardRatedClaimBreach(claim, ratedByCard, own.map((n) => (givenText ? givenText(n) : null) ?? source(n)?.text ?? ""));
+      if (breach) {
+        claim.verdict_note = breach;
         claim.verdict = "Unverified";
       }
     }

@@ -3,6 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CARD_RATED_CLAIM_REASON,
+  cardRatedClaimBreach,
+  matchesCardClaim,
+  statesClaimDirectly,
   atomicConsistency,
   attributionTied,
   canTieMedia,
@@ -335,4 +339,35 @@ test("a card's rating phrase is not what makes a report about the same claim", (
   assert.equal(reportsFactCheckRating(report("HPB Fact Check debunks fake letter claiming the Chief Minister resigned"), "HPB Fact Check", headline), false);
   // A report of this same rating does
   assert.equal(reportsFactCheckRating(report("HPB Fact Check: claim that the Chief Minister attended an event where a scarecrow effigy was burnt is fake"), "HPB Fact Check", headline), true);
+});
+
+test("a claim matches a card's rated claim by its line or by the relevance check, rating phrase left out", () => {
+  const headline = "Fake claim that Mayor Quill opened the Riverton Dam during the Harbor Union strike";
+  assert.ok(matchesCardClaim({ claim: "Someone else's wording", transcript_line: headline }, headline));
+  assert.ok(matchesCardClaim({ claim: "Mayor Quill opened the Riverton Dam." }, headline));
+  assert.ok(!matchesCardClaim({ claim: "The Harbor Union reported record cargo volumes this year." }, headline));
+  assert.ok(!matchesCardClaim({ claim: "Mayor Quill opened the Riverton Dam." }, null));
+});
+
+test("a source states a claim directly only with every name in it, not one part of it", () => {
+  const claim = "Mayor Quill opened the Riverton Dam during the Harbor Union strike";
+  assert.ok(statesClaimDirectly("Mayor Quill opened the Riverton Dam on Monday while the Harbor Union strike went on.", claim));
+  assert.ok(!statesClaimDirectly("The Harbor Union strike took place around several political events on Monday.", claim));
+  assert.ok(!statesClaimDirectly("", claim));
+});
+
+test("a claim a fact-check card rates is not Supported unless a cited source states it, and never made Contradicted", () => {
+  const headline = "Fake claim that Mayor Quill opened the Riverton Dam during the Harbor Union strike";
+  const fact = { kind: "fact" as const, verdict: "Supported", claim: "Mayor Quill opened the Riverton Dam during the Harbor Union strike." };
+  // Only one part is in the source: Unverified, with the card named as the reason
+  assert.equal(cardRatedClaimBreach(fact, [headline], ["Harbor Union strike protests took place around political events."]), CARD_RATED_CLAIM_REASON);
+  assert.equal(cardRatedClaimBreach(fact, [headline], []), CARD_RATED_CLAIM_REASON);
+  // A source that states the whole claim keeps it Supported
+  assert.equal(cardRatedClaimBreach(fact, [headline], ["Mayor Quill opened the Riverton Dam as the Harbor Union strike continued."]), null);
+  // Other ratings, other kinds, claims the card does not rate, and images with no card are left alone
+  assert.equal(cardRatedClaimBreach({ ...fact, verdict: "Contradicted" }, [headline], []), null);
+  assert.equal(cardRatedClaimBreach({ ...fact, verdict: "Unverified" }, [headline], []), null);
+  assert.equal(cardRatedClaimBreach({ ...fact, kind: "fact_check" }, [headline], []), null);
+  assert.equal(cardRatedClaimBreach({ ...fact, claim: "The Harbor Union reported record cargo volumes this year." }, [headline], []), null);
+  assert.equal(cardRatedClaimBreach(fact, [], []), null);
 });

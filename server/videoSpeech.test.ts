@@ -809,3 +809,33 @@ test("a claim no source speaks to names the media it was found in", () => {
   assert.equal(noRelevantSourceReason(null, "audio file"), "No source found within this audio file's search limit.");
   assert.equal(noRelevantSourceReason(null, "image"), "No source found within this image's search limit.");
 });
+
+test("applyVideoClaimAnswers shows a claim a fact-check card rates as Unverified when its source states only one part", () => {
+  const headline = "Fake claim that Mayor Quill opened the Riverton Dam during the Harbor Union strike";
+  const card = claim("V1", { kind: "fact_check", speaker: "Example Fact Check", rated_claim: headline, claim: `Example Fact Check rated the claim "${headline}" as Fake` });
+  const rated = claim("V2", { claim: "Mayor Quill opened the Riverton Dam during the Harbor Union strike." });
+  const other = claim("V3", { claim: "The Riverton Dam holds 40 million litres of water." });
+  const sources: Record<number, { source_type: string; can_tie_media: boolean; text: string; url: string }> = {
+    1: { source_type: "news", can_tie_media: false, text: "Harbor Union strike protests took place around political events.", url: "https://valleytimes.example/a" },
+    2: { source_type: "news", can_tie_media: false, text: "The Riverton Dam holds 40 million litres of water, engineers said.", url: "https://valleytimes.example/b" },
+  };
+  applyVideoClaimAnswers(
+    [
+      { claim_id: "V2", verdict: "Supported", reasoning: "Protests took place around political events [1]." },
+      { claim_id: "V3", verdict: "Supported", reasoning: "Engineers said so [2]." },
+    ],
+    [card, rated, other],
+    [
+      { number: 1, source_type: "news" },
+      { number: 2, source_type: "news" },
+    ],
+    (n) => sources[n] ?? null,
+    null,
+    null,
+    (n) => sources[n]?.text ?? null,
+    "image"
+  );
+  assert.equal(rated.verdict, "Unverified");
+  assert.equal(rated.verdict_note, "The image marks this claim as false, and no source confirms it.");
+  assert.equal(other.verdict, "Supported");
+});

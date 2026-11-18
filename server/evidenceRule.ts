@@ -4,7 +4,7 @@
 // carries a decisive verdict about a real-world event.
 
 import { containsWord } from "./relevance";
-import { aboutClaimWithoutAnchors } from "./pageExcerpt";
+import { aboutClaimWithoutAnchors, claimNameTerms } from "./pageExcerpt";
 
 // Verdicts that say something is true or false. "Opinion" is left out on purpose: it rates
 // nothing, so the citation rule must never turn it into "Unverified".
@@ -407,6 +407,51 @@ export function videoClaimTieBreach(
   }
   if (attributionTied(tiedBy, speaker)) return null;
   return `This claim says ${speaker} said these words, and no cited source ties the words to ${speaker} (a report quoting them, or the original upload), so it is shown as Unverified.`;
+}
+
+// The reason a claim a fact-check card rates is not Supported (see cardRatedClaimBreach)
+export const CARD_RATED_CLAIM_REASON = "The image marks this claim as false, and no source confirms it.";
+
+/**
+ * Whether a claim picked from an image is the claim a fact-check card in it rates: it was picked
+ * from the card's headline line, or it and the headline's claim (its rating phrase left out, see
+ * ratedClaimCore) are about each other by the relevance check (see aboutClaimWithoutAnchors).
+ */
+export function matchesCardClaim(claim: { claim: string; transcript_line?: string | null }, ratedClaim: string | null | undefined): boolean {
+  const rated = ratedClaim?.trim();
+  if (!rated) return false;
+  if (claim.transcript_line?.trim() === rated) return true;
+  const core = ratedClaimCore(rated);
+  return aboutClaimWithoutAnchors(core, claim.claim) || aboutClaimWithoutAnchors(claim.claim, core);
+}
+
+/**
+ * Whether a source's text states the claim itself, not only a part of it: it has every name in
+ * the claim (see claimNameTerms) and is about the claim (see aboutClaimWithoutAnchors). A
+ * source on the protests alone does not state that a named person attended an event.
+ */
+export function statesClaimDirectly(text: string, claim: string): boolean {
+  if (!text.trim()) return false;
+  return claimNameTerms(claim).every((name) => containsWord(text, name)) && aboutClaimWithoutAnchors(text, claim);
+}
+
+/**
+ * Why a claim an image's fact-check card rates is not "Supported", or null when it may be: a
+ * claim of fact or of what the image shows that matches a claim the card rates (see
+ * matchesCardClaim) is Supported only when one of its cited sources states it directly (see
+ * statesClaimDirectly). The card is never evidence either way (cards can be forged), so this
+ * only ever turns Supported into Unverified, never into Contradicted. `citedTexts` are the
+ * texts of the numbered sources the rating rests on.
+ */
+export function cardRatedClaimBreach(
+  claim: { kind: VideoClaimKind; verdict: string | null; claim: string; transcript_line?: string | null },
+  ratedClaims: Array<string | null | undefined>,
+  citedTexts: string[]
+): string | null {
+  if (claim.verdict !== "Supported" || (claim.kind !== "fact" && claim.kind !== "footage")) return null;
+  if (!ratedClaims.some((rated) => matchesCardClaim(claim, rated))) return null;
+  if (citedTexts.some((text) => statesClaimDirectly(text, claim.claim))) return null;
+  return CARD_RATED_CLAIM_REASON;
 }
 
 /**
