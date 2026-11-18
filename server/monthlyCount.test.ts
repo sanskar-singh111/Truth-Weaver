@@ -22,15 +22,21 @@ test("the count is saved, survives a restart, and starts again at 0 in a new mon
   assert.deepEqual(restarted.get(), { month: "2026-11", count: 0 });
 });
 
-test("raiseTo takes a higher figure and ignores a lower one", () => {
-  const counter = createMonthlyCounter(tempFile(), () => Date.parse("2026-10-18T10:00:00Z"));
-  counter.add(5);
-  assert.equal(counter.raiseTo(3).count, 5);
-  assert.equal(counter.raiseTo(412).count, 412);
-});
-
 test("a broken file starts the count at 0", () => {
   const file = tempFile();
   fs.writeFileSync(file, "{not json");
   assert.deepEqual(createMonthlyCounter(file, () => Date.parse("2026-10-18T10:00:00Z")).get(), { month: "2026-10", count: 0 });
+});
+
+test("setTo follows the provider's own figure down as well as up, and is saved", () => {
+  const file = tempFile();
+  const now = () => Date.parse("2026-11-19T10:00:00Z");
+  fs.writeFileSync(file, JSON.stringify({ month: "2026-11", count: 807 }));
+  const counter = createMonthlyCounter(file, now);
+  assert.equal(counter.setTo(0).count, 0);
+  assert.deepEqual(createMonthlyCounter(file, now).get(), { month: "2026-11", count: 0 });
+  counter.add(2);
+  assert.equal(counter.setTo(5).count, 5);
+  assert.equal(counter.setTo(Number.NaN).count, 5);
+  assert.equal(counter.setTo(-1).count, 5);
 });

@@ -951,17 +951,22 @@ const searchCache = createSearchCache();
 // Lets the eval runner record and replay a request's searches (see server/evalTape.ts). For
 // local evaluation only: it reads and writes files under eval/results/tapes.
 const EVAL_TAPES_ENABLED = /^(1|true|yes|on)$/i.test(String(process.env.EVAL_TAPES_ENABLED ?? "").trim()) && !process.env.RENDER;
-// Successful Tavily requests this UTC month, saved next to the daily verification count. When it
-// reaches TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, a video's extra searches are skipped.
+// Tavily searches in Tavily's current billing cycle, saved next to the daily verification count:
+// set to what Tavily's usage endpoint reports (see readTavilyUsage), with this server's own
+// searches added between reads. Until the endpoint is read it is this server's count for the UTC
+// month. When it reaches TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT, a video's extra searches are skipped.
 const tavilyMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "tavily-usage.json"));
 const TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT = envMs("TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT", 800);
-// What Tavily's own usage endpoint reported when the server started; null when it was not read
+// What Tavily's own usage endpoint reported when it was last read; null when it never was
+// How often Tavily's usage endpoint is read again (it runs no search and spends no credit), so
+// the count follows Tavily's cycle, a cycle that starts again included
+const TAVILY_USAGE_REFRESH_MS = envMs("TAVILY_USAGE_REFRESH_MS", 30 * 60_000);
 let tavilyReportedUsage: { search_credits: number | null; plan_credits: number | null; plan_limit: number | null; read_at: string } | null = null;
 
 /**
- * Reads this key's usage from Tavily's /usage endpoint once, logs it, and raises this month's
- * count to the search credits Tavily reports when that is higher (a basic search is one credit).
- * Never throws.
+ * Reads this key's usage from Tavily's /usage endpoint, logs it, and sets the count to the
+ * search credits Tavily reports for its current billing cycle (a basic search is one credit),
+ * lower than the count included: a count from an earlier cycle is never kept. Never throws.
  */
 async function readTavilyUsage(): Promise<void> {
   const key = tavilyPool.keys[0];
@@ -980,11 +985,12 @@ async function readTavilyUsage(): Promise<void> {
       plan_limit: num(body?.account?.plan_limit) ?? num(body?.key?.limit),
       read_at: new Date().toISOString(),
     };
-    if (tavilyReportedUsage.search_credits !== null) tavilyMonth.raiseTo(tavilyReportedUsage.search_credits);
+    const before = tavilyMonth.get().count;
+    if (tavilyReportedUsage.search_credits !== null) tavilyMonth.setTo(tavilyReportedUsage.search_credits);
     console.log(
       `[Usage] Tavily reports for this billing cycle: ${tavilyReportedUsage.search_credits ?? "?"} search credit(s), ` +
         `${tavilyReportedUsage.plan_credits ?? "?"} of ${tavilyReportedUsage.plan_limit ?? "?"} plan credits used. ` +
-        `This server's count for ${tavilyMonth.get().month}: ${tavilyMonth.get().count} (video searches stop at ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT}).`
+        `The count the search limit uses: ${tavilyMonth.get().count}${before !== tavilyMonth.get().count ? ` (was ${before})` : ""} (media searches stop at ${TAVILY_VIDEO_SEARCH_MONTHLY_LIMIT}).`
     );
   } catch (err: any) {
     console.warn(`[Usage] Tavily's usage endpoint was not read (${err?.message || err}).`);
@@ -8247,6 +8253,7 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === "production";
   void removeStaleTempFiles();
   void readTavilyUsage();
+  setInterval(() => void readTavilyUsage(), TAVILY_USAGE_REFRESH_MS).unref();
   app.disable("x-powered-by");
 
   // Behind a hosting proxy, req.ip is the proxy's address unless Express is told to trust it.

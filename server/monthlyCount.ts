@@ -1,6 +1,8 @@
 // A count per UTC calendar month, saved to a file so a restart does not reset it, like the
 // server-wide daily count in rateLimit.ts. It counts this server's Tavily searches: when this
-// month's count reaches a limit, a video's extra searches are skipped.
+// month's count reaches a limit, a video's extra searches are skipped. When the provider reports
+// its own figure for its billing cycle, the count is set to that (see setTo): the UTC month is
+// only what the count follows while no such figure has been read.
 
 import fs from "fs";
 import path from "path";
@@ -32,10 +34,13 @@ export function createMonthlyCounter(file: string | null, now: () => number = Da
       save(file, state);
       return { ...state };
     },
-    /** Raises this month's count to `n` when it is lower (a provider's own figure), and saves it */
-    raiseTo(n: number): MonthlyCount {
+    /**
+     * Sets the count to `n`, the provider's own figure for its current billing cycle, higher or
+     * lower than the count, and saves it. A cycle that started again shows here as a lower figure.
+     */
+    setTo(n: number): MonthlyCount {
       const s = current();
-      if (Number.isFinite(n) && n > s.count) {
+      if (Number.isFinite(n) && n >= 0 && Math.floor(n) !== s.count) {
         s.count = Math.floor(n);
         save(file, state);
       }
