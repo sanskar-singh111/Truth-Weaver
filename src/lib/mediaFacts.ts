@@ -156,3 +156,16 @@ export function claimsBasisNote(from: "video" | "audio" | "image" | null | undef
 // Shown where an uploaded video's player was: it plays from this browser's own copy of the file,
 // which the server does not send back and a reload or a saved result does not keep
 export const UPLOADED_VIDEO_NOT_KEPT = "The uploaded video is not kept: it plays only until the page is reloaded. To play it again, upload the file again.";
+
+/**
+ * The end of the sentence on an uploaded image's notes, after "Notes by <model> from the
+ * uploaded image, ": how many lines of text were read, and whether the claims below were
+ * picked from them. It never says claims were picked when none were.
+ */
+export function imageTextNote(lines: number, speech?: { claims: unknown[]; claim_picker: string | null } | null): string {
+  if (lines === 0) return "and no text could be read in it.";
+  const text = `with ${lines} line${lines === 1 ? "" : "s"} of its text`;
+  if (!speech || speech.claims.length === 0) return `${text}. No claims were picked from it: the reason is under \u201CClaims made in the image\u201D.`;
+  if (!speech.claim_picker) return `${text}. No model picked claims from it: only who says what in it is checked below.`;
+  return `${text}, which the claims below were picked from.`;
+}

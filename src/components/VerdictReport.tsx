@@ -50,6 +50,7 @@ import {
   uploadKindNoun,
   headlineConfidence,
   imageMetadataFacts,
+  imageTextNote,
   isMediaCheck,
   lacksCameraMetadata,
   UPLOADED_VIDEO_NOT_KEPT,
@@ -1134,7 +1135,7 @@ Takeaway: ${ov.takeaway}`;
                             : "the post's image"}
                           ,{" "}
                           {visualNotes.media === "uploaded_image"
-                            ? `with ${visualNotes.text_lines?.length ?? 0} line${visualNotes.text_lines?.length === 1 ? "" : "s"} of its text, which the claims below were picked from.`
+                            ? imageTextNote(visualNotes.text_lines?.length ?? 0, result.video_speech)
                             : visualNotes.query_writer
                             ? `given to the query writer, ${visualNotes.query_writer}, as clues for the search.`
                             : "given to the query writer, which wrote no query, so the search used the post's own text."}{" "}
