@@ -115,7 +115,7 @@ import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_P
 import { exifDateCheck } from "./server/dateGap";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
-import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
+import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
 
@@ -1496,6 +1496,33 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
   console.log(
     `[Search] Caption search returned ${results.length} fact-checker result(s) for "${clipText(query, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`
   );
+  return results;
+}
+
+/**
+ * Tavily search limited to one fact-checker's site (Tavily's include_domains, one credit for a
+ * basic search like any other: https://docs.tavily.com/documentation/api-reference/endpoint/search),
+ * for a fact-check card's rated claim when its fact-checker is on the list (see
+ * factCheckerDomain). Tavily only; every result, duplicates dropped, in Tavily's order. An empty
+ * list when there is no Tavily key, this month's limit is reached, or the call fails.
+ */
+async function runTavilySiteSearch(query: string, domain: string, timeoutMs: number): Promise<any[]> {
+  if (!tavilyPool.hasKeys()) return [];
+  const usedUp = searchQuota.usedUp("Tavily");
+  if (usedUp) {
+    console.warn(`[Search] No search of ${domain}: ${usedUp}.`);
+    return [];
+  }
+  const startedAt = Date.now();
+  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
+    includeDomains: [domain],
+  });
+  if (outcome.error && outcome.results.length === 0) {
+    console.warn(`[Search] Search of ${domain} failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+    return [];
+  }
+  const results = mergeSearchResults(outcome.results, [], outcome.results.length);
+  console.log(`[Search] Search of ${domain} returned ${results.length} result(s) for "${clipText(query, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`);
   return results;
 }
 
@@ -3506,7 +3533,10 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
  */
 async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlineAt: number): Promise<any[]> {
   const startedAt = Date.now();
-  const results = await runLiveWebSearch(lead.query, DEFAULT_EVIDENCE_LIMITS.maxSources, Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now()));
+  // "This fact-checker rated it", for a fact-checker on the list: its own site, for the rated claim
+  const site = lead.kind === "fact_check" && lead.speaker ? factCheckerDomain(lead.speaker) : null;
+  const timeoutMs = Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now());
+  const results = site ? await runTavilySiteSearch(lead.query, site, timeoutMs) : await runLiveWebSearch(lead.query, DEFAULT_EVIDENCE_LIMITS.maxSources, timeoutMs);
   // Fact-checkers, official sites and news first, and both sides when some headlines deny
   const kept = keepSearchResults(
     results.filter((r) => classifySourceType(r.url) !== "social media"),
@@ -3516,7 +3546,7 @@ async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlin
   );
   for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim" };
   console.log(
-    `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}" returned ${results.length} result(s); ` +
+    `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}"${site ? ` on ${site}` : ""} returned ${results.length} result(s); ` +
       `${kept.length} kept: ${kept.map((r) => siteOf(r.url)).join(", ") || "none"}.`
   );
   return kept.map((r) => ({ ...r, id: `${r.id}-g${lead.group}`, video_claims: members.map((c) => c.id) }));

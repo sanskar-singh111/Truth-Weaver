@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { factCheckerKeys, factCheckerName, handleName, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
+import { factCheckerDomain, factCheckerKeys, factCheckerName, ratedClaimQuery, handleName, imageTextForModel, labelFactCheckCard, linkFactCheckCardSources, namesFactChecker, readImageTextLines, whoSaysWhatClaims, withWhoSaysWhat } from "./imageText";
 import { readPickedClaims } from "./videoSpeech";
 
 // The names, accounts and sites in these tests are made up
@@ -56,7 +56,7 @@ test("a screenshot of a post means its author posted it, and a fact-check card t
   assert.equal(rated.kind, "fact_check");
   assert.equal(rated.speaker, "Valley Fact Desk");
   assert.equal(rated.claim, 'Valley Fact Desk rated the claim "The dam burst last week" as FALSE');
-  assert.match(rated.query, /^Valley Fact Desk fact check The dam burst last week$/);
+  assert.equal(rated.query, "Valley Fact Desk fact check dam burst last week");
 
   // A headline alone is neither
   assert.equal(whoSaysWhatClaims(readImageTextLines([{ role: "headline", text: "Dam finished in 1998" }])).length, 0);
@@ -216,4 +216,36 @@ test("a report that the fact-checker rated the card's claim is linked like its o
     { url: "https://hillpress.example/b", title: "Valley Facts calls a viral school letter fake", snippet: "" },
   ];
   assert.deepEqual(linkFactCheckCardSources(claims, results), ["https://hillpress.example/a"]);
+});
+
+test("a fact-checker's site is found from its name when exactly one listed site matches it", () => {
+  const domains = ["valleyfacts.example", "factcheck.hpb.gov.example", "riverdesk.example", "riverdesk.other.example"];
+  assert.equal(factCheckerDomain("Valley Facts", domains), "valleyfacts.example");
+  assert.equal(factCheckerDomain("HPB Fact Check", domains), "factcheck.hpb.gov.example");
+  // A name that fits two sites, or none, gives no site
+  assert.equal(factCheckerDomain("River Desk", domains), null);
+  assert.equal(factCheckerDomain("Some Other Desk", domains), null);
+});
+
+test("a rated claim's query keeps its key words without the rating phrase, and is cut only where a phrase ends", () => {
+  assert.equal(ratedClaimQuery("Fake claim that the Mayor of Riverton opened the new dam"), "Mayor Riverton opened new dam");
+  // Too long: the phrase that would not fit is left out whole
+  assert.equal(
+    ratedClaimQuery("False: Mayor Quill opened the Riverton Dam on Monday, while the Harbor Union held protests across the northern district", 8),
+    "Mayor Quill opened Riverton Dam Monday"
+  );
+  // A first phrase longer than the limit by itself is cut at the limit
+  assert.equal(ratedClaimQuery("Mayor Quill opened the Riverton Dam on Monday morning with the Harbor Union", 4), "Mayor Quill opened Riverton");
+  assert.equal(ratedClaimQuery(""), "");
+});
+
+test("a card's claim from a listed fact-checker is searched by the rated claim alone", () => {
+  const card = readImageTextLines([
+    { role: "fact_check_publisher", text: "Alt News" },
+    { role: "fact_check_claim", text: "Misleading claim that the dam burst last week" },
+    { role: "fact_check_rating", text: "MISLEADING" },
+  ]);
+  const [rated] = whoSaysWhatClaims(card);
+  assert.equal(factCheckerDomain(rated.speaker ?? ""), "altnews.in");
+  assert.equal(rated.query, "dam burst last week");
 });

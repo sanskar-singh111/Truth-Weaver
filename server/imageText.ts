@@ -7,7 +7,7 @@
 
 import { cleanNoteText } from "./noteRedact";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./sourceType";
-import { factCheckerTied, reportsFactCheckRating } from "./evidenceRule";
+import { factCheckerTied, ratedClaimCore, reportsFactCheckRating } from "./evidenceRule";
 import { groupVideoClaims, type TranscriptSegment, type VideoClaim } from "./videoSpeech";
 import { rankClaims } from "./claimRank";
 
@@ -149,6 +149,58 @@ export function factCheckerName(text: string, keys: string[] = FACT_CHECKER_KEYS
   return name && namesFactChecker(name, keys) ? name : text;
 }
 
+/**
+ * The site of the fact-checker a name stands for, when exactly one on the list matches it (see
+ * namesFactChecker): "PIB Fact Check" gives "factcheck.pib.gov.in", "Alt News" gives
+ * "altnews.in". null for a fact-checker not on the list, or a name that fits more than one.
+ */
+export function factCheckerDomain(name: string, domains: string[] = FACT_CHECK_DOMAINS): string | null {
+  const matching = domains.filter((domain) => {
+    const keys = factCheckerKeys([domain]);
+    return keys.length > 0 && namesFactChecker(name, keys);
+  });
+  return matching.length === 1 ? matching[0] : null;
+}
+
+// Words a search query does without, in English and Hindi
+const QUERY_STOP_WORDS = new Set(
+  (
+    "a an the of to in on at by for from with and or but is are was were be been being has have had it its this that these those as about into over " +
+    "than then so such not no do does did will would can could shall should may might also just very " +
+    "का की के में है हैं और से को पर ने यह वह एक था थी थे कि भी तो ही"
+  ).split(" ")
+);
+// Key words a rated claim's search query keeps at most
+export const RATED_CLAIM_QUERY_MAX_WORDS = 12;
+
+/**
+ * A search query for the claim a fact-check card rates: its key words, the rating phrase left
+ * out (see ratedClaimCore) and common words dropped, in their order. A long claim is cut where
+ * one of its phrases ends (at a comma, a colon, a full stop, a dash...), never inside a phrase;
+ * only a first phrase longer than `maxWords` by itself is cut at `maxWords` words.
+ */
+export function ratedClaimQuery(headline: string, maxWords: number = RATED_CLAIM_QUERY_MAX_WORDS): string {
+  const phrases = ratedClaimCore(headline)
+    .normalize("NFKC")
+    .split(/[,;:!?।|()[\]"“”‘’]+|\.(?:\s|$)|\s[-–—]\s/u)
+    .map((phrase) =>
+      phrase
+        .split(/\s+/)
+        .map((w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, ""))
+        .filter((w) => w && !QUERY_STOP_WORDS.has(w.toLowerCase()))
+    )
+    .filter((phrase) => phrase.length > 0);
+  const kept: string[] = [];
+  for (const phrase of phrases) {
+    if (kept.length + phrase.length > maxWords) {
+      if (kept.length === 0) kept.push(...phrase.slice(0, maxWords));
+      break;
+    }
+    kept.push(...phrase);
+  }
+  return kept.join(" ");
+}
+
 // The ratings a fact-check card stamps on a claim, in English and Hindi
 const RATING_WORDS = new Set(["fake", "false", "misleading", "फर्जी", "फ़र्ज़ी", "भ्रामक", "गलत", "ग़लत"]);
 // A stamp is a few words at most ("FAKE", "FAKE FAKE FAKE"); a longer line is a sentence
@@ -273,7 +325,11 @@ export function whoSaysWhatClaims(lines: TranscriptSegment[], keys: string[] = F
         quote: lines[ratingAt].text,
         topic: "who rated it",
         claim: clipped ? `${who} rated the claim "${clipped}" as ${rating}` : `${who} gave the rating "${rating}" shown in this image`,
-        query: `${who.replace(/["#@]/g, " ").trim()} fact check ${words((what ?? "").replace(/["#@]/g, " "), 10)}`.replace(/\s+/g, " ").trim().slice(0, 160),
+        // For a fact-checker on the list, its site is searched for the rated claim alone (see
+        // factCheckerDomain); for another, the web for its name with the claim
+        query: (factCheckerDomain(who) ? ratedClaimQuery(what ?? "") || `${who} fact check` : `${who.replace(/["#@]/g, " ").trim()} fact check ${ratedClaimQuery(what ?? "")}`)
+          .replace(/\s+/g, " ")
+          .trim(),
         kind: "fact_check",
         speaker: who,
         rated_claim: what,

@@ -352,7 +352,7 @@ export const FACT_CHECK_RATING_WORDS = ["fake", "false", "misleading", "फर�
  */
 export function ratedClaimCore(headline: string): string {
   const rating = FACT_CHECK_RATING_WORDS.join("|");
-  const lead = new RegExp(`^\\s*(?:viral\\s+)?(?:${rating})\\s+(?:news\\s+|viral\\s+)?(?:claims?|दावा|दावे|ख़बर|खबर)?\\s*(?:about|that|of|regarding|on|:|-|–)?\\s*`, "iu");
+  const lead = new RegExp(`^\\s*(?:viral\\s+)?(?:${rating})(?:\\s+|(?=\\s*[:\\-–]))(?:news\\s+|viral\\s+)?(?:claims?|दावा|दावे|ख़बर|खबर)?\\s*(?:about|that|of|regarding|on|:|-|–)?\\s*`, "iu");
   const core = headline.replace(lead, "").trim();
   return core || headline;
 }
