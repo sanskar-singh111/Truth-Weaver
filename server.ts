@@ -3126,13 +3126,12 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   }
 }
 
-// How many claims a video may have picked: up to VIDEO_CLAIMS_MAX, none when this month's
-// Tavily limit for video searches is reached or no search provider is configured. An image's
-// claims are picked even past that limit: its text is already read, and each claim is still
-// looked up in the Fact Check API and judged against the sources the request has.
-function claimsToPick(from: ClaimMedia = "video"): number {
+// How many claims a video, audio file or image may have picked: up to VIDEO_CLAIMS_MAX, none
+// when no search provider is configured. Claims are picked even past this month's Tavily limit
+// for their searches: each is then marked not searched, is still looked up in the Fact Check
+// API, and is judged against the sources the request already has (see runVideoSearches).
+function claimsToPick(): number {
   if (!tavilyPool.hasKeys() && !serpApiPool.hasKeys()) return 0;
-  if (videoSearchesRefused() && from !== "image") return 0;
   return VIDEO_CLAIMS_MAX;
 }
 
@@ -3204,8 +3203,8 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
   const segments = result.transcript?.segments ?? [];
   if (segments.length === 0) return;
   const tag = from === "image" ? "[Image]" : "[Speech]";
-  if (claimsToPick(from) === 0) {
-    result.reason = `No claims were picked: none could be searched. ${videoSearchesRefused(mediaNoun(from)) ?? "No search provider is configured."}`;
+  if (claimsToPick() === 0) {
+    result.reason = "No claims were picked: none could be searched. No search provider is configured.";
     console.warn(`${tag} ${result.reason}`);
     return;
   }
@@ -3218,7 +3217,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     from === "image"
       ? `Text read in the image:\n${imageTextForModel(segments, CLAIM_PICKER_INPUT_MAX_CHARS)}`
       : `Post text (context only): "${clipText(post.text, 400)}"\n` + `Posted: ${post.postedMonth ?? "not known"}\n` + `Transcript:\n${transcriptForModel(segments)}`;
-  const withCodeClaims = (claims: VideoClaim[]) => (from === "image" ? withWhoSaysWhat(claims, segments, claimsToPick(from)) : claims);
+  const withCodeClaims = (claims: VideoClaim[]) => (from === "image" ? withWhoSaysWhat(claims, segments, claimsToPick()) : claims);
   const failures: string[] = [];
   // The output room Groq's per-minute token limit leaves after the prompt
   const room = Math.min(CLAIM_PICKER_MAX_TOKENS, GROQ_TPM_LIMIT - estimateTokens(instruction + input) - GROQ_TOKEN_MARGIN);
@@ -3251,7 +3250,7 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsToPick(from)));
+    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsToPick()));
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
     // The first transcript's lines, those it left out included (see unclearNumbers)
     const first = result.transcript?.first_pass ?? null;
@@ -3606,7 +3605,7 @@ async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: numb
 async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
   const refused = videoSearchesRefused(mediaNoun(speech.from));
   if (refused) console.warn(`[Speech] ${refused}`);
-  // The claims picked past the limit (an image's, see claimsToPick) say so, each and together
+  // The claims picked past the limit (see claimsToPick) say so, each and together
   const limitNote = refused ? searchLimitNote(mediaNoun(speech.from)) : null;
   if (refused && speech.claims.length > 0) {
     const note = `This month's search limit was reached, so none of the ${mediaNoun(speech.from)}'s claims was searched; each is judged against the sources this request already has and its own Fact Check API lookup.`;
