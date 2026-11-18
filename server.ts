@@ -111,6 +111,7 @@ import {
   type ClaimMedia,
   type TranscriptSegment,
 } from "./server/videoSpeech";
+import { GROQ_VISION_IMAGE_TOKENS, GROQ_VISION_MODEL, groqVisionOutputRoom, groqVisionSkipReason } from "./server/groqVision";
 import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_PICKER_INSTRUCTION } from "./server/claimPicker";
 import { exifDateCheck } from "./server/dateGap";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
@@ -5900,9 +5901,10 @@ export interface VisualNotes {
   // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
   status: "made" | "failed";
   model: string;
-  // Who ran the model: Gemini, or OpenRouter when Gemini wrote no notes (see writeVisualNotesLive)
-  provider: "Gemini" | "OpenRouter";
-  // Why Gemini wrote no notes, when OpenRouter wrote them; null otherwise
+  // Who ran the model: Gemini, else OpenRouter, else (an uploaded image's text) Groq (see
+  // writeVisualNotesLive)
+  provider: "Gemini" | "OpenRouter" | "Groq";
+  // Why Gemini wrote no notes, when OpenRouter or Groq wrote them; null otherwise
   gemini_error: string | null;
   // What the notes were written from: a post's image, a video's frames, or an image uploaded
   // with no claim (whose text lines are then read too)
@@ -5947,8 +5949,9 @@ function writeVisualNotes(
 
 // When Gemini writes no notes, OpenRouter's free vision models are tried in this order. Both
 // accept several images in one request, and OpenRouter serves their free variants through
-// Google AI Studio. Groq's vision model is not used: it takes at most 3 images, at 2,048 tokens
-// each, which the free plan's 8,000 tokens a minute (shared with the answering model) cannot fit.
+// Google AI Studio. Groq's vision model comes last, for an uploaded image's text only: it is sent
+// that one image (2,048 tokens), when the request fits the per-minute token limit (see
+// server/groqVision.ts); a video's frames would not fit.
 const VISUAL_NOTES_FALLBACK_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"];
 const VISUAL_NOTES_FALLBACK_MAX_TOKENS = 2_000;
 
@@ -6014,12 +6017,98 @@ async function writeVisualNotesLive(
   claimFrameIds: string[] = []
 ): Promise<VisualNotes> {
   const gemini = await writeVisualNotesWithGemini(images, media, claimFrameIds);
-  if (gemini.status === "made" || !openrouterPool.hasKeys()) return gemini;
-  console.warn(`[Search] Gemini wrote no visual notes (${gemini.error}); trying OpenRouter's free vision models.`);
-  const fallback = await writeVisualNotesWithOpenRouter(images, media, claimFrameIds);
-  fallback.gemini_error = gemini.error;
-  if (fallback.status === "made") return fallback;
-  return { ...gemini, error: `${gemini.error}; then OpenRouter: ${fallback.error}`, seconds: gemini.seconds !== null || fallback.seconds !== null ? Number(((gemini.seconds ?? 0) + (fallback.seconds ?? 0)).toFixed(2)) : null };
+  if (gemini.status === "made") return gemini;
+  const tried: VisualNotes[] = [];
+  if (openrouterPool.hasKeys()) {
+    console.warn(`[Search] Gemini wrote no visual notes (${gemini.error}); trying OpenRouter's free vision models.`);
+    const fallback = await writeVisualNotesWithOpenRouter(images, media, claimFrameIds);
+    fallback.gemini_error = gemini.error;
+    if (fallback.status === "made") return fallback;
+    tried.push(fallback);
+  }
+  // An uploaded image's text, last: Groq's vision model, sent that one image
+  if (groqPool.hasKeys() && media === "uploaded_image") {
+    console.warn(`[Search] ${tried.length > 0 ? "Neither Gemini nor OpenRouter" : "Gemini"} wrote notes on the uploaded image; trying Groq's vision model for its text.`);
+    const fallback = await writeVisualNotesWithGroq(images, media, claimFrameIds);
+    fallback.gemini_error = gemini.error;
+    if (fallback.status === "made") return fallback;
+    tried.push(fallback);
+  }
+  if (tried.length === 0) return gemini;
+  const seconds = [gemini, ...tried].map((n) => n.seconds);
+  return {
+    ...gemini,
+    error: [gemini.error, ...tried.map((n) => `then ${n.provider}: ${n.error}`)].join("; "),
+    seconds: seconds.some((n) => n !== null) ? Number(seconds.reduce((sum: number, n) => sum + (n ?? 0), 0).toFixed(2)) : null,
+  };
+}
+
+/**
+ * The notes on an uploaded image from Groq's vision model (see server/groqVision.ts): one image,
+ * the same instruction, and as much output room as the per-minute token limit leaves after the
+ * image and the prompt. Not asked (status "failed", with the reason) when the request would not fit.
+ */
+async function writeVisualNotesWithGroq(
+  images: Array<{ buffer: Buffer; mime: string; label: string }>,
+  media: VisualNotes["media"],
+  claimFrameIds: string[]
+): Promise<VisualNotes> {
+  const notes = emptyNotes(media, GROQ_VISION_MODEL, "Groq");
+  const startedAt = Date.now();
+  const instruction = visualNotesInstruction(media, claimFrameIds);
+  const ask = "List what is visible in the images above, as instructed.";
+  const promptTokens = estimateTokens(instruction + images.map((i) => i.label).join(" ") + ask);
+  const outputRoom = groqVisionOutputRoom({ promptTokens, images: images.length, tpmLimit: GROQ_TPM_LIMIT, margin: GROQ_TOKEN_MARGIN, maxTokens: VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS });
+  const requestBytes = images.reduce((sum, i) => sum + Math.ceil(i.buffer.length / 3) * 4, 0) + Buffer.byteLength(instruction);
+  const skip = groqVisionSkipReason({ media, images: images.length, requestBytes, outputRoom });
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", GROQ_VISION_MODEL, i));
+  if (skip || keyIdx === -1) {
+    notes.error = skip ?? `every Groq key is cooling down for ${GROQ_VISION_MODEL}`;
+    return notes;
+  }
+  notes.images = images.length;
+  const timeoutMs = visualNotesTimeoutMs(media, claimFrameIds);
+  console.info(`[Groq] Call to ${GROQ_VISION_MODEL}: 1 image (${GROQ_VISION_IMAGE_TOKENS} tokens) + ~${promptTokens} prompt tokens estimated + ${outputRoom} output (limit ${GROQ_TPM_LIMIT} tokens/min).`);
+  const content: any[] = images.flatMap((image) => [
+    { type: "text", text: image.label },
+    { type: "image_url", image_url: { url: `data:${image.mime};base64,${image.buffer.toString("base64")}` } },
+  ]);
+  content.push({ type: "text", text: ask });
+  try {
+    const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: GROQ_VISION_MODEL,
+        messages: [
+          { role: "system", content: instruction },
+          { role: "user", content },
+        ],
+        temperature: 0,
+        max_completion_tokens: outputRoom,
+        response_format: { type: "json_object" },
+        ...groqReasoningParams(GROQ_VISION_MODEL),
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    notes.seconds = Number(secondsSince(startedAt));
+    if (resp.status !== 200) {
+      if (resp.status === 429) setCooldown("groq", GROQ_VISION_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
+      notes.error = await describeLlmHttpError(resp);
+      return notes;
+    }
+    const body = await resp.json();
+    const usage = body.usage || {};
+    if (typeof usage.prompt_tokens === "number") {
+      notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
+    }
+    readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds);
+    return notes;
+  } catch (err: any) {
+    notes.seconds = Number(secondsSince(startedAt));
+    notes.error = describeLlmError(err, timeoutMs);
+    return notes;
+  }
 }
 
 async function writeVisualNotesWithGemini(

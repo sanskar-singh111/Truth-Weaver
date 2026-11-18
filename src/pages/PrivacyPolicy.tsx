@@ -66,9 +66,12 @@ const PROVIDERS: Provider[] = [
         (whisper-large-v3-turbo) to make a transcript with times, and that transcript, with the post&apos;s text and
         the month it was posted, to Groq&apos;s gpt-oss-20b to pick up to 15 factual claims from it. For an image you
         upload with no claim, the lines of text read in it (see Google Gemini API) are sent to that model to pick
-        its claims; the image itself is not. No other file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
+        its claims. The image itself is sent to Groq only when neither Gemini&apos;s smallest model nor
+        OpenRouter&apos;s free models can read it (for example, they are overloaded or time out): then that one image,
+        with the same labels and instruction, goes to Groq&apos;s vision model (qwen/qwen3.8-27b) to read its text.
+        No other file is sent to Groq. Groq&apos;s gpt-oss models are also sent the text of a linked social
         post (with its author&apos;s name and handle, the profile bio and location when the post&apos;s page gives
-        them, the month it was posted, the notes Gemini (or, when Gemini writes none, OpenRouter) wrote on what its image or video frames show, with phone numbers, email addresses and
+        them, the month it was posted, the notes Gemini (or, when Gemini writes none, OpenRouter, or for an image you upload, Groq) wrote on what its image or video frames show, with phone numbers, email addresses and
         street addresses left out, and the claims picked from its video&apos;s transcript), or of a
         long claim, to write the search query, and Groq&apos;s smallest
         model a claim in Hindi to translate it into English for the search.

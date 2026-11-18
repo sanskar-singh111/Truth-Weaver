@@ -1124,8 +1124,8 @@ Takeaway: ${ov.takeaway}`;
                       <>
                         <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
                           Notes by {visualNotes.model}
-                          {visualNotes.provider === "OpenRouter"
-                            ? ` (through OpenRouter, because Gemini wrote none: ${visualNotes.gemini_error ?? "reason not recorded"})`
+                          {visualNotes.provider === "OpenRouter" || visualNotes.provider === "Groq"
+                            ? ` (through ${visualNotes.provider}, because Gemini wrote none: ${visualNotes.gemini_error ?? "reason not recorded"})`
                             : ""}{" "}
                           from{" "}
                           {visualNotes.media === "video_frames"

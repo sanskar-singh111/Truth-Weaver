@@ -238,9 +238,9 @@ export interface VisualNotes {
   // "failed": no notes were made (see error), and the search went ahead without them
   status: "made" | "failed";
   model: string;
-  // Gemini, or OpenRouter when Gemini wrote no notes; absent in results saved before the fallback
-  provider?: "Gemini" | "OpenRouter";
-  // Why Gemini wrote no notes, when OpenRouter wrote them
+  // Gemini, else OpenRouter, else Groq (an uploaded image's text); absent in results saved before the fallback
+  provider?: "Gemini" | "OpenRouter" | "Groq";
+  // Why Gemini wrote no notes, when OpenRouter or Groq wrote them
   gemini_error?: string | null;
   // "uploaded_image": an image uploaded with no claim, whose text lines were read too
   media: "post_image" | "video_frames" | "uploaded_image";

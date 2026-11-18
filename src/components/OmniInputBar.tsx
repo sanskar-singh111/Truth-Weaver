@@ -328,7 +328,8 @@ export const OmniInputBar: React.FC<OmniInputBarProps> = ({
       )}
 
       <p className="text-center text-[11px] text-[#7D756D] dark:text-neutral-400">
-        Uploaded files are sent to Google Gemini, Sightengine and, if Gemini is unavailable, OpenRouter for analysis.
+        Uploaded files are sent to Google Gemini, Sightengine and, if Gemini is unavailable, OpenRouter for analysis;
+        an uploaded image that neither can read is sent to Groq to read its text.
       </p>
       <p id="upload-privacy-warning" className="text-center text-[11px] font-medium text-[#8C6415] dark:text-amber-300">
         Do not upload personal or sensitive images.{" "}
