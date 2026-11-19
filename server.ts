@@ -44,7 +44,7 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
-import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS, notASourceReason } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
 import { carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
 import { factCheckQueries } from "./server/factCheckQuery";
@@ -1052,6 +1052,17 @@ interface SearchOutcome {
   quotaUsedUp?: boolean;
 }
 
+// A provider's results without the pages that are never sources (see notASourceReason), each
+// one dropped logged. Applied after the tape, so a replayed search is filtered the same way.
+function withoutNonSources(provider: string, outcome: SearchOutcome): SearchOutcome {
+  const kept = outcome.results.filter((r) => {
+    const why = notASourceReason(r?.url);
+    if (why) console.log(`[Search] Dropped ${provider} result ${r.url}: ${why}, never a source.`);
+    return !why;
+  });
+  return kept.length === outcome.results.length ? outcome : { ...outcome, results: kept };
+}
+
 // A Tavily search through the evaluation tape (see server/evalTape.ts): recorded or replayed
 // when the eval runner asks, else simply run
 function runTavilySearch(query: string, maxResults: number, deadlineAt: number, cancel: AbortSignal, options: { news?: NewsWindow; includeDomains?: string[] } = {}): Promise<SearchOutcome> {
@@ -1059,7 +1070,7 @@ function runTavilySearch(query: string, maxResults: number, deadlineAt: number, 
     `search|${searchCacheKey("Tavily", query, { maxResults, news: options.news, includeDomains: options.includeDomains })}`,
     () => runTavilySearchLive(query, maxResults, deadlineAt, cancel, options),
     () => ({ results: [], error: "not on the replay tape" })
-  );
+  ).then((outcome) => withoutNonSources("Tavily", outcome));
 }
 
 async function runTavilySearchLive(
@@ -1179,7 +1190,7 @@ function runSerpApiSearch(query: string, maxResults: number, deadlineAt: number,
     `search|${searchCacheKey("SerpAPI", query, { maxResults })}`,
     () => runSerpApiSearchLive(query, maxResults, deadlineAt, cancel),
     () => ({ results: [], error: "not on the replay tape" })
-  );
+  ).then((outcome) => withoutNonSources("SerpAPI", outcome));
 }
 
 async function runSerpApiSearchLive(

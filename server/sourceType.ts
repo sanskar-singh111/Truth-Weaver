@@ -107,3 +107,33 @@ export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = 
   if (onDomain(NEWS_DOMAINS) || /(^|[.-])news([.-]|$)/.test(host)) return "news";
   return "other";
 }
+
+// Pages that are never kept as sources, whatever a search returns them for: a search
+// provider's own write-ups (Tavily's knowledge pages), and company-profile directories, which
+// list what a firm says of itself and report nothing.
+const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = [
+  { domain: "tavily.com", path: "/knowledge", why: "a search provider's own knowledge page" },
+  ...[
+    "tracxn.com", "rocketreach.co", "cbinsights.com", "crunchbase.com", "zoominfo.com", "pitchbook.com", "owler.com",
+    "craft.co", "growjo.com", "dnb.com", "apollo.io", "leadiq.com", "signalhire.com", "contactout.com", "datanyze.com",
+    "zaubacorp.com", "tofler.in", "thecompanycheck.com", "instafinancials.com", "privco.com",
+    "golden.com", "6sense.com", "lusha.com", "theorg.com",
+  ].map((domain) => ({ domain, why: "a company-profile directory" })),
+];
+
+/** Why a search result is never kept as a source (see NOT_SOURCE_PAGES), or null when it may be */
+export function notASourceReason(rawUrl: unknown): string | null {
+  let host = "";
+  let pathName = "";
+  try {
+    const u = new URL(String(rawUrl));
+    host = u.hostname.toLowerCase().replace(/^www\./, "");
+    pathName = u.pathname.toLowerCase();
+  } catch {
+    return null;
+  }
+  const page = NOT_SOURCE_PAGES.find(
+    (p) => (host === p.domain || host.endsWith(`.${p.domain}`)) && (!p.path || pathName === p.path || pathName.startsWith(`${p.path}/`))
+  );
+  return page ? page.why : null;
+}

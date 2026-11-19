@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifySourceType } from "./sourceType";
+import { classifySourceType, notASourceReason } from "./sourceType";
 
 test("dedicated fact-checkers are fact-checkers", () => {
   for (const url of [
@@ -57,4 +57,26 @@ test("a site that rates outlets is not a fact-checker, though its name says fact
 test("a Threads post is social media at either of its addresses", () => {
   assert.equal(classifySourceType("https://www.threads.com/@valleydaily/post/AbC123"), "social media");
   assert.equal(classifySourceType("https://www.threads.net/@valleydaily/post/AbC123"), "social media");
+});
+
+test("a search provider's knowledge pages and company-profile directories are never sources", () => {
+  for (const url of [
+    "https://www.tavily.com/knowledge/some-topic",
+    "https://tavily.com/knowledge",
+    "https://tracxn.com/d/companies/some-firm/__abc",
+    "https://rocketreach.co/some-firm-profile_b5c",
+    "https://www.cbinsights.com/company/some-firm",
+    "https://www.crunchbase.com/organization/some-firm",
+    "https://www.zoominfo.com/c/some-firm/123",
+  ]) {
+    assert.ok(notASourceReason(url), url);
+  }
+  for (const url of [
+    "https://tavily.com/blog/some-post",
+    "https://www.newsdesk.com/knowledge/some-story",
+    "https://www.reuters.com/business/some-firm-raises-funds",
+    "not a url",
+  ]) {
+    assert.equal(notASourceReason(url), null, url);
+  }
 });
