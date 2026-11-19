@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountIsOutlet, carriesPostMedia, headlinesMatch, mediaIdsInHtml, outletOwnPost, postMediaId } from "./outletPost";
+import { aboutPostFirst, accountIsOutlet, carriesPostMedia, headlinesMatch, mediaIdsInHtml, outletOwnPost, postMediaId } from "./outletPost";
 import { canTieMedia, mediaTieBreach } from "./evidenceRule";
 
 test("a post's video or post ID is read from YouTube and X addresses only", () => {
@@ -81,4 +81,10 @@ test("a source about the post itself can tie its media, and keeps a Supported ve
   const data = { media_tied_by: 0 };
   assert.equal(mediaTieBreach("Supported", data, true, () => false, 2), null);
   assert.deepEqual(mediaTieBreach("Supported", data, true, () => false, null), { kind: "media_not_tied", named: null });
+});
+
+test("sources about the post itself come first, so a tier given only the first few still sees them", () => {
+  const sources = ["a", "b", "outlet", "c"];
+  assert.deepEqual(aboutPostFirst(sources, (s) => s === "outlet").slice(0, 2), ["outlet", "a"]);
+  assert.deepEqual(aboutPostFirst(sources, () => false), sources);
 });

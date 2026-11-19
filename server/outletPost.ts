@@ -99,3 +99,14 @@ export function headlinesMatch(postHeadline: string, sourceTitle: string): boole
 export function outletOwnPost(post: { handle: string | null | undefined; headline: string }, source: { url: unknown; title: unknown }): boolean {
   return accountIsOutlet(post.handle, source.url) && headlinesMatch(post.headline, String(source.title ?? ""));
 }
+
+/**
+ * The sources with those about the post itself (`isAboutPost`) moved to the front, each group
+ * in its own order. A tier that is given only the first few sources then still sees the source
+ * that ties the post's media.
+ */
+export function aboutPostFirst<T>(sources: T[], isAboutPost: (source: T) => boolean): T[] {
+  const about = sources.filter(isAboutPost);
+  if (about.length === 0) return sources;
+  return [...about, ...sources.filter((s) => !isAboutPost(s))];
+}

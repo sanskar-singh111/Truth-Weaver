@@ -46,7 +46,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, notASourceReason } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
-import { carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
+import { aboutPostFirst, carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
@@ -7174,20 +7174,33 @@ async function verifyClaimCascade(
   // Every piece of evidence a model is shown carries one number: search results first, then
   // published fact-checks. The model cites those numbers, and the response returns the same
   // list so the report can link each [n] to its source.
+  // The post's own video or post ID, and its headline, for the checks in server/outletPost.ts
+  const ownPostId = isSocialPost && unfurled ? postMediaId(unfurled.canonicalUrl) ?? unfurled.tweetId ?? null : null;
+  const ownPostHeadline = isSocialPost && unfurled ? unfurled.postTitle ?? unfurled.verbatimContent : "";
+  // Whether a source is about the post itself: it carries the post's video or post ID, or the
+  // post is its outlet's own (handle and site agree) with a closely matching headline
+  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
+    isSocialPost &&
+    classifySourceType(src.url) !== "social media" &&
+    (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
+  const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
+  // The other searches' sources with those about the post itself first (see aboutPostFirst), so
+  // a tier given only the first few still sees them
+  const postSourcesFirst = () => aboutPostFirst(keptSources, isAboutPost);
   const numberedEvidence = (limits: EvidenceLimits) => {
     // The video's claims this tier rates; what only the others' searches found is left out
     const rated = new Set((speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims).map((c) => c.id));
     const forRated = (src: any) => !src.video_claims || src.video_claims.some((id: string) => rated.has(id));
     // The tier's source limit applies to what the other searches kept; the mainstream
     // fallback's additions come on top
-    let search = [...keptSources.slice(0, limits.maxSources), ...addedSources.filter(forRated)];
+    let search = [...postSourcesFirst().slice(0, limits.maxSources), ...addedSources.filter(forRated)];
     // A compact tier with video claims: the post's own sources up to the limit, then for each
     // claim it rates the sourcesPerClaim sources found for the video that share most of its
     // words, fact-checkers, official sites and news first, and both sides when some headlines
     // deny what others report, each cut to snippetChars around them (see server/claimEvidence.ts)
     const ratedList = (speechForQuery?.claims ?? []).slice(0, limits.maxVideoClaims);
     if (limits.compact && ratedList.length > 0) {
-      const post = keptSources.slice(0, limits.maxSources);
+      const post = postSourcesFirst().slice(0, limits.maxSources);
       const candidates = [...keptSources, ...addedSources].filter((src) => sourceTypeOf(src) !== "social media");
       const textOf = (src: any) => `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`;
       const picks = pickClaimSources(ratedList, candidates, textOf, limits.compact.sourcesPerClaim, {
@@ -7647,15 +7660,6 @@ async function verifyClaimCascade(
   };
   // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
   // its text (title, snippet and any read page), its type and the relevance check
-  // The post's own video or post ID, and its headline, for the checks in server/outletPost.ts
-  const ownPostId = isSocialPost && unfurled ? postMediaId(unfurled.canonicalUrl) ?? unfurled.tweetId ?? null : null;
-  const ownPostHeadline = isSocialPost && unfurled ? unfurled.postTitle ?? unfurled.verbatimContent : "";
-  // Whether a source is about the post itself: it carries the post's video or post ID, or the
-  // post is its outlet's own (handle and site agree) with a closely matching headline
-  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
-    isSocialPost &&
-    classifySourceType(src.url) !== "social media" &&
-    (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
   const tieCheck = (text: string, isFactChecker: boolean, asResult: { url?: unknown; title?: unknown; snippet?: unknown; page_media_ids?: string[] }) =>
     canTieMedia({
       text,
