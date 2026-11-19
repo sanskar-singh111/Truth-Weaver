@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { captionQueryText, quotesCaption } from "./captionQuery";
+import { captionQueryText, captionResultsToAdd, quotesCaption } from "./captionQuery";
 
 test("takes out links, handles and hashtags, and trims punctuation from each word", () => {
   assert.equal(
@@ -35,4 +35,15 @@ test("a result quotes the caption when it has four of its words in a row", () =>
   assert.equal(quotesCaption("bridges in Lakeview fell", "bridge in Lakeview fell"), false);
   assert.equal(quotesCaption("Is the river rising? No.", "the river rising"), true);
   assert.equal(quotesCaption("نهر يفيض في المدينة القديمة اليوم", "نهر يفيض في المدينة"), true);
+});
+
+test("caption-search results are added only when they quote the post or pass the relevance check", () => {
+  const results = [
+    { url: "https://factchecker.example/a", quotes: true, relevant: false },
+    { url: "https://factchecker.example/b", quotes: false, relevant: true },
+    { url: "https://factchecker.example/c", quotes: false, relevant: false },
+  ];
+  const { kept, dropped } = captionResultsToAdd(results, (r) => r.quotes, (r) => r.relevant);
+  assert.deepEqual(kept.map((r) => r.url), ["https://factchecker.example/a", "https://factchecker.example/b"]);
+  assert.deepEqual(dropped.map((r) => r.url), ["https://factchecker.example/c"]);
 });

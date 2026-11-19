@@ -50,3 +50,16 @@ export function quotesCaption(text: string, caption: string): boolean {
   }
   return false;
 }
+
+/**
+ * The caption search's results that may be added to the sources: those that quote the post or
+ * pass the relevance check, like any other source. A fact-checker's site holds checks of many
+ * other posts about the same place or person, so being on such a site is not enough. The rest
+ * are returned as `dropped`, for the log.
+ */
+export function captionResultsToAdd<T>(results: T[], quotesPost: (r: T) => boolean, isRelevant: (r: T) => boolean): { kept: T[]; dropped: T[] } {
+  const kept: T[] = [];
+  const dropped: T[] = [];
+  for (const r of results) (quotesPost(r) || isRelevant(r) ? kept : dropped).push(r);
+  return { kept, dropped };
+}

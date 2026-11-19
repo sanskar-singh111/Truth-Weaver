@@ -45,7 +45,7 @@ import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTe
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, notASourceReason } from "./server/sourceType";
-import { captionQueryText, quotesCaption } from "./server/captionQuery";
+import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
@@ -7061,11 +7061,16 @@ async function verifyClaimCascade(
     maxSources: DEFAULT_EVIDENCE_LIMITS.maxSources,
     maxAdded: MAINSTREAM_FALLBACK_MAX_ADDED,
   });
-  // Then the caption search's first results, in Tavily's order, on top of everything else and
-  // within MAX_SOURCES_IN_ALL in all
+  // Then the caption search's first results that quote the post or pass the relevance check
+  // (see captionResultsToAdd), in Tavily's order, on top of everything else and within
+  // MAX_SOURCES_IN_ALL in all
+  const captionUsable = captionResultsToAdd(captionResults.filter(notAFactCheck), quotesPost, aboutEvent);
+  for (const r of captionUsable.dropped) {
+    console.log(`[Search] Dropped caption-search result ${r.url}: it neither quotes the post nor passes the relevance check.`);
+  }
   const captionAdded = addOnTop(
     [...assembled.kept, ...assembled.added],
-    captionResults.filter(notAFactCheck),
+    captionUsable.kept,
     Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
     isSameSource
   );
