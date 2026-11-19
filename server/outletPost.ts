@@ -57,25 +57,50 @@ function bare(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+// Official accounts (X handles and YouTube channel handles) of outlets whose accounts are not
+// named exactly as their site, keyed by the name in the site's address. Each entry is a whole
+// handle, compared without the @, case, "_", "." and "-": a handle that only contains one of
+// these ("@ndtvindia_live") is never on the list. An outlet whose handle is its site's name
+// needs no entry (see accountIsOutlet).
+export const OFFICIAL_OUTLET_ACCOUNTS: Readonly<Record<string, readonly string[]>> = {
+  ndtv: ["NDTV", "ndtvindia"],
+  bbc: ["BBCNews", "BBCWorld", "BBCBreaking", "BBCHindi", "BBCNewsHindi"],
+  aljazeera: ["AJEnglish", "AlJazeeraEnglish"],
+  apnews: ["AP", "AssociatedPress"],
+  theguardian: ["guardian", "guardiannews"],
+  hindustantimes: ["htTweets", "HindustanTimes"],
+  wionews: ["WION", "WIONews"],
+  cnn: ["CNN", "cnnbrk"],
+  news18: ["CNNnews18"],
+};
+
 /**
- * Whether a post's account is the official account of the site at `sourceUrl`: its handle,
- * without the @ and with "_", "." and "-" left out, is one of the names in the site's address
- * ("@NDTV" and ndtv.com, "@the_hindu" and thehindu.com, "@timesofindia" and
- * timesofindia.indiatimes.com). The top-level domain and generic parts (www, m, amp, news, ...)
- * never count, and a handle of fewer than 3 letters never matches. A handle that only starts or
- * ends with the site's name ("@ndtv_live") does not match.
+ * Whether a post's account is the official account of the site at `sourceUrl`. Either:
+ *   - its handle, without the @ and with "_", "." and "-" left out, is one of the names in the
+ *     site's address ("@NDTV" and ndtv.com, "@the_hindu" and thehindu.com, "@timesofindia" and
+ *     timesofindia.indiatimes.com); the top-level domain and generic parts (www, m, amp, news,
+ *     ...) never count, and a handle of fewer than 3 letters never matches this way; or
+ *   - the handle is listed, whole, for one of those names in `accounts` (see
+ *     OFFICIAL_OUTLET_ACCOUNTS: "@ndtvindia" and ndtv.in, "@BBCWorld" and bbc.co.uk).
+ * A handle that only starts or ends with the site's name or a listed handle ("@ndtv_live",
+ * "@BBCNews_24") does not match.
  */
-export function accountIsOutlet(handle: string | null | undefined, sourceUrl: unknown): boolean {
+export function accountIsOutlet(
+  handle: string | null | undefined,
+  sourceUrl: unknown,
+  accounts: Readonly<Record<string, readonly string[]>> = OFFICIAL_OUTLET_ACCOUNTS
+): boolean {
   const name = bare(String(handle ?? "").trim().replace(/^@/, ""));
-  if (name.length < 3) return false;
+  if (!name) return false;
   let host = "";
   try {
     host = new URL(String(sourceUrl)).hostname.toLowerCase();
   } catch {
     return false;
   }
-  const labels = host.split(".").slice(0, -1).filter((label) => !GENERIC_HOST_LABELS.has(label));
-  return labels.some((label) => bare(label) === name);
+  const labels = host.split(".").slice(0, -1).filter((label) => !GENERIC_HOST_LABELS.has(label)).map(bare);
+  if (name.length >= 3 && labels.includes(name)) return true;
+  return labels.some((label) => (accounts[label] ?? []).some((listed) => bare(listed) === name));
 }
 
 /**

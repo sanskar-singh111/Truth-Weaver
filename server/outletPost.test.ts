@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aboutPostFirst, accountIsOutlet, carriesPostMedia, headlinesMatch, mediaIdsInHtml, outletOwnPost, postMediaId } from "./outletPost";
+import { aboutPostFirst, accountIsOutlet, OFFICIAL_OUTLET_ACCOUNTS, carriesPostMedia, headlinesMatch, mediaIdsInHtml, outletOwnPost, postMediaId } from "./outletPost";
 import { canTieMedia, mediaTieBreach } from "./evidenceRule";
 
 test("a post's video or post ID is read from YouTube and X addresses only", () => {
@@ -87,4 +87,39 @@ test("sources about the post itself come first, so a tier given only the first f
   const sources = ["a", "b", "outlet", "c"];
   assert.deepEqual(aboutPostFirst(sources, (s) => s === "outlet").slice(0, 2), ["outlet", "a"]);
   assert.deepEqual(aboutPostFirst(sources, () => false), sources);
+});
+
+// A made-up list, so these tests do not depend on which outlets the real one names
+const listed = { newsdesk: ["NewsDeskWorld", "nd_hindi"], bigpaper: ["BP"] } as const;
+
+test("a listed official account matches its outlet's site, as a whole handle only", () => {
+  assert.ok(accountIsOutlet("@NewsDeskWorld", "https://www.newsdesk.com/story", listed));
+  assert.ok(accountIsOutlet("@ND_Hindi", "https://hindi.newsdesk.co.uk/story", listed));
+  // A short listed handle counts, though the exact-name rule needs 3 letters
+  assert.ok(accountIsOutlet("@BP", "https://bigpaper.com/story", listed));
+  // The exact-name rule still applies alongside the list
+  assert.ok(accountIsOutlet("@newsdesk", "https://www.newsdesk.com/story", listed));
+  // Look-alikes that contain a listed handle or the site's name, a listed handle on another
+  // outlet's site, and a short handle that is not listed
+  assert.ok(!accountIsOutlet("@NewsDeskWorld_live", "https://www.newsdesk.com/story", listed));
+  assert.ok(!accountIsOutlet("@realNewsDeskWorld", "https://www.newsdesk.com/story", listed));
+  assert.ok(!accountIsOutlet("@nd_hindi24", "https://www.newsdesk.com/story", listed));
+  assert.ok(!accountIsOutlet("@NewsDeskWorld", "https://www.otherpaper.com/story", listed));
+  assert.ok(!accountIsOutlet("@BP", "https://www.newsdesk.com/story", listed));
+  assert.ok(!accountIsOutlet("@", "https://bigpaper.com/story", listed));
+});
+
+test("the built-in list is keyed by site names, with whole handles and no repeats", () => {
+  for (const [site, handles] of Object.entries(OFFICIAL_OUTLET_ACCOUNTS)) {
+    assert.match(site, /^[a-z0-9]+$/, site);
+    assert.ok(handles.length > 0, site);
+    for (const handle of handles) assert.match(handle, /^[A-Za-z0-9_]{2,30}$/, handle);
+    const bare = handles.map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    assert.equal(new Set(bare).size, bare.length, site);
+    // Every listed handle matches its own site, and a look-alike that only contains it does not
+    for (const handle of handles) {
+      assert.ok(accountIsOutlet(`@${handle}`, `https://www.${site}.com/story`), `${handle} on ${site}`);
+      assert.ok(!accountIsOutlet(`@${handle}_live`, `https://www.${site}.com/story`), `${handle}_live on ${site}`);
+    }
+  }
 });
