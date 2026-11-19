@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "child_process";
 import { imageSize } from "image-size";
 import {
+  withThumbnailPreview,
   CLAIM_FRAME_THUMBNAIL_WIDTH,
   THUMBNAIL_WIDTH,
   VIDEO_RESPONSE_MAX_BYTES,
@@ -113,4 +114,22 @@ test("the last guard takes data URLs out of an oversized video response until it
   // A response under the limit is left as it is
   const small = videoResponse(undefined, undefined);
   assert.deepEqual(capResponseMedia(small), []);
+});
+
+test("an uploaded image whose browser keeps its own copy gets a thumbnail preview, and the response shrinks", () => {
+  const image = `data:image/png;base64,${Buffer.alloc(300_000, 7).toString("base64")}`;
+  const thumbnail = `data:image/jpeg;base64,${Buffer.alloc(9_000, 3).toString("base64")}`;
+  const response = { is_video: false, media_preview: image, verdict: "Unverified" };
+  const { response: sent, before, after } = withThumbnailPreview(response, thumbnail);
+  assert.equal(sent.media_preview, thumbnail);
+  assert.equal((sent as any).media_preview_is_thumbnail, true);
+  assert.ok(before > 400_000 && after < 20_000, `${before} -> ${after}`);
+  // The response given is not changed
+  assert.equal(response.media_preview, image);
+  // No thumbnail, a video, or a preview that is not an image: unchanged
+  assert.equal(withThumbnailPreview(response, null).response, response);
+  const video = { is_video: true, media_preview: image };
+  assert.equal(withThumbnailPreview(video, thumbnail).response, video);
+  const linked = { is_video: false, media_preview: "https://example.org/a.jpg" };
+  assert.equal(withThumbnailPreview(linked, thumbnail).response.media_preview, "https://example.org/a.jpg");
 });

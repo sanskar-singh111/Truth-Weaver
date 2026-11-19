@@ -114,3 +114,18 @@ export function capResponseMedia(response: Record<string, any>, maxBytes: number
   }
   return removed;
 }
+
+/**
+ * For an uploaded image whose browser keeps its own copy (it says so with the request): the
+ * response's preview becomes `thumbnail` (a small JPEG data URL, as a video gets) in place of the
+ * whole image, and `media_preview_is_thumbnail` says so. A copy of the response is returned with
+ * its size before and after; the response is left as it was when it has no image preview or
+ * there is no thumbnail.
+ */
+export function withThumbnailPreview<T extends Record<string, any>>(response: T, thumbnail: string | null | undefined): { response: T; before: number; after: number } {
+  const before = responseBytes(response);
+  const preview = response.media_preview;
+  if (!thumbnail || typeof preview !== "string" || !preview.startsWith("data:image/") || response.is_video) return { response, before, after: before };
+  const swapped = { ...response, media_preview: thumbnail, media_preview_is_thumbnail: true };
+  return { response: swapped, before, after: responseBytes(swapped) };
+}

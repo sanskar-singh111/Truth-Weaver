@@ -49,11 +49,15 @@ export default function App() {
     return [];
   });
 
-  // Persist history to localStorage. A video played from this browser's copy of an uploaded file
+  // Persist history to localStorage. A video played, or an image shown, from this browser's copy of an uploaded file
   // (a blob: link) does not outlive the page, so it is not saved.
   useEffect(() => {
     try {
-      const saved = history.map((r) => (r.video_url?.startsWith("blob:") ? { ...r, video_url: undefined } : r));
+      const saved = history.map((r) => ({
+        ...r,
+        video_url: r.video_url?.startsWith("blob:") ? undefined : r.video_url,
+        media_full_url: r.media_full_url?.startsWith("blob:") ? undefined : r.media_full_url,
+      }));
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(saved));
     } catch {
       // ignore storage quota errors
@@ -108,6 +112,10 @@ export default function App() {
       // The server does not send an uploaded video back: it is played from the file itself
       if (file && file.type.startsWith("video/") && result.is_video && !result.video_url) {
         result.video_url = URL.createObjectURL(file);
+      }
+      // An uploaded image came back as a thumbnail: it is shown from the file itself
+      if (file && file.type.startsWith("image/") && result.media_preview_is_thumbnail) {
+        result.media_full_url = URL.createObjectURL(file);
       }
 
       setCurrentResult(result);

@@ -488,6 +488,10 @@ export interface VerificationResult {
   raw_video_url?: string;
   video_embed_url?: string;
   media_preview?: string;
+  // True when media_preview is a thumbnail of an uploaded image whose browser keeps its own copy
+  media_preview_is_thumbnail?: boolean;
+  // That copy, as a blob: link in this browser only (never saved with the history)
+  media_full_url?: string;
   engine_used: string;
   duration_seconds: number;
   data: {

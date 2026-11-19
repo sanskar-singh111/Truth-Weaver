@@ -16,7 +16,7 @@ import { createCooldowns } from "./server/cooldowns";
 import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
-import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES } from "./server/responseMedia";
+import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
@@ -8641,6 +8641,20 @@ async function startServer() {
           claimText = withoutInstagramUrls(claimText);
         }
 
+        // An uploaded image whose browser keeps its own copy (it says so) gets back a small
+        // thumbnail as its preview, as a video does, not the whole image (see withThumbnailPreview)
+        const ownCopy = req.body?.client_has_file === "1" && Boolean(req.file?.mimetype?.startsWith("image/"));
+        const send = async <T extends Record<string, any>>(response: T): Promise<T> => {
+          if (!ownCopy || !req.file) return response;
+          const thumbnail = await frameThumbnailUrl(req.file.buffer);
+          const swapped = withThumbnailPreview(response, thumbnail);
+          console.log(
+            swapped.response === response
+              ? `[Response] The uploaded image's preview is sent as it is: ${thumbnail ? "the response has no image preview" : "no thumbnail could be made"}.`
+              : `[Response] The browser keeps its own copy of the uploaded image, so its preview is a thumbnail: ${swapped.before} bytes before, ${swapped.after} after.`
+          );
+          return swapped.response;
+        };
         // Sources' preview images are fetched while the request runs and put on its sources at the end
         const verify = () =>
           withSourceImages(sourceImageDeps, () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname), (line) => console.log(line));
@@ -8662,7 +8676,7 @@ async function startServer() {
               `${run.misses.length > 0 ? `; ${run.misses.length} not on the tape: ${run.misses.join(" | ")}` : ""}.`
           );
           return res.json({
-            ...guardResponseSize(run.value),
+            ...guardResponseSize(await send(run.value)),
             eval_tape: { mode, file: path.relative(process.cwd(), file), calls: run.calls, misses: run.misses, approximate: run.approximate },
           });
         }
@@ -8681,10 +8695,12 @@ async function startServer() {
             const checkedAt = new Date(kept.storedAt).toISOString();
             console.log(`[Cache] The same upload and text were checked at ${checkedAt}; the kept result is sent, and nothing is searched or asked again.`);
             return res.json(
-              guardResponseSize({
-                ...kept.result,
-                result_cache: { hit: true, checked_at: checkedAt, expires_at: new Date(kept.storedAt + RESULT_CACHE_TTL_MS).toISOString() },
-              })
+              guardResponseSize(
+                await send({
+                  ...kept.result,
+                  result_cache: { hit: true, checked_at: checkedAt, expires_at: new Date(kept.storedAt + RESULT_CACHE_TTL_MS).toISOString() },
+                })
+              )
             );
           }
         }
@@ -8698,7 +8714,7 @@ async function startServer() {
               `the cache holds ${stats.entries} result(s), ${Math.round(stats.bytes / 1024)} KB.`
           );
         }
-        return res.json(guardResponseSize(result));
+        return res.json(guardResponseSize(await send(result)));
       } catch (err: any) {
         console.error("[Server Error]", err);
         const safeFallback = formatVerificationResponse(

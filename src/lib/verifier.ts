@@ -38,6 +38,8 @@ export async function verifyCustomClaim({
   }
   if (file) {
     formData.append("media_file", file);
+    // This browser keeps the file, so an image's preview can come back as a small thumbnail
+    formData.append("client_has_file", "1");
   }
   formData.append("fast_mode", String(fastMode));
 

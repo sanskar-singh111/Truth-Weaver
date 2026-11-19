@@ -462,7 +462,7 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   const videoClaims = !mediaCheck ? result.video_speech?.claims ?? [] : [];
   // The summary under the verdict banner (not for a media check, whose banner holds the facts)
   const summarySet = summaryClaims({ videoClaims, atomicClaims: result.data.atomic_claims });
-  const previewSrc = [result.media_preview, social?.media_preview_url].find(
+  const previewSrc = [result.media_full_url, result.media_preview, social?.media_preview_url].find(
     (u): u is string => Boolean(u) && !u!.startsWith("data:video") && !u!.includes("/stream-proxy") && !/\.(mp4|webm|mov|m3u8)(\?.*)?$/i.test(u!)
   );
   const platformName = social?.platform || "the post";
@@ -1006,7 +1006,7 @@ Takeaway: ${ov.takeaway}`;
                     return (
                       <div className="space-y-2 w-full">
                         <img
-                          src={result.media_preview}
+                          src={result.media_full_url || result.media_preview}
                           alt={uploadedVideoGone ? "A frame of the uploaded video" : "Ingested Evidence"}
                           className="w-full max-h-48 rounded-lg object-contain bg-neutral-900 border border-[#E6E1DA] dark:border-neutral-800"
                           referrerPolicy="no-referrer"
