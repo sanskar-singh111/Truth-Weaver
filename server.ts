@@ -47,6 +47,7 @@ import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./s
 import { classifySourceType, FACT_CHECK_DOMAINS, notASourceReason } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
+import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
 import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
@@ -1310,7 +1311,7 @@ function reverseImageSearch(imageUrl: string, deadlineAt: number): Promise<Rever
 }
 
 async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
-  if (!isXPostImageUrl(imageUrl)) return reverseImageResult("skipped", "Only an X post's own image is searched.", imageUrl);
+  if (!isXPostImageUrl(imageUrl) && !isYouTubeThumbnailUrl(imageUrl)) return reverseImageResult("skipped", "Only an X post's own image or a YouTube video's thumbnail is searched.", imageUrl);
   if (!serpApiPool.hasKeys()) return reverseImageResult("skipped", "No SerpAPI key is set on this server.", imageUrl);
   const cacheKey = searchCacheKey("SerpAPI-lens", imageUrl, {});
   const cached = searchCache.get<ReverseImageResult>(cacheKey);
@@ -1856,6 +1857,8 @@ const RESEMBLE_API_KEY = process.env.RESEMBLE_API_KEY?.trim() || "";
 // Statuses for a sensor that produced no measurement. None of them ever carries a score.
 const SENSOR_NOT_APPLICABLE = "N/A - Text Claim";
 const SENSOR_NO_AUDIO = "N/A - Not a video";
+// For a YouTube link, which is not downloaded (see server/youTubeLink.ts)
+const SENSOR_YOUTUBE_NOT_DOWNLOADED = "Not checked (YouTube videos aren't downloaded here)";
 // For an uploaded image, which is never a video and has no audio
 const SENSOR_IMAGE_NO_AUDIO = "N/A - An image has no audio";
 const SENSOR_NOT_CHECKED = "Not checked (no API key)";
@@ -3994,6 +3997,8 @@ interface ResponseExtras {
   modelMediaInput?: ModelMediaInput;
   // How the post's image was changed before it was sent ("scaled down from ..."); null when it was not
   postImageChange?: string | null;
+  // true when the post's image is a YouTube video's thumbnail (the video is not downloaded)
+  postImageIsVideoThumbnail?: boolean;
   // Where the video frames sent to a model were cut ("2.5s"), in time order
   modelFrameTimes?: string[];
   // Notes on the post's media given to the query writer; null when none were asked for
@@ -4837,6 +4842,8 @@ function formatVerificationResponse(
         times.length > 1
           ? `${who} received ${times.length} still frames sampled from the video, at ${times.join(", ")}, not the full video or its audio. Anything it says about the video is a model assessment of those frames, not a forensic measurement.`
           : `${who} received one still frame sampled from the video${times.length === 1 ? `, at ${times[0]}` : ""}, not the full video or its audio. Anything it says about the video is a model assessment of that frame, not a forensic measurement.`;
+    } else if (input === "post_image" && extras.postImageIsVideoThumbnail) {
+      note = `${who} received the video's public thumbnail${extras.postImageChange ? `, ${extras.postImageChange}` : ""}, not the video or its audio. ${YOUTUBE_SPEECH_NOT_CHECKED} Anything it says about the thumbnail is a model assessment, not a forensic measurement.`;
     } else if (input === "post_image") {
       note = `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
     } else if (isUploadedMedia) {
@@ -5944,7 +5951,7 @@ export interface VisualNotes {
   gemini_error: string | null;
   // What the notes were written from: a post's image, a video's frames, or an image uploaded
   // with no claim (whose text lines are then read too)
-  media: "post_image" | "video_frames" | "uploaded_image";
+  media: "post_image" | "video_frames" | "uploaded_image" | "video_thumbnail";
   // How many images the model was shown (0 when the call was not made)
   images: number;
   place: string | null;
@@ -6316,7 +6323,7 @@ async function visualNotesForPost(
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
   let claimFrames: ClaimFrame[] = [];
-  const what = media === "video_frames" ? "the video's frames" : media === "uploaded_image" ? "the uploaded image" : "the post's image";
+  const what = media === "video_frames" ? "the video's frames" : media === "uploaded_image" ? "the uploaded image" : media === "video_thumbnail" ? "the video's thumbnail" : "the post's image";
   let images: Array<{ buffer: Buffer; mime: string; label: string }>;
   try {
     if (media === "video_frames") {
@@ -6341,7 +6348,7 @@ async function visualNotesForPost(
       if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
       if (!image) return logNotes(failed(`${what} was not downloaded`));
       if ("error" in image) return logNotes(failed(`${what} could not be prepared (${image.error})`));
-      images = [{ buffer: image.buffer, mime: image.mime, label: media === "uploaded_image" ? "The uploaded image:" : "The post's image:" }];
+      images = [{ buffer: image.buffer, mime: image.mime, label: media === "uploaded_image" ? "The uploaded image:" : media === "video_thumbnail" ? "The video's thumbnail (the video itself was not downloaded):" : "The post's image:" }];
     }
   } finally {
     clearTimeout(timer);
@@ -6369,7 +6376,7 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
-  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : "the post's image";
+  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image";
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else
     console.warn(
@@ -6405,7 +6412,7 @@ export async function writeSearchQuery(input: {
   const notesLines =
     notes && (notes.place || notes.subject || notes.names.length > 0 || notes.dates.length > 0 || notes.other_text.length > 0 || notes.objects.length > 0)
       ? [
-          `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : "an image"}`,
+          `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : notes.media === "video_thumbnail" ? "a video (notes from its thumbnail only)" : "an image"}`,
           "What is visible in it (notes by a model that looked at the media; they list what can be seen, not what happened):",
           `- Subject line or headline: ${notes.subject ? `"${notes.subject}"` : "none"}`,
           `- Names of people and organisations, as written: ${notes.names.map((t) => `"${t}"`).join("; ") || "none"}`,
@@ -6595,7 +6602,12 @@ async function verifyClaimCascade(
   // The checks start here and run alongside the search: the query writer may first be given
   // notes on what a post's image or video shows (see writeVisualNotes), and those are written
   // from the same downloaded image or the same frames the checks cut.
+  // A YouTube link is not downloaded (its address is a web page, not a video file): its public
+  // thumbnail stands in for its picture, for the visual notes, Sightengine and Google Lens
+  const youTubeThumbnail =
+    !mediaBuffer && unfurled?.platform === "YouTube" ? youTubeThumbnailUrl(postMediaId(unfurled.canonicalUrl), unfurled.videoThumbnail) : null;
   const linkedMediaUrl =
+    youTubeThumbnail ||
     unfurled?.rawVideoUrl ||
     unfurled?.videoUrl ||
     unfurled?.rawMediaUrl ||
@@ -6614,7 +6626,7 @@ async function verifyClaimCascade(
   // The first image of a linked post, for the answering models that accept images and for the
   // visual notes. It is downloaded once: when Sightengine checks that same image, it is given
   // this download.
-  const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl;
+  const postImageUrl = mediaBuffer ? undefined : unfurled?.postImageUrl ?? youTubeThumbnail ?? undefined;
   const postImageDownload = postImageUrl ? downloadLinkedImage(postImageUrl, Date.now() + LINKED_IMAGE_TIMEOUT_MS) : null;
   const linkedIsVideo = isLikelyVideoUrl(targetForensicMediaUrl);
   // The speech and screen check (see runSpeechStage): for a social post's linked video, when
@@ -6631,6 +6643,7 @@ async function verifyClaimCascade(
   let handOverSpeech: (speech: VideoSpeech | null) => void = () => {};
   const videoSpeechReady = new Promise<VideoSpeech | null>((resolve) => (handOverSpeech = resolve));
   if (speechUnavailable) handOverSpeech({ ...emptySpeech("skipped", speechUnavailable, SPEECH_STAGE_BUDGET_MS / 1000), from: speechFrom });
+  else if (youTubeThumbnail) handOverSpeech({ ...emptySpeech("skipped", YOUTUBE_SPEECH_NOT_CHECKED, SPEECH_STAGE_BUDGET_MS / 1000), from: "video" });
   else if (!checkSpeech) handOverSpeech(null);
   // The frames cut at the video's claims, for the visual notes; set while the stage runs. Their
   // thumbnails are made while the notes are written, and are on the claims once this settles.
@@ -6673,7 +6686,9 @@ async function verifyClaimCascade(
   const mediaWork: Promise<MediaAnalysis | null> = mediaSource ? analyzeMedia(mediaSource, handOverFrames) : Promise.resolve(null);
   mediaWork.then(() => handOverFrames(null), () => handOverFrames(null));
   mediaWork.then(() => handOverSpeech(null), () => handOverSpeech(null));
-  const acousticWork = analyze_acoustic_forensics(targetForensicMediaUrl);
+  const acousticWork = youTubeThumbnail
+    ? Promise.resolve(acousticNotMeasured(SENSOR_YOUTUBE_NOT_DOWNLOADED, YOUTUBE_SPEECH_NOT_CHECKED))
+    : analyze_acoustic_forensics(targetForensicMediaUrl);
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
     : Promise.resolve(null);
@@ -6689,6 +6704,8 @@ async function verifyClaimCascade(
     willWriteQuery && isSocialPost && !mediaBuffer
       ? mediaSource?.kind === "url" && mediaSource.isVideo
         ? "video_frames"
+        : youTubeThumbnail && postImageUrl === youTubeThumbnail
+        ? "video_thumbnail"
         : postImageUrl
         ? "post_image"
         : null
@@ -6805,8 +6822,13 @@ async function verifyClaimCascade(
   // Reverse image search: only for an X post's own image that the post presents as showing
   // something (the media rule applies to it: a post with media whose text is not only an
   // opinion), never for an uploaded file. It runs next to the searches and only the report shows it.
+  // A YouTube video's thumbnail is searched the same way, within the same monthly limit.
   const lensApplies =
-    isSocialPost && unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl) && !opinionNotSearched && writtenQuery?.opinionOnly !== true;
+    isSocialPost &&
+    ((unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl)) ||
+      (unfurled?.platform === "YouTube" && isYouTubeThumbnailUrl(postImageUrl))) &&
+    !opinionNotSearched &&
+    writtenQuery?.opinionOnly !== true;
   const reverseImageWork: Promise<ReverseImageResult | null> = lensApplies ? reverseImageSearch(postImageUrl as string, deadline) : Promise.resolve(null);
   // The media's claims, when they are searched, have searches of their own (see runVideoSearches)
   const mediaClaimsSearched = Boolean(speechForQuery && speechForQuery.claims.length > 0 && searchConfigured && !opinionNotSearched);
@@ -7244,7 +7266,7 @@ async function verifyClaimCascade(
     if (notes) {
       const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
       lines.push(
-        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : "the post's image"}): ` +
+        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image"}): ` +
           `subject or headline ${notes.subject ? `"${notes.subject}"` : "none"}; names ${quoted(notes.names)}; dates ${quoted(notes.dates)}; ` +
           `kind of place ${notes.place ?? "not told"}; other text ${quoted(notes.other_text)}; objects ${notes.objects.join(", ") || "none"}.`
       );
@@ -7568,6 +7590,10 @@ async function verifyClaimCascade(
             ? `\n\nMEDIA ACCESS: One still frame sampled from the video, at ${modelFrameTimes[0]}, is attached. You have not seen the rest of the video or heard its audio. Do not describe anything beyond that single frame.`
             : `\n\nMEDIA ACCESS: ${modelFrames.length} still frames sampled from the video are attached, in time order, at ${modelFrameTimes.join(", ")}. You have not seen the rest of the video or heard its audio. Do not describe anything beyond these frames, and do not describe motion or sound between them.`;
         prompt += ` What the frames show is your own observation, not a numbered source: say that it is what the video's frames show. It can describe the video, but a decisive verdict about the event must rest on the numbered sources that are not social media.`;
+      } else if (mediaInput === "post_image" && youTubeThumbnail) {
+        prompt +=
+          `\n\nMEDIA ACCESS: The attached image is the YouTube video's public thumbnail${postImageChange ? ` (${postImageChange})` : ""}, chosen by its uploader. ` +
+          `You have not seen the video or heard its audio. Read any text in the thumbnail, but do not describe anything beyond it. What it shows is your own observation, not a numbered source: say that it is what the video's thumbnail shows, and rest the verdict on the numbered sources.`;
       } else if (mediaInput === "post_image") {
         prompt +=
           `\n\nMEDIA ACCESS: The attached image is the post's image (the first image in the post${postImageChange ? `, ${postImageChange}` : ""}). ` +
@@ -7609,6 +7635,7 @@ async function verifyClaimCascade(
     searchStatus,
     searchQueries,
     postImageChange,
+    postImageIsVideoThumbnail: Boolean(youTubeThumbnail && postImageUrl === youTubeThumbnail),
     modelFrameTimes,
     visualNotes,
     videoSpeech,

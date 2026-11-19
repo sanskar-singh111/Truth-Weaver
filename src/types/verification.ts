@@ -243,7 +243,7 @@ export interface VisualNotes {
   // Why Gemini wrote no notes, when OpenRouter or Groq wrote them
   gemini_error?: string | null;
   // "uploaded_image": an image uploaded with no claim, whose text lines were read too
-  media: "post_image" | "video_frames" | "uploaded_image";
+  media: "post_image" | "video_frames" | "uploaded_image" | "video_thumbnail";
   images: number;
   place: string | null;
   // A document's subject line, or a screenshot's headline

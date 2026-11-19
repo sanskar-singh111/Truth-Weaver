@@ -1138,6 +1138,8 @@ Takeaway: ${ov.takeaway}`;
                             ? `${visualNotes.images} frame${visualNotes.images === 1 ? "" : "s"} of the video`
                             : visualNotes.media === "uploaded_image"
                             ? "the uploaded image"
+                            : visualNotes.media === "video_thumbnail"
+                            ? "the video's thumbnail (the video itself was not downloaded)"
                             : "the post's image"}
                           ,{" "}
                           {visualNotes.media === "uploaded_image"
