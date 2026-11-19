@@ -58,6 +58,7 @@ import {
 import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
+import { atomicClaimsRepeatClaims, matrixTargetClaim } from "../lib/mediaClaims";
 import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
@@ -504,6 +505,11 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
 
   const keyPoints = result.data.key_points || [];
   const atomicClaims = result.data.atomic_claims || [];
+  // The verdict follows the media's own claims: the claim cards carry them, so the sections about
+  // a submitted text are left out, and the matrix names the top claim (see src/lib/mediaClaims.ts)
+  const fromMediaClaims = Boolean(result.verdict_from_media_claims) && videoClaims.length > 0;
+  const atomicRepeatsCards = fromMediaClaims && atomicClaimsRepeatClaims(atomicClaims, videoClaims);
+  const matrixTarget = matrixTargetClaim({ fromMediaClaims, mediaClaims: videoClaims, submittedText });
   const milestones = result.data.chronological_milestones || [];
   const sources = result.sources || [];
   const retrievedCount = sources.filter((s) => s.origin === "retrieved").length;
@@ -1457,7 +1463,7 @@ Takeaway: ${ov.takeaway}`;
       {/* The submitted text with the statements the model flagged. Shown here only: the context
           card below holds the media and the post's origin, and whether the model saw the media
           is said once, in the media panel. */}
-      {submittedText && (
+      {submittedText && !fromMediaClaims && (
         <PostTextHighlighter
           postText={submittedText}
           result={result}
@@ -1523,7 +1529,7 @@ Takeaway: ${ov.takeaway}`;
       {!mediaCheck && (
       <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <Matrix title="The Target Claim">{submittedText}</Matrix>
+          <Matrix title={fromMediaClaims ? "The Target Claim (the top claim)" : "The Target Claim"}>{matrixTarget}</Matrix>
           <Matrix title={isFallback ? "The Verdict" : "The Model's Verdict"}>
             <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
               {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
@@ -1558,7 +1564,7 @@ Takeaway: ${ov.takeaway}`;
       <SourceStanceMatrix result={result} />
 
       {/* 9. Atomic Claims Decomposition, after the model's write-up when the video made claims */}
-      {videoClaims.length > 0 && atomicClaimsSection}
+      {videoClaims.length > 0 && !atomicRepeatsCards && atomicClaimsSection}
 
       {/* 12. Chronological Event Milestones (if the model returned any) */}
       {milestones.length > 0 && (

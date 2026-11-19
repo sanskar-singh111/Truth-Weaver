@@ -4939,6 +4939,9 @@ function formatVerificationResponse(
     fallback_reason: extras.isFallback ? extras.fallbackReason ?? null : null,
     // Set when the server changed the model's verdict because it broke the evidence rule
     verdict_adjustment: verdictAdjustment,
+    // true when the overall verdict follows the media's own claims (no text was sent, or the
+    // post's text is only an opinion; see verdictRestsOnVideoClaims)
+    verdict_from_media_claims: verdictFromVideo || undefined,
     // true when the request had media but no claim text: there was nothing to verify, so the
     // result is the sensor readings and file facts, not a verdict
     media_check_only: mediaCheckOnly,
