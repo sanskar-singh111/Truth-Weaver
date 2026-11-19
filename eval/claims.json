@@ -15,7 +15,8 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model.",
-    "real": "15 real-world items from September and October 2026, each checked by a published fact-check or news report: two X video posts (URL inputs), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim."
+    "real": "15 real-world items from September and October 2026, each checked by a published fact-check or news report: two X video posts (URL inputs), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
+    "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
     {
@@ -2017,6 +2018,210 @@
           "publisher": "Alt News",
           "date": "2025-10-09",
           "url": "https://www.altnews.in/vijay-patels-false-claim-about-sonam-wangyal-father-of-soman-wangchuk-cia-links/"
+        }
+      ]
+    },
+    {
+      "id": "p01",
+      "set": "outlet",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "youtube",
+        "official_outlet"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.youtube.com/watch?v=hPDMx_enhhM",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "shukkoor",
+        "jayarajan",
+        "kannur",
+        "convicted"
+      ],
+      "ground_truth": "True. A video posted by NDTV's own YouTube channel (@NDTV). A Kerala court convicted 13 people in the 2012 murder of Abdul Shukkoor in Kannur and acquitted 18, among them CPM leaders P Jayarajan and TV Rajesh; NDTV's own report carries the same headline.",
+      "sources": [
+        {
+          "title": "13 Convicted In 2012 Kerala Murder Case, 2 CPM Leaders Among 18 Acquitted",
+          "publisher": "NDTV",
+          "date": "2026-11-19",
+          "url": "https://www.ndtv.com/india-news/13-convicted-in-2012-abdul-shukkoor-murder-case-2-cpm-leaders-p-jayarajan-tv-rajesh-among-18-acquitted-12348521"
+        }
+      ]
+    },
+    {
+      "id": "p02",
+      "set": "outlet",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "youtube",
+        "official_outlet",
+        "listed_account"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.youtube.com/watch?v=uetghODqms4",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "waymo",
+        "freeway",
+        "driverless"
+      ],
+      "ground_truth": "True. A short posted by BBC News's own YouTube channel (@BBCNews). Waymo temporarily suspended its driverless taxis from all US freeways after California's DMV banned them from the state's freeways; BBC's own report carries nearly the same headline.",
+      "sources": [
+        {
+          "title": "Waymo temporarily pulls driverless taxis from all US freeways",
+          "publisher": "BBC News",
+          "date": "2026-11-18",
+          "url": "https://www.bbc.com/news/articles/cmy86pp336qlo"
+        },
+        {
+          "title": "Waymo Pulls Its Driverless Taxis From All U.S. Freeways Temporarily",
+          "publisher": "The New York Times",
+          "date": "2026-11-17",
+          "url": "https://www.nytimes.com/2026/11/17/us/waymo-ban-california-freeway.html"
+        }
+      ]
+    },
+    {
+      "id": "p03",
+      "set": "outlet",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "youtube",
+        "official_outlet",
+        "listed_account",
+        "headline_differs"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.youtube.com/shorts/wMZtiRac1nw",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "jeffries",
+        "speaker",
+        "nomination",
+        "nominated"
+      ],
+      "ground_truth": "True. A short posted by Al Jazeera English's own YouTube channel (@aljazeeraenglish). House Democrats formally nominated Hakeem Jeffries for speaker in a closed-door vote on 18 November 2026. Al Jazeera's own report words its headline differently (formally nominated, first Black nominee).",
+      "sources": [
+        {
+          "title": "Hakeem Jeffries formally nominated as first Black US House speaker",
+          "publisher": "Al Jazeera",
+          "date": "2026-11-18",
+          "url": "https://www.aljazeera.com/news/2026/11/18/hakeem-jeffries-becomes-first-black-nominee-for-us-house-speaker"
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "set": "outlet",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "x_post",
+        "official_outlet"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/IndiaToday/status/2123262505774674181",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "bhakra",
+        "patiala",
+        "sangrur",
+        "bridge"
+      ],
+      "ground_truth": "True. A video posted by India Today's own X account (@IndiaToday). A bridge over the Bhakra Canal on the Patiala-Sangrur bypass near Pasiana village collapsed on the morning of 19 November 2026, leaving two trucks trapped on it. No India Today article was found when this item was added; ANI reports the collapse.",
+      "sources": [
+        {
+          "title": "Punjab: Bridge over Bhakra Canal collapses on Patiala-Sangrur bypass, two trucks trapped, several injured",
+          "publisher": "ANI",
+          "date": "2026-11-19",
+          "url": "https://www.aninews.in/news/national/general-news/punjab-bridge-over-bhakra-canal-collapses-on-patiala-sangrur-bypass-two-trucks-trapped-several-injured20261119100318"
+        }
+      ]
+    },
+    {
+      "id": "p05",
+      "set": "outlet",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "youtube",
+        "official_outlet",
+        "headline_differs"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.youtube.com/watch?v=R1xJI2AUPd8",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "putin",
+        "my friend",
+        "apec"
+      ],
+      "ground_truth": "True. A video posted by Reuters's own YouTube channel (@Reuters). At the APEC summit in Shenzhen on 19 November 2026, Trump walked into an unscheduled pull-aside meeting with Putin saying \"Who is he? It's my friend\". Reuters's live page quotes it under a different title.",
+      "sources": [
+        {
+          "title": "Trump, Xi and Putin live: Leaders to hold unprecedented trilateral talks",
+          "publisher": "Reuters",
+          "date": "2026-11-19",
+          "url": "https://www.reuters.com/live/trump-xi-putin-live-leaders-hold-unprecedented-summit-shenzhen-2026-11-18/"
+        },
+        {
+          "title": "Trump, Xi, Putin begin historic meeting with Ukraine war on agenda",
+          "publisher": "Reuters",
+          "date": "2026-11-19",
+          "url": "https://www.reuters.com/world/china/trumps-historic-meeting-with-xi-putin-headlines-asia-trip-2026-11-18/"
         }
       ]
     }
