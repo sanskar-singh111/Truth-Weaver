@@ -3,7 +3,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  NO_SOURCE_IN_LIMIT,
   UNCLEAR_NUMBER,
   VIDEO_CLAIMS_MAX,
   allocateVideoSearches,
@@ -177,6 +176,8 @@ test("readClaimScreens keeps entries for the claim frames shown, with personal d
 });
 
 // A picked claim with nothing checked yet, as readPickedClaims returns it
+const NOT_SEARCHED = "Not searched. No source found for the video speaks to it.";
+
 function claim(id: string, extra: Partial<VideoClaim> = {}): VideoClaim {
   return {
     id, segment: 1, start: 5, end: 11.5, transcript_line: SEGMENTS[1].text, quote: SEGMENTS[1].text, topic: "dam", group: 1,
@@ -205,11 +206,11 @@ test("applyVideoClaimAnswers keeps a decisive rating only with a cited source th
   assert.deepEqual(verdicts, ["Contradicted", "Unverified", "Unverified"]);
   assert.equal(claims[0].verdict_note, null);
   assert.deepEqual(claims[0].relevant_sources, [1]);
-  // Only social media, or nothing, speaks to them: no source found within the search limit
+  // Only social media, or nothing, speaks to them; no search ran for them
   assert.match(claims[1].verdict_note ?? "", /without a numbered source that is not social media/);
-  assert.ok(claims[1].verdict_note?.endsWith(NO_SOURCE_IN_LIMIT));
+  assert.ok(claims[1].verdict_note?.endsWith(NOT_SEARCHED));
   assert.deepEqual(claims[1].relevant_sources, []);
-  assert.ok(claims[2].verdict_note?.endsWith(NO_SOURCE_IN_LIMIT));
+  assert.ok(claims[2].verdict_note?.endsWith(NOT_SEARCHED));
 });
 
 test("a claim's relevant sources are those the model listed or cited, given and not social media", () => {
@@ -235,7 +236,7 @@ test("a claim's relevant sources are those the model listed or cited, given and 
   assert.deepEqual(claims[1].relevant_sources, [1]);
   assert.match(claims[1].verdict_note ?? "", /without citing/);
   assert.equal(claims[2].verdict, "Unverified");
-  assert.equal(claims[2].verdict_note, NO_SOURCE_IN_LIMIT);
+  assert.equal(claims[2].verdict_note, NOT_SEARCHED);
 });
 
 test("exactQuote returns the words of the line the quote copies, as the line writes them", () => {
@@ -608,20 +609,20 @@ test("a claim no given source speaks to says whether sources were found but not 
   applyVideoClaimAnswers(answer, cut, citations, () => null, { found: 9, given: 2, reader: "the backup model" });
   assert.equal(cut[0].verdict, "Unverified");
   assert.equal(cut[0].verdict_note, "Sources were found, but the backup model could read only 2 of the 9.");
-  assert.notEqual(cut[0].verdict_note, NO_SOURCE_IN_LIMIT);
+  assert.notEqual(cut[0].verdict_note, NOT_SEARCHED);
   assert.deepEqual(cut[0].relevant_sources, []);
   assert.deepEqual(cut[1].relevant_sources, [1]);
-  // Every source found was given, and none speaks to V1: no source found within the limit
+  // Every source found was given, and none speaks to V1: its own search is the reason
   const all = [claim("V1"), claim("V2")];
   applyVideoClaimAnswers(answer, all, citations, () => null, { found: 2, given: 2, reader: "the answering model" });
-  assert.equal(all[0].verdict_note, NO_SOURCE_IN_LIMIT);
+  assert.equal(all[0].verdict_note, NOT_SEARCHED);
   // A decisive rating with nothing given that speaks to it carries the same reason
   const decisive = [claim("V1")];
   applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Contradicted", reasoning: "Wrong.", relevant_sources: [] }], decisive, citations, () => null, { found: 5, given: 2, reader: "the backup model" });
   assert.equal(decisive[0].verdict, "Unverified");
   assert.ok(decisive[0].verdict_note?.endsWith("Sources were found, but the backup model could read only 2 of the 5."));
-  assert.equal(noRelevantSourceReason(null), NO_SOURCE_IN_LIMIT);
-  assert.equal(noRelevantSourceReason({ found: 0, given: 0, reader: "the backup model" }), NO_SOURCE_IN_LIMIT);
+  assert.equal(noRelevantSourceReason(null), NOT_SEARCHED);
+  assert.equal(noRelevantSourceReason({ found: 0, given: 0, reader: "the backup model" }), NOT_SEARCHED);
 });
 
 test("a backup model that saw a cited source trimmed below 200 characters cannot decide a claim", () => {
@@ -805,9 +806,9 @@ test("an audio file's speech: lossless files up to 2 minutes, others up to 5", (
 });
 
 test("a claim no source speaks to names the media it was found in", () => {
-  assert.equal(noRelevantSourceReason(null), NO_SOURCE_IN_LIMIT);
-  assert.equal(noRelevantSourceReason(null, "audio file"), "No source found within this audio file's search limit.");
-  assert.equal(noRelevantSourceReason(null, "image"), "No source found within this image's search limit.");
+  assert.equal(noRelevantSourceReason(null), NOT_SEARCHED);
+  assert.equal(noRelevantSourceReason(null, "audio file"), "Not searched. No source found for the audio file speaks to it.");
+  assert.equal(noRelevantSourceReason(null, "image"), "Not searched. No source found for the image speaks to it.");
 });
 
 test("applyVideoClaimAnswers shows a claim a fact-check card rates as Unverified when its source states only one part", () => {
@@ -838,4 +839,23 @@ test("applyVideoClaimAnswers shows a claim a fact-check card rates as Unverified
   assert.equal(rated.verdict, "Unverified");
   assert.equal(rated.verdict_note, "The image marks this claim as false, and no source confirms it.");
   assert.equal(other.verdict, "Supported");
+});
+
+test("a claim no source speaks to says what its search did: where it found no results, nothing relevant, or the search limit", () => {
+  const ran = { status: "ran" as const, query: "dam opened 1998", reason: null, results: 0, added: 0, lead: "V1", for: "claim" as const };
+  assert.equal(noRelevantSourceReason(null, "image", ran), "Searched the web, no results.");
+  assert.equal(noRelevantSourceReason(null, "image", { ...ran, site: "factcheck.example.org" }), "Searched factcheck.example.org, no results.");
+  assert.equal(noRelevantSourceReason(null, "video", { ...ran, results: 6, added: 3 }), "Searched the web, nothing relevant.");
+  assert.equal(noRelevantSourceReason(null, "video", { ...ran, for: "article" }), "Searched for the article shown, no results.");
+  const skipped = { status: "skipped" as const, query: "dam opened 1998", reason: "No search of its own", results: 0, added: 0 };
+  assert.equal(noRelevantSourceReason(null, "image", skipped), "Not searched: the image's search limit. No source found for the image speaks to it.");
+  assert.equal(noRelevantSourceReason(null, "audio file", null), "Not searched. No source found for the audio file speaks to it.");
+  // Only a claim the limit left out is given the limit as its reason
+  for (const reason of [noRelevantSourceReason(null, "image", ran), noRelevantSourceReason(null, "image", { ...ran, results: 4 }), noRelevantSourceReason(null, "image", null)]) {
+    assert.ok(!reason.includes("search limit"), reason);
+  }
+  // A claim is given its own search's reason through the answers
+  const searched = claim("V1", { search: { ...ran, site: "factcheck.example.org" } });
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Unverified", reasoning: "Nothing found.", relevant_sources: [] }], [searched], [{ number: 1, source_type: "news" }], () => null, null, null, null, "image");
+  assert.equal(searched.verdict_note, "Searched factcheck.example.org, no results.");
 });

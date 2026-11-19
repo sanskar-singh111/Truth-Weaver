@@ -347,7 +347,7 @@ export interface VideoClaim {
   screen_note: string | null;
   shown_article: VideoShownArticle | null;
   // Its topic group's search: for the query of `lead` (the group's top claim), or for the article shown at it
-  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article" } | null;
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article"; site?: string } | null;
   // Its own Google Fact Check API lookup; null or absent when none was made
   fact_check?: { query: string; status: string; hits: number } | null;
   source_numbers: number[];

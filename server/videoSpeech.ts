@@ -249,9 +249,6 @@ export const VIDEO_EXTRA_SEARCH_BUDGET = 4;
 // Claims picked from a video at most. Each is judged against every source found for the video,
 // so a claim whose topic gets no search of its own can still be rated.
 export const VIDEO_CLAIMS_MAX = 15;
-// The reason given for a claim that no numbered source speaks to, when the answering model was
-// given every source found for the video
-export const NO_SOURCE_IN_LIMIT = "No source found within this video's search limit.";
 
 // How many sources that are not social media were found for the video, how many of them the
 // answering model was given, and what to call that model in a reason ("the backup model")
@@ -276,15 +273,23 @@ export interface ThinSourceCheck {
 }
 
 /**
- * Why a claim no numbered source speaks to is Unverified: when the answering model was given
- * fewer of the video's sources than were found, that it could read only some of them (the
- * others may have spoken to the claim); otherwise NO_SOURCE_IN_LIMIT.
+ * Why a claim no numbered source speaks to is Unverified, saying what happened: when the
+ * answering model was given fewer of the sources than were found, that it could read only some
+ * of them; else from the claim's own search (`search`): "Searched <where>, no results." when it
+ * returned nothing, "Searched <where>, nothing relevant." when what it returned did not speak to
+ * the claim (where: a fact-checker's site, the web, or the article shown), "Not searched: the
+ * <media>'s search limit." when its topic got no search within the limit, and "Not searched."
+ * when no search ran for it at all. Only a claim left out by the limit is given the limit as its
+ * reason.
  */
-export function noRelevantSourceReason(coverage?: SourceCoverage | null, media: string = "video"): string {
+export function noRelevantSourceReason(coverage?: SourceCoverage | null, media: string = "video", search: VideoClaim["search"] = null): string {
   if (coverage && coverage.found > coverage.given) {
     return `Sources were found, but ${coverage.reader} could read only ${coverage.given} of the ${coverage.found}.`;
   }
-  return media === "video" ? NO_SOURCE_IN_LIMIT : NO_SOURCE_IN_LIMIT.replace("this video's", `this ${media}'s`);
+  if (!search) return `Not searched. No source found for the ${media} speaks to it.`;
+  if (search.status === "skipped") return `Not searched: the ${media}'s search limit. No source found for the ${media} speaks to it.`;
+  const where = search.site ?? (search.for === "article" ? "for the article shown" : "the web");
+  return search.results === 0 ? `Searched ${where}, no results.` : `Searched ${where}, nothing relevant.`;
 }
 const CLAIM_MAX_CHARS = 300;
 const CLAIM_QUERY_MAX_CHARS = 160;
@@ -338,7 +343,8 @@ export interface VideoClaim {
   shown_article: ShownArticle | null;
   // Its group's search (see allocateVideoSearches): for the claim query of the group's top claim,
   // or for the article shown at that claim; `lead` is that claim's id
-  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article" } | null;
+  // site: the one site the search was limited to (a fact-checker's), when it was
+  search: { status: "ran" | "skipped"; query: string; reason: string | null; results: number; added: number; lead?: string; for?: "claim" | "article"; site?: string } | null;
   // This claim's own Google Fact Check API lookup; null when none was made
   fact_check: { query: string; status: string; hits: number } | null;
   // The numbered sources found for this claim (its group's search, its shown article and its
@@ -689,7 +695,7 @@ export function applyVideoClaimAnswers(
     claim.relevant_sources = [...new Set<number>([...listed, ...cited])].filter(usable).sort((a, b) => a - b);
     if (claim.relevant_sources.length === 0) {
       // Nothing the model was given speaks to it: Unverified, whatever the model said
-      const why = noRelevantSourceReason(coverage, media);
+      const why = noRelevantSourceReason(coverage, media, claim.search);
       claim.verdict_note = verdict !== "Unverified" ? `The model rated this claim "${verdict}" without a numbered source that is not social media. ${why}` : why;
       claim.verdict = "Unverified";
     } else if (verdict && DECISIVE_VERDICTS.includes(verdict) && !cited.some(usable)) {

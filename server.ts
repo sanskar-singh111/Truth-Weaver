@@ -3545,7 +3545,7 @@ async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlin
     (r) => classifySourceType(r.url),
     (r) => String(r.title ?? "")
   );
-  for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim" };
+  for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim", ...(site ? { site } : {}) };
   console.log(
     `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}"${site ? ` on ${site}` : ""} returned ${results.length} result(s); ` +
       `${kept.length} kept: ${kept.map((r) => siteOf(r.url)).join(", ") || "none"}.`
