@@ -46,6 +46,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS } from "./server/sourceType";
 import { captionQueryText, quotesCaption } from "./server/captionQuery";
+import { carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
 import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
@@ -246,6 +247,8 @@ export interface UnfurledPost {
   // The first image of a social post that has no video. It is sent to answering models that
   // accept images.
   postImageUrl?: string;
+  // A video's own title, without the channel line verbatimContent adds (YouTube)
+  postTitle?: string;
 }
 
 function extractUrlFromString(text: string): string | null {
@@ -773,6 +776,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             authorName: author,
             authorHandle: handleFromProfileUrl(yData.author_url, "youtube"),
             verbatimContent: content,
+            postTitle: String(yData.title).trim(),
             mediaUrls: yData.thumbnail_url ? [yData.thumbnail_url] : [],
             isVideo: true,
             videoUrl: embedUrl || cleanUrl,
@@ -1618,6 +1622,8 @@ async function addPageExcerpts(
       const excerpt = matchingExcerpt(read.html, claim, relevance, String(source.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
       if (excerpt) source.page_excerpt = excerpt;
       notePageImage(source, read.html);
+      // The videos and posts the page embeds or links, for the media rule (see carriesPostMedia)
+      source.page_media_ids = mediaIdsInHtml(read.html);
       console.log(
         `[Search] Page read for ${source.url} (${why}): ${Math.round(read.bytes / 1024)} KB${read.cut ? " (cut at the limit)" : ""} in ${took}, ` +
           (excerpt ? `${excerpt.length} chars of matching sentences added: "${clipText(excerpt, 160)}"` : "no sentence matches the claim; its snippet is used alone")
@@ -3511,6 +3517,7 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
     const excerpt = matchingExcerpt(read.html, claim.claim, null, String(match.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
     if (excerpt) source.page_excerpt = excerpt;
     notePageImage(source, read.html);
+    source.page_media_ids = mediaIdsInHtml(read.html);
   }
   const fromSearch = isoDay(match.date);
   const fromPage = "error" in read ? null : readPublishedDate(read.html);
@@ -4025,6 +4032,10 @@ interface Citation {
   source_type: SourceType;
   // Whether this source can tie a post's image or video to the event (see canTieMedia)
   can_tie_media: boolean;
+  // Whether it is about the post itself: it carries the post's video, or is the outlet's report
+  // of its own post (see server/outletPost.ts). Such a source ties the media whichever source
+  // the model names.
+  about_post_itself?: boolean;
   // The video claims whose group search or fact-check lookup found it, and the claim whose
   // shown article it is
   video_claims?: string[];
@@ -4545,12 +4556,23 @@ function formatVerificationResponse(
       `[Evidence] Media rule not applied: the verdict rests on the video's claims (${speech?.claims.map((c) => `${c.id} ${c.kind}`).join(", ")}), each checked for the tie its kind needs.`
     );
   }
+  // A source the server found to be about the post itself (see server/outletPost.ts), if any
+  const aboutPostSource = (extras.evidenceGiven?.citations ?? []).find((c) => c.source_type !== "social media" && c.about_post_itself) ?? null;
   const mediaBreach =
     extras.answeredBy && !breach && !verdictFromVideo
-      ? mediaTieBreach(reportedVerdict.verdict_label, data, Boolean(extras.postPresentsMedia), (n) =>
-          (extras.evidenceGiven?.citations ?? []).some((c) => c.number === n && c.source_type !== "social media" && c.can_tie_media)
+      ? mediaTieBreach(
+          reportedVerdict.verdict_label,
+          data,
+          Boolean(extras.postPresentsMedia),
+          (n) => (extras.evidenceGiven?.citations ?? []).some((c) => c.number === n && c.source_type !== "social media" && c.can_tie_media),
+          aboutPostSource?.number ?? null
         )
       : null;
+  if (!mediaBreach && aboutPostSource && extras.postPresentsMedia && reportedVerdict.verdict_label === "Supported" && !verdictFromVideo) {
+    console.log(
+      `[Evidence] Media rule kept: source [${aboutPostSource.number}] ${aboutPostSource.url} is about the post itself (it carries the post's video, or is the outlet's report of its own post).`
+    );
+  }
   if (mediaBreach) {
     const original = reportedVerdict.verdict_label;
     const named = mediaBreach.named === null ? "" : ` (the model named [${mediaBreach.named}], which is not about this post or its media)`;
@@ -7049,6 +7071,7 @@ async function verifyClaimCascade(
       if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
       if (found.video_claims) listed.video_claims = [...new Set([...(listed.video_claims ?? []), ...found.video_claims])];
       if (found.page_excerpt && !listed.page_excerpt) listed.page_excerpt = found.page_excerpt;
+      if (found.page_media_ids && !listed.page_media_ids) listed.page_media_ids = found.page_media_ids;
       if (found.page_image_url && !listed.page_image_url) listed.page_image_url = found.page_image_url;
       if (found.date && !listed.date) listed.date = found.date;
     } else {
@@ -7581,13 +7604,23 @@ async function verifyClaimCascade(
   };
   // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
   // its text (title, snippet and any read page), its type and the relevance check
-  const tieCheck = (text: string, isFactChecker: boolean, asResult: { title?: unknown; snippet?: unknown }) =>
+  // The post's own video or post ID, and its headline, for the checks in server/outletPost.ts
+  const ownPostId = isSocialPost && unfurled ? postMediaId(unfurled.canonicalUrl) ?? unfurled.tweetId ?? null : null;
+  const ownPostHeadline = isSocialPost && unfurled ? unfurled.postTitle ?? unfurled.verbatimContent : "";
+  // Whether a source is about the post itself: it carries the post's video or post ID, or the
+  // post is its outlet's own (handle and site agree) with a closely matching headline
+  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
+    isSocialPost &&
+    classifySourceType(src.url) !== "social media" &&
+    (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
+  const tieCheck = (text: string, isFactChecker: boolean, asResult: { url?: unknown; title?: unknown; snippet?: unknown; page_media_ids?: string[] }) =>
     canTieMedia({
       text,
       isFactChecker,
       passesRelevance: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
       quotesPost: Boolean(captionText) && quotesCaption(text, captionText as string),
       namesAccount: namesAccount(text, unfurled?.authorHandle),
+      isAboutPostItself: aboutPostItself(text, asResult),
     });
   const evidenceGivenWith = (limits: EvidenceLimits) => {
     const { search, factChecks, firstFactCheckNumber, ratedClaims } = numberedEvidence(limits);
@@ -7621,6 +7654,7 @@ async function verifyClaimCascade(
           title: src.title ?? null,
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
+          about_post_itself: aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
           // How much of it the model saw (see shownSourceText)
           seen_chars: shownSourceText(src, limits).seen,
           trimmed: shownSourceText(src, limits).trimmed,
@@ -7630,7 +7664,7 @@ async function verifyClaimCascade(
         })),
         ...factChecks.map((fc, i) => {
           // A published fact-check is judged on its title and the claim it reviewed
-          const asResult = { title: fc.title ?? "", snippet: `${fc.claim_text ?? ""} ${fc.textual_rating ?? ""}` };
+          const asResult = { url: fc.url, title: fc.title ?? "", snippet: `${fc.claim_text ?? ""} ${fc.textual_rating ?? ""}` };
           const text = `${asResult.title} ${asResult.snippet}`;
           return {
             number: firstFactCheckNumber + i,
@@ -7640,6 +7674,7 @@ async function verifyClaimCascade(
             title: fc.title,
             source_type: classifySourceType(fc.url, true),
             can_tie_media: tieCheck(text, true, asResult),
+            about_post_itself: aboutPostItself(text, asResult),
             // Found by these video claims' own lookups
             ...((fc as any).video_claims ? { video_claims: (fc as any).video_claims } : {}),
           };

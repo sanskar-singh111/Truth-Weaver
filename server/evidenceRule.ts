@@ -79,9 +79,12 @@ export function namesAccount(text: string, handle: string | null | undefined): b
  * Whether a numbered source can tie a post's image or video to the event it is said to show:
  *   a) it quotes the post's text or names the posting account (it is about this post), or
  *   b) it is a fact-checker whose title, snippet or read page is about this post's media: it
- *      passes the relevance check and mentions an image or video.
- * A news report showing its own footage or photos of the same event does not count: that its
- * footage shows the event says nothing of whether this post's does.
+ *      passes the relevance check and mentions an image or video, or
+ *   c) it is about this post itself (see server/outletPost.ts): its text or read page carries
+ *      the post's own video or post ID, or the post is the outlet's own (the posting account's
+ *      handle is the source's site) and the source's headline closely matches the post's.
+ * A news report showing its own footage or photos of the same event does not count otherwise:
+ * that its footage shows the event says nothing of whether another account's post does.
  */
 export function canTieMedia(source: {
   text: string;
@@ -89,8 +92,10 @@ export function canTieMedia(source: {
   passesRelevance: boolean;
   quotesPost: boolean;
   namesAccount: boolean;
+  // c) above: it carries the post's video, or is the outlet's report of its own post
+  isAboutPostItself?: boolean;
 }): boolean {
-  if (source.quotesPost || source.namesAccount) return true;
+  if (source.quotesPost || source.namesAccount || source.isAboutPostItself) return true;
   return source.isFactChecker && source.passesRelevance && mentionsMedia(source.text);
 }
 
@@ -99,19 +104,23 @@ export function canTieMedia(source: {
  * reports that the event happened do not support the post unless a source ties this media to
  * that event. The model names that source in "media_tied_by" (0 when none does). A "Supported"
  * verdict breaks the rule when the answer names no source, or names one that `canTie` refuses
- * (not a numbered source, social media, or one canTieMedia rejects). null when the rule is
- * kept or does not apply.
+ * (not a numbered source, social media, or one canTieMedia rejects), unless `aboutPostItself`
+ * gives a source the server itself found to be about this post (it carries the post's video, or
+ * is the outlet's report of its own post: see server/outletPost.ts). null when the rule is kept
+ * or does not apply.
  */
 export function mediaTieBreach(
   verdictLabel: string,
   data: any,
   postPresentsMedia: boolean,
-  canTie: (sourceNumber: number) => boolean
+  canTie: (sourceNumber: number) => boolean,
+  aboutPostItself: number | null = null
 ): { kind: "media_not_tied"; named: number | null } | null {
   if (!postPresentsMedia || verdictLabel !== "Supported") return null;
   const raw = Number(data?.media_tied_by);
   const named = Number.isInteger(raw) && raw > 0 ? raw : null;
   if (named !== null && canTie(named)) return null;
+  if (aboutPostItself !== null) return null;
   return { kind: "media_not_tied", named };
 }
 
