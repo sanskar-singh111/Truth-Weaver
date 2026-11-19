@@ -6772,8 +6772,13 @@ async function verifyClaimCascade(
   const lensApplies =
     isSocialPost && unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl) && !opinionNotSearched && writtenQuery?.opinionOnly !== true;
   const reverseImageWork: Promise<ReverseImageResult | null> = lensApplies ? reverseImageSearch(postImageUrl as string, deadline) : Promise.resolve(null);
+  // The media's claims, when they are searched, have searches of their own (see runVideoSearches)
+  const mediaClaimsSearched = Boolean(speechForQuery && speechForQuery.claims.length > 0 && searchConfigured && !opinionNotSearched);
   if (hasEvidenceQuery) {
     console.log(`[Cascade] Looking up evidence for: "${evidenceQuery}"`);
+  } else if (mediaClaimsSearched) {
+    const noun = mediaNoun(speechForQuery?.from);
+    console.log(`[Cascade] No claim text or post text; the ${noun}'s ${speechForQuery?.claims.length} claim(s) are searched by their own searches and Fact Check API lookups.`);
   } else {
     console.log("[Cascade] No claim text or post text; skipping web search and fact-check lookup.");
   }

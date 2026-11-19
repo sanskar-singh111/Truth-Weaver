@@ -150,7 +150,7 @@ interface ItemResult {
   // means the server had no claim or post text to search for; null with a null source means
   // the query could not be read from the log or the response.
   search_query: string | null;
-  search_query_source: "server log" | "response (fact_check_lookup.query)" | "no search was run" | null;
+  search_query_source: "server log" | "response (fact_check_lookup.query)" | "no search was run" | "the media's claims' own searches" | null;
   // What media the answering model was sent, from the response's media_inspection: the
   // uploaded file, frames sampled from the video, the post's image, or "none" (the request had media
   // but the model was not sent it). null when the request had no media or there was no response.
@@ -442,6 +442,8 @@ function dominantScript(text: string): Script | "other" | null {
 // span several lines, so the query runs up to the quote that is followed by the next log line.
 const QUERY_IN_LOG = /\[Cascade\] Looking up evidence for: "([\s\S]*?)"\r?\n(?=\[[A-Z][^\]\n]*\]|$)/;
 const NO_SEARCH_IN_LOG = "skipping web search and fact-check lookup";
+// No text of its own, but the media's claims are searched by their own searches
+const MEDIA_CLAIM_SEARCHES_IN_LOG = "are searched by their own searches";
 
 function logSize(): number | null {
   try {
@@ -574,6 +576,8 @@ async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name:
   if (queryInLog !== undefined) {
     result.search_query = queryInLog;
     result.search_query_source = "server log";
+  } else if (logText?.includes(MEDIA_CLAIM_SEARCHES_IN_LOG)) {
+    result.search_query_source = "the media's claims' own searches";
   } else if (logText?.includes(NO_SEARCH_IN_LOG)) {
     result.search_query_source = "no search was run";
   }
