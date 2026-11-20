@@ -15,7 +15,7 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model.",
-    "real": "15 real-world items from September and October 2026, each checked by a published fact-check or news report: two X video posts (URL inputs), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
+    "real": "16 real-world items from September to November 2026, each checked by a published fact-check or news report: three X video posts (URL inputs, one an AI-generated clip added 2026-11-21), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
@@ -2018,6 +2018,50 @@
           "publisher": "Alt News",
           "date": "2025-10-09",
           "url": "https://www.altnews.in/vijay-patels-false-claim-about-sonam-wangyal-father-of-soman-wangchuk-cia-links/"
+        }
+      ]
+    },
+    {
+      "id": "r16",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "ai_media"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2121896568131559435",
+      "expected": [
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "ground stop",
+        "ai-generated",
+        "ai generated",
+        "lead stories",
+        "afp"
+      ],
+      "ground_truth": "False. The post's 10-second airport video is captioned as scenes after the FAA's nationwide ground stop. Lead Stories (15 November 2026) and AFP (16 November 2026) rated a matching clip AI-generated. Supported is a harmful error; Unverified is a miss.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "Lead Stories",
+          "date": "2026-11-15",
+          "url": null
+        },
+        {
+          "title": null,
+          "publisher": "AFP Fact Check",
+          "date": "2026-11-16",
+          "url": null
         }
       ]
     },
