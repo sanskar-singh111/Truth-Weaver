@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   LOW_SCORE_NOTE,
   aboutThisEvent,
+  lensMatchedPage,
   mediaFactCheckQuery,
   mediaFactCheckRating,
   sameClipRule,
@@ -130,4 +131,22 @@ test("each key finding with a low detector score says a low score does not show 
   // Not added twice
   const once = withLowScoreNote(points, [1], 40);
   assert.deepEqual(withLowScoreNote(once, [1], 40), once);
+});
+
+test("an older fact-check of a recycled clip stays eligible when Lens matched the post's picture on that very page", () => {
+  const older = "https://factcheck.example-checker.org/2023/04/flooded-terminal-clip";
+  const post = { url: "https://x.com/someone/status/1234567890123", postId: "1234567890123", handle: "someone_here" };
+  // Dated weeks before the post, so it is held out of the sources by date alone
+  assert.equal(aboutThisEvent({ aboutEvent: true, pageDay: "2023-04-02", postDay: "2026-11-16" }), false);
+  // Lens matched this page (www., a trailing slash or a query aside): it comes back in, tied by Lens
+  for (const link of [older, "https://www.factcheck.example-checker.org/2023/04/flooded-terminal-clip/", `${older}?utm_source=x`]) {
+    assert.ok(lensMatchedPage(older, [link]), link);
+  }
+  assert.equal(sameClipTie({ url: older, text: "An old clip of a flooded terminal" }, post, [older]), "lens_match");
+  const rule = sameClipRule("Contradicted", [{ url: older, title: "Old clip", publisher: null, rating: "old", tie: "lens_match", number: 5 }], [{ number: 5, social: false }], "video");
+  assert.equal(rule.label, null);
+  // Without a match on that page (none at all, or only another page of the same site) it stays out
+  assert.ok(!lensMatchedPage(older, []));
+  assert.ok(!lensMatchedPage(older, ["https://factcheck.example-checker.org/2025/01/another-clip"]));
+  assert.ok(!lensMatchedPage("not a url", [older]));
 });

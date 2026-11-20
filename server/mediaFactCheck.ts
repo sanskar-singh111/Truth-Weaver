@@ -98,6 +98,28 @@ export function aboutThisEvent(input: { aboutEvent: boolean; pageDay: string | n
   return !(Number.isFinite(gap) && gap >= EARLIER_EVENT_DAYS);
 }
 
+// A page's address as matches are compared: host without www. or m., path without a trailing
+// slash, no query or fragment
+function pageKey(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.hostname.toLowerCase().replace(/^(www|m)\./, "")}${u.pathname.replace(/\/+$/, "").toLowerCase()}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether Google Lens matched the post's picture on this very page. A fact-checker's page dated
+ * well before the post, or about another event, is held out of the sources (see aboutThisEvent)
+ * unless it is: an older fact-check of the same picture is how a recycled clip is shown to be
+ * old. A match elsewhere on the same site is not enough to bring such a page in.
+ */
+export function lensMatchedPage(pageUrl: string, lensMatchLinks: readonly string[]): boolean {
+  const key = pageKey(pageUrl);
+  return key !== "" && lensMatchLinks.some((link) => pageKey(link) === key);
+}
+
 export interface MediaFactCheck {
   url: string;
   title: string | null;

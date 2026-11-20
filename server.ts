@@ -136,6 +136,7 @@ import {
 import {
   MEDIA_FACT_CHECK_MAX_ADDED,
   aboutThisEvent,
+  lensMatchedPage,
   mediaFactCheckQuery,
   mediaFactCheckRating,
   sameClipRule,
@@ -7382,25 +7383,16 @@ async function verifyClaimCascade(
     Math.max(0, Math.min(MEDIA_FACT_CHECK_MAX_ADDED, MAX_SOURCES_IN_ALL - listedSoFar.length)),
     isSameSource
   ).map((r: any) => ({ ...r, media_fact_check: true }));
-  const otherMediaFactChecks: PublishedFactCheck[] = mediaFactCheckNew
-    .filter((r: any) => !mediaFactCheckAdded.some((a: any) => isSameSource(a, r)))
-    .map((r: any) => ({
-      publisher: r.publisher ?? null,
-      publisher_site: r.domain ?? null,
-      title: r.title ?? null,
-      url: r.url,
-      textual_rating: mediaFactCheckRating(`${r.title ?? ""} ${r.snippet ?? ""}`),
-      review_date: r.date ?? null,
-      claim_text: null,
-      claimant: null,
-      claim_date: null,
-      language: null,
-    }));
+  // The rest are held: once Google Lens has answered, a page Lens matched the post's picture on
+  // is brought in as a source (a recycled clip's older fact-check, see lensMatchedPage), and the
+  // others go to "Other fact-checks"
+  const mediaFactCheckHeld = mediaFactCheckNew.filter((r: any) => !mediaFactCheckAdded.some((a: any) => isSameSource(a, r)));
+  const otherMediaFactChecks: PublishedFactCheck[] = [];
   if (mediaFactCheckResults.length > 0) {
     console.log(
       `[Search] Fact-checkers' sites search for the ${mediaFactCheckNoun}: ${mediaFactCheckResults.length} result(s), ${mediaFactCheckAdded.length} about this event added as sources` +
         `${mediaFactCheckAdded.length > 0 ? ` (${mediaFactCheckAdded.map((r: any) => r.url).join(" | ")})` : ""}, ` +
-        `${otherMediaFactChecks.length} listed only under "Other fact-checks"${otherMediaFactChecks.length > 0 ? ` (${otherMediaFactChecks.map((r) => r.url).join(" | ")})` : ""}.`
+        `${mediaFactCheckHeld.length} held for "Other fact-checks" unless Google Lens matched them${mediaFactCheckHeld.length > 0 ? ` (${mediaFactCheckHeld.map((r: any) => r.url).join(" | ")})` : ""}.`
     );
   }
   // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
@@ -7949,6 +7941,32 @@ async function verifyClaimCascade(
   // The fact-checks the media search added, each with how it is tied to this post, if it is (see
   // sameClipTie: it names the post, or Lens matched the post's picture to a page on its site)
   const lensMatchLinks = (reverseImage?.pages ?? []).map((p) => p.link);
+  // The held pages (about another event, or dated well before the post): one Lens matched the
+  // post's picture on is added as a source, the others go to "Other fact-checks"
+  let lensPromoted = 0;
+  for (const r of mediaFactCheckHeld) {
+    if (lensMatchedPage(r.url, lensMatchLinks) && lensPromoted < MEDIA_FACT_CHECK_MAX_ADDED && liveSources.length < MAX_SOURCES_IN_ALL) {
+      const entry = { ...r, media_fact_check: true };
+      mediaFactCheckAdded.push(entry);
+      addedSources.push(entry);
+      liveSources.push(entry);
+      lensPromoted++;
+      console.log(`[Search] Fact-checker's page ${r.url} (dated ${r.date ?? "not given"}) added as a source: Google Lens matched the post's picture on it.`);
+      continue;
+    }
+    otherMediaFactChecks.push({
+      publisher: r.publisher ?? null,
+      publisher_site: r.domain ?? null,
+      title: r.title ?? null,
+      url: r.url,
+      textual_rating: mediaFactCheckRating(`${r.title ?? ""} ${r.snippet ?? ""}`),
+      review_date: r.date ?? null,
+      claim_text: null,
+      claimant: null,
+      claim_date: null,
+      language: null,
+    });
+  }
   const mediaFactChecks: Array<Omit<MediaFactCheck, "number">> = mediaFactCheckAdded.map((r: any) => {
     const text = `${r.title ?? ""} ${r.snippet ?? ""} ${r.page_excerpt ?? ""}`;
     return {
