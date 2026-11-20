@@ -30,8 +30,10 @@ export function mediaFactCheckQuery(event: string, noun: "video" | "photo", oddi
   const words = event
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/[#@][\p{L}\p{N}_]+/gu, " ")
-    .replace(/["“”]/g, " ")
+    .replace(/["“”|;()[\]{}]/g, " ")
     .split(/\s+/)
+    // A word without the punctuation around it ("Highway;", "'It's", "freeways.")
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
     .filter(Boolean)
     .slice(0, MEDIA_FACT_CHECK_EVENT_WORDS);
   if (words.length === 0) return null;

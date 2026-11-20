@@ -35,6 +35,11 @@ test("the query is the event in a few words, the media's noun and the rating wor
     mediaFactCheckQuery("#Breaking one two three four five six seven eight nine @someone https://example.com/x", "photo"),
     "one two three four five six seven eight photo AI-generated OR fake OR old OR misleading"
   );
+  // Separators and the punctuation around words are left out; words keep their own apostrophes
+  assert.equal(
+    mediaFactCheckQuery("Harbour News | 'It's gone': crane falls; (storm)", "video"),
+    "Harbour News It's gone crane falls storm video AI-generated OR fake OR old OR misleading"
+  );
   // Oddities seen in the media put "AI-generated" first, outside the list
   assert.equal(mediaFactCheckQuery("Crane collapse", "video", ["the same man appears twice"]), "Crane collapse video AI-generated fake OR old OR misleading");
   assert.equal(mediaFactCheckQuery("Crane collapse", "video", ["  "]), "Crane collapse video AI-generated OR fake OR old OR misleading");
