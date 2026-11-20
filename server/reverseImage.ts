@@ -29,6 +29,9 @@ export interface ReverseImageResult {
   // whether the picture is on a given site (see server/mediaFactCheck.ts); absent in results
   // saved before they were kept
   pages?: Array<{ link: string; source: string | null; title: string | null }>;
+  // What picture was searched: the post's image, an X video's poster image or a YouTube video's
+  // thumbnail; absent in results saved before it was recorded
+  searched?: "post_image" | "video_poster" | "video_thumbnail";
   note: string;
 }
 
@@ -40,6 +43,23 @@ export const REVERSE_IMAGE_NOTE =
 
 export function reverseImageResult(status: ReverseImageResult["status"], reason: string | null, imageUrl: string | null): ReverseImageResult {
   return { status, reason, engine: "SerpAPI google_lens (exact_matches)", image_url: imageUrl, matches: 0, earliest: null, pages: [], note: REVERSE_IMAGE_NOTE };
+}
+
+// The paths of an X video's public poster image (the still X shows before the video plays)
+const X_VIDEO_POSTER_PATHS = ["/ext_tw_video_thumb/", "/amplify_video_thumb/", "/tweet_video_thumb/"];
+
+/**
+ * True for an X video's public poster image on pbs.twimg.com: the only picture of an X video
+ * that is sent to Google Lens. The video itself is never downloaded for it.
+ */
+export function isXVideoPosterUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname === "pbs.twimg.com" && (X_VIDEO_POSTER_PATHS.some((p) => parsed.pathname.startsWith(p)) || parsed.pathname.startsWith("/media/"));
+  } catch {
+    return false;
+  }
 }
 
 /** True for an X post's own image address (pbs.twimg.com/media/...), the only kind searched */

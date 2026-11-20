@@ -144,7 +144,7 @@ import {
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
-import { isXPostImageUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1338,7 +1338,9 @@ function reverseImageSearch(imageUrl: string, deadlineAt: number): Promise<Rever
 }
 
 async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
-  if (!isXPostImageUrl(imageUrl) && !isYouTubeThumbnailUrl(imageUrl)) return reverseImageResult("skipped", "Only an X post's own image or a YouTube video's thumbnail is searched.", imageUrl);
+  if (!isXPostImageUrl(imageUrl) && !isXVideoPosterUrl(imageUrl) && !isYouTubeThumbnailUrl(imageUrl)) {
+    return reverseImageResult("skipped", "Only an X post's own image, an X video's poster image or a YouTube video's thumbnail is searched.", imageUrl);
+  }
   if (!serpApiPool.hasKeys()) return reverseImageResult("skipped", "No SerpAPI key is set on this server.", imageUrl);
   const cacheKey = searchCacheKey("SerpAPI-lens", imageUrl, {});
   const cached = searchCache.get<ReverseImageResult>(cacheKey);
@@ -1348,6 +1350,7 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Pro
   }
   const month = lensMonth.get();
   if (month.count >= LENS_MONTHLY_LIMIT) {
+    console.log(`[Lens] Skipped: this month's Google Lens searches (${month.count}) have reached the limit of ${LENS_MONTHLY_LIMIT}.`);
     return reverseImageResult("limit_reached", `This month's Google Lens searches (${month.count}) have reached this server's limit of ${LENS_MONTHLY_LIMIT}.`, imageUrl);
   }
   if (searchQuota.usedUp("SerpAPI")) return reverseImageResult("limit_reached", "SerpAPI's searches for this month are used up.", imageUrl);
@@ -7024,13 +7027,23 @@ async function verifyClaimCascade(
   // something (the media rule applies to it: a post with media whose text is not only an
   // opinion), never for an uploaded file. It runs next to the searches and only the report shows it.
   // A YouTube video's thumbnail is searched the same way, within the same monthly limit.
-  const lensApplies =
-    isSocialPost &&
-    ((unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl)) ||
-      (unfurled?.platform === "YouTube" && isYouTubeThumbnailUrl(postImageUrl))) &&
-    !opinionNotSearched &&
-    writtenQuery?.opinionOnly !== true;
-  const reverseImageWork: Promise<ReverseImageResult | null> = lensApplies ? reverseImageSearch(postImageUrl as string, deadline) : Promise.resolve(null);
+  // An X video's public poster image (on pbs.twimg.com) is searched the same way: the video
+  // itself is never downloaded for it
+  const xVideoPoster = isSocialPost && unfurled?.platform === "X (Twitter)" && unfurled.isVideo && isXVideoPosterUrl(unfurled.videoThumbnail) ? (unfurled.videoThumbnail as string) : null;
+  const lensImage: { url: string; searched: NonNullable<ReverseImageResult["searched"]> } | null =
+    !isSocialPost || opinionNotSearched || writtenQuery?.opinionOnly === true
+      ? null
+      : unfurled?.platform === "X (Twitter)" && !unfurled.isVideo && isXPostImageUrl(postImageUrl)
+      ? { url: postImageUrl as string, searched: "post_image" }
+      : xVideoPoster
+      ? { url: xVideoPoster, searched: "video_poster" }
+      : unfurled?.platform === "YouTube" && isYouTubeThumbnailUrl(postImageUrl)
+      ? { url: postImageUrl as string, searched: "video_thumbnail" }
+      : null;
+  if (lensImage?.searched === "video_poster") console.log(`[Lens] The X video's poster image is searched: ${lensImage.url}`);
+  const reverseImageWork: Promise<ReverseImageResult | null> = lensImage
+    ? reverseImageSearch(lensImage.url, deadline).then((result) => ({ ...result, searched: lensImage.searched }))
+    : Promise.resolve(null);
   // The media's claims, when they are searched, have searches of their own (see runVideoSearches)
   const mediaClaimsSearched = Boolean(speechForQuery && speechForQuery.claims.length > 0 && searchConfigured && !opinionNotSearched);
   if (hasEvidenceQuery) {
@@ -7473,10 +7486,13 @@ async function verifyClaimCascade(
   const ownPostHeadline = isSocialPost && unfurled ? unfurled.postTitle ?? unfurled.verbatimContent : "";
   // Whether a source is about the post itself: it carries the post's video or post ID, or the
   // post is its outlet's own (handle and site agree) with a closely matching headline
-  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
+  // A page on the posting outlet's own site where Google Lens found the post's picture counts too
+  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[]; lens_outlet_match?: boolean }) =>
     isSocialPost &&
     classifySourceType(src.url) !== "social media" &&
-    (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
+    (src.lens_outlet_match === true ||
+      carriesPostMedia(text, src.page_media_ids, ownPostId) ||
+      outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
   const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
   // The other searches' sources with those about the post itself first (see aboutPostFirst), so
   // a tier given only the first few still sees them
@@ -7943,6 +7959,36 @@ async function verifyClaimCascade(
       tie: sameClipTie({ url: r.url, text, page_media_ids: r.page_media_ids }, { url: unfurled?.canonicalUrl ?? null, postId: ownPostId, handle: unfurled?.authorHandle ?? null }, lensMatchLinks),
     };
   });
+  // A Lens match of the post's picture on the posting outlet's own site is the outlet's page with
+  // that same picture: it is added as a source about the post itself (see aboutPostItself)
+  const lensOutletPages = outletDomains.length > 0 ? (reverseImage?.pages ?? []).filter((p) => onOutletSite(p.link, outletDomains)) : [];
+  for (const page of lensOutletPages.slice(0, OUTLET_SITE_SEARCH_MAX_ADDED)) {
+    const listed: any = liveSources.find((s) => isSameSource(s, { url: page.link, title: page.title }));
+    if (listed) {
+      listed.lens_outlet_match = true;
+      continue;
+    }
+    if (liveSources.length >= MAX_SOURCES_IN_ALL) break;
+    let domain = "";
+    try {
+      domain = new URL(page.link).hostname.replace(/^www\./, "");
+    } catch {}
+    const entry = {
+      id: "lens-outlet",
+      title: page.title || domain,
+      publisher: domain,
+      domain,
+      url: page.link,
+      snippet: `Google Lens found this post's ${xVideoPoster ? "video poster image" : youTubeThumbnail ? "video thumbnail" : "image"} on this page of ${domain}, the posting outlet's own site.`,
+      origin: "retrieved",
+      retrieved_via: "google_lens",
+      lens_outlet_match: true,
+    };
+    // Numbered for the models after the other additions, and listed with the sources
+    addedSources.push(entry);
+    liveSources.push(entry);
+  }
+  if (lensOutletPages.length > 0) console.log(`[Evidence] Lens matched the post's picture on the outlet's own site: ${lensOutletPages.map((p) => p.link).join(" | ")}.`);
   for (const fc of mediaFactChecks) {
     console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : fc.tie === "lens_match" ? "Lens matched the post's picture to its site" : "not tied to this post"}.`);
   }

@@ -288,6 +288,8 @@ export interface ReverseImage {
   earliest: { title: string | null; link: string; source: string | null; date_text: string | null; date: string | null; approximate: boolean } | null;
   // The first matches' pages; absent in results saved before they were kept
   pages?: Array<{ link: string; source: string | null; title: string | null }>;
+  // The picture searched; absent in results saved before it was recorded
+  searched?: "post_image" | "video_poster" | "video_thumbnail";
   note: string;
 }
 

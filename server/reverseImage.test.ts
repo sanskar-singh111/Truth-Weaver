@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isXPostImageUrl, parseMatchDate, readLensMatches } from "./reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult } from "./reverseImage";
 
 const NOW = Date.UTC(2026, 9, 22);
 
@@ -43,4 +43,21 @@ test("the earliest dated exact match is the one reported", () => {
   assert.equal(earliest?.approximate, true);
   assert.equal(readLensMatches({ exact_matches: [{ link: "https://a.example/x" }] }, NOW).earliest, null);
   assert.equal(readLensMatches({}, NOW).matches.length, 0);
+});
+
+test("an X video's public poster image on pbs.twimg.com is searched, nothing else of the video", () => {
+  assert.ok(isXVideoPosterUrl("https://pbs.twimg.com/ext_tw_video_thumb/1234567890/pu/img/AbCdEf.jpg"));
+  assert.ok(isXVideoPosterUrl("https://pbs.twimg.com/amplify_video_thumb/1234567890/img/AbCdEf.jpg?name=small"));
+  assert.ok(isXVideoPosterUrl("https://pbs.twimg.com/tweet_video_thumb/AbCdEf.jpg"));
+  assert.ok(isXVideoPosterUrl("https://pbs.twimg.com/media/AbCdEf.jpg"));
+  // The video file, another host, plain http and other paths are not
+  assert.ok(!isXVideoPosterUrl("https://video.twimg.com/ext_tw_video/1234567890/pu/vid/720x1280/AbCdEf.mp4"));
+  assert.ok(!isXVideoPosterUrl("https://pbs.twimg.com.example.com/ext_tw_video_thumb/1/pu/img/a.jpg"));
+  assert.ok(!isXVideoPosterUrl("http://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg"));
+  assert.ok(!isXVideoPosterUrl("https://pbs.twimg.com/profile_images/1/a.jpg"));
+  assert.ok(!isXVideoPosterUrl(undefined));
+});
+
+test("a result not searched keeps an empty list of matched pages", () => {
+  assert.deepEqual(reverseImageResult("skipped", "why", null).pages, []);
 });

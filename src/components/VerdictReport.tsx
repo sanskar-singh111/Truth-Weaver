@@ -608,6 +608,7 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
     tavily: "Tavily search",
     serpapi: "SerpAPI search",
     google_factcheck: "Google Fact Check API",
+    google_lens: "Google Lens match on the outlet's own site",
   };
 
   const handlePrintDossier = () => {
@@ -1118,6 +1119,11 @@ Takeaway: ${ov.takeaway}`;
                 {result.reverse_image && (
                   <div className="pt-3 border-t border-[#E6E1DA] dark:border-[#2C2824] space-y-1.5">
                     <span className="text-[#7D756D] dark:text-neutral-400 font-medium block">Reverse image search (Google Lens, through SerpAPI)</span>
+                    {result.reverse_image.searched === "video_poster" && (
+                      <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                        Searched: the X video&apos;s public poster image. The video itself was not downloaded for this search.
+                      </p>
+                    )}
                     <p className="text-[11px] leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] break-words">
                       {(() => {
                         const lens = result.reverse_image!;
