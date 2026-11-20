@@ -2,7 +2,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aboutPostFirst, accountIsOutlet, OFFICIAL_OUTLET_ACCOUNTS, carriesPostMedia, headlinesMatch, mediaIdsInHtml, outletOwnPost, postMediaId } from "./outletPost";
+import { aboutPostFirst, accountIsOutlet, OFFICIAL_OUTLET_ACCOUNTS, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./outletPost";
+import { NEWS_DOMAINS } from "./sourceType";
 import { canTieMedia, mediaTieBreach } from "./evidenceRule";
 
 test("a post's video or post ID is read from YouTube and X addresses only", () => {
@@ -122,4 +123,36 @@ test("the built-in list is keyed by site names, with whole handles and no repeat
       assert.ok(!accountIsOutlet(`@${handle}_live`, `https://www.${site}.com/story`), `${handle}_live on ${site}`);
     }
   }
+});
+
+test("an outlet's own sites are found from its official handle, by name or by the list", () => {
+  const sites = ["newsdesk.com", "newsdesk.co.uk", "bigpaper.com", "daily.example.in", "example.in"];
+  const accounts = { newsdesk: ["NewsDeskWorld"], bigpaper: ["BP"] };
+  assert.deepEqual(outletDomainsFor("@NewsDeskWorld", sites, accounts), ["newsdesk.com", "newsdesk.co.uk"]);
+  assert.deepEqual(outletDomainsFor("@newsdesk", sites, accounts), ["newsdesk.com", "newsdesk.co.uk"]);
+  assert.deepEqual(outletDomainsFor("@BP", sites, accounts), ["bigpaper.com"]);
+  // The site name is a whole label: "daily" names daily.example.in only
+  assert.deepEqual(outletDomainsFor("@daily", sites, accounts), ["daily.example.in"]);
+  // A look-alike handle, or any other account, has no site
+  assert.deepEqual(outletDomainsFor("@NewsDeskWorld_live", sites, accounts), []);
+  assert.deepEqual(outletDomainsFor("@someone", sites, accounts), []);
+  assert.deepEqual(outletDomainsFor(null, sites, accounts), []);
+});
+
+test("the official India Today, Reuters and Al Jazeera handles on X and YouTube find their sites", () => {
+  assert.deepEqual(outletDomainsFor("@IndiaToday", NEWS_DOMAINS), ["indiatoday.in"]);
+  assert.deepEqual(outletDomainsFor("@Reuters", NEWS_DOMAINS), ["reuters.com"]);
+  assert.deepEqual(outletDomainsFor("@AJEnglish", NEWS_DOMAINS), ["aljazeera.com"]);
+  assert.deepEqual(outletDomainsFor("@aljazeeraenglish", NEWS_DOMAINS), ["aljazeera.com"]);
+  for (const [site, handle] of [["indiatoday", "IndiaToday"], ["reuters", "Reuters"], ["aljazeera", "AJEnglish"], ["aljazeera", "AlJazeeraEnglish"]]) {
+    assert.ok((OFFICIAL_OUTLET_ACCOUNTS[site] ?? []).includes(handle), `${handle} listed for ${site}`);
+  }
+});
+
+test("a page is on an outlet's site when its host is the site or a subdomain of it", () => {
+  assert.ok(onOutletSite("https://www.newsdesk.com/story/1", ["newsdesk.com"]));
+  assert.ok(onOutletSite("https://world.newsdesk.com/story/1", ["newsdesk.com"]));
+  assert.ok(!onOutletSite("https://newsdesk.com.example.org/story", ["newsdesk.com"]));
+  assert.ok(!onOutletSite("https://othernewsdesk.com/story", ["newsdesk.com"]));
+  assert.ok(!onOutletSite("not a url", ["newsdesk.com"]));
 });

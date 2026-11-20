@@ -45,7 +45,8 @@ const OFFICIAL_DOMAINS = [
   "icc-cricket.com", "bcci.tv", "fifa.com", "uefa.com", "olympics.com", "worldathletics.org", "itftennis.com",
   "fiba.basketball", "worldrugby.org", "the-aiff.com", "fih.hockey",
 ];
-const NEWS_DOMAINS = [
+// Exported for the outlet site search, which looks up a news outlet's own post on its own site (see server.ts)
+export const NEWS_DOMAINS = [
   "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
   "wsj.com", "ft.com", "bloomberg.com", "economist.com", "cnn.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com",
   "npr.org", "pbs.org", "usatoday.com", "latimes.com", "time.com", "aljazeera.com", "dw.com", "france24.com",

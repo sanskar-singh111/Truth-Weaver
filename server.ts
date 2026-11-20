@@ -44,9 +44,9 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
-import { classifySourceType, FACT_CHECK_DOMAINS, notASourceReason } from "./server/sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
-import { aboutPostFirst, carriesPostMedia, mediaIdsInHtml, outletOwnPost, postMediaId } from "./server/outletPost";
+import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
 import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
@@ -1513,6 +1513,11 @@ const MEDIA_READINGS_TRANSCRIPT_CHARS = 1_200;
 // Results of the caption search added on top of the other sources (see addOnTop in
 // server/sourceOrder.ts), in Tavily's own order. They never take a slot from another search.
 const CAPTION_SEARCH_MAX_ADDED = 2;
+// Results of the outlet site search (an outlet's own post looked up on its own site) added on
+// top of the other sources, the way the caption search's are
+const OUTLET_SITE_SEARCH_MAX_ADDED = 2;
+// Words of the post's headline or caption the outlet site search is run with
+const OUTLET_SITE_QUERY_WORDS = 20;
 // Sources a model is given at most: the other searches' (DEFAULT_EVIDENCE_LIMITS.maxSources),
 // the mainstream fallback's additions and the caption search's additions
 const MAX_SOURCES_IN_ALL = 10;
@@ -1578,8 +1583,9 @@ async function runTavilyMediaFactCheckSearch(query: string, noun: string, timeou
  * factCheckerDomain). Tavily only; every result, duplicates dropped, in Tavily's order. An empty
  * list when there is no Tavily key, this month's limit is reached, or the call fails.
  */
-async function runTavilySiteSearch(query: string, domain: string, timeoutMs: number): Promise<any[]> {
+async function runTavilySiteSearch(query: string, domains: string | string[], timeoutMs: number): Promise<any[]> {
   if (!tavilyPool.hasKeys()) return [];
+  const domain = Array.isArray(domains) ? domains.join(", ") : domains;
   const usedUp = searchQuota.usedUp("Tavily");
   if (usedUp) {
     console.warn(`[Search] No search of ${domain}: ${usedUp}.`);
@@ -1587,7 +1593,7 @@ async function runTavilySiteSearch(query: string, domain: string, timeoutMs: num
   }
   const startedAt = Date.now();
   const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
-    includeDomains: [domain],
+    includeDomains: Array.isArray(domains) ? domains : [domains],
   });
   if (outcome.error && outcome.results.length === 0) {
     console.warn(`[Search] Search of ${domain} failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
@@ -7120,6 +7126,25 @@ async function verifyClaimCascade(
       : Promise.resolve([] as any[]),
   ]);
 
+  // A post by a news outlet's official account (see outletDomainsFor) whose first search found no
+  // page on the outlet's own site: one more search, of that site only, for the post's headline or
+  // caption, so the outlet's own report of its post can be found. It runs while the extra
+  // searches below run, and its results are added on top of the other sources.
+  const outletDomains = isSocialPost && unfurled ? outletDomainsFor(unfurled.authorHandle, NEWS_DOMAINS) : [];
+  const outletSiteQuery =
+    outletDomains.length > 0 && searchNow && tavilyPool.hasKeys()
+      ? (unfurled?.postTitle ?? captionText ?? unfurled?.verbatimContent ?? "").replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, OUTLET_SITE_QUERY_WORDS).join(" ")
+      : "";
+  const outletPageFound = [...mainSearchResults, ...secondReadingResults, ...englishSearchResults].some((r: any) => onOutletSite(r.url, outletDomains));
+  if (outletSiteQuery && outletPageFound) {
+    console.log(`[Search] No outlet site search: the first search already found a page on ${outletDomains.join(", ")}.`);
+  }
+  const outletSiteWork: Promise<any[]> =
+    outletSiteQuery && !outletPageFound
+      ? runTavilySiteSearch(outletSiteQuery, outletDomains, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-os` })))
+      : Promise.resolve([]);
+  if (outletSiteQuery && !outletPageFound) searchQueries.push(`${outletSiteQuery} [${outletDomains.join(", ")} only]`);
+
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
   // Two result lists as one: alternated, duplicates dropped by URL, and results on the dropped
   // social domains kept only if neither list has anything else. Nothing is cut here: the
@@ -7310,7 +7335,27 @@ async function verifyClaimCascade(
   // this post's event (they quote the post or pass the relevance check, and are not dated well
   // before the post) on top, at most MEDIA_FACT_CHECK_MAX_ADDED; the others are about a different
   // or earlier event and are listed only under "Other fact-checks", never as sources
-  const listedSoFar = [...assembled.kept, ...assembled.added, ...captionAdded];
+  // The outlet site search's pages about the post (its headline matches the post's, it carries
+  // the post's video, or it is about the event), on top as well
+  const outletSiteResults = await outletSiteWork;
+  const ownId = isSocialPost && unfurled ? postMediaId(unfurled.canonicalUrl) ?? unfurled.tweetId ?? null : null;
+  const aboutOutletPost = (r: any) =>
+    headlinesMatch(unfurled?.postTitle ?? unfurled?.verbatimContent ?? "", String(r.title ?? "")) || carriesPostMedia(`${r.title ?? ""} ${r.snippet ?? ""}`, r.page_media_ids, ownId) || aboutEvent(r);
+  const beforeOutlet = [...assembled.kept, ...assembled.added, ...captionAdded];
+  const outletSiteUsable = outletSiteResults.filter(notAFactCheck).filter(aboutOutletPost);
+  const outletSiteAdded = addOnTop(
+    beforeOutlet,
+    outletSiteUsable,
+    Math.max(0, Math.min(OUTLET_SITE_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - beforeOutlet.length)),
+    isSameSource
+  );
+  if (outletSiteQuery && !outletPageFound) {
+    console.log(
+      `[Search] Outlet site search of ${outletDomains.join(", ")}: ${outletSiteResults.length} result(s), ${outletSiteUsable.length} about the post, ${outletSiteAdded.length} added` +
+        `${outletSiteAdded.length > 0 ? ` (${outletSiteAdded.map((r: any) => r.url).join(" | ")})` : ""}.`
+    );
+  }
+  const listedSoFar = [...beforeOutlet, ...outletSiteAdded];
   const mediaFactCheckNew = mediaFactCheckResults.filter(notAFactCheck).filter((r: any) => !listedSoFar.some((s) => isSameSource(s, r)));
   const aboutHere = (r: any) =>
     aboutThisEvent({
@@ -7348,7 +7393,7 @@ async function verifyClaimCascade(
   // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
   // the mainstream fallback, the caption search and the media search
   const keptSources = assembled.kept;
-  const addedSources = [...assembled.added, ...captionAdded, ...mediaFactCheckAdded];
+  const addedSources = [...assembled.added, ...captionAdded, ...outletSiteAdded, ...mediaFactCheckAdded];
   // Then what the video's searches found, on top as well. A result already listed is not added
   // twice: the listed source is tagged with the video claim instead.
   const videoSearch = await videoSearchWork;
@@ -7377,7 +7422,7 @@ async function verifyClaimCascade(
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
-      return id.endsWith("-fm") ? "fact-checkers' sites search for the media" : id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
+      return id.endsWith("-os") ? "outlet site search" : id.endsWith("-fm") ? "fact-checkers' sites search for the media" : id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
     };
     const describe = (r: any, i: number) =>
       `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${relevance && passesRelevance?.(r) ? ", relevant" : ""}${quotesPost(r) ? ", quotes the post" : ""})`;

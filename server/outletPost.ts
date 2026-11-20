@@ -65,7 +65,12 @@ function bare(value: string): string {
 export const OFFICIAL_OUTLET_ACCOUNTS: Readonly<Record<string, readonly string[]>> = {
   ndtv: ["NDTV", "ndtvindia"],
   bbc: ["BBCNews", "BBCWorld", "BBCBreaking", "BBCHindi", "BBCNewsHindi"],
+  // Al Jazeera English: @AJEnglish on X, @aljazeeraenglish on YouTube
   aljazeera: ["AJEnglish", "AlJazeeraEnglish"],
+  // India Today and Reuters post as their site's name on X and on YouTube (@IndiaToday,
+  // @Reuters), which the exact-name rule already matches; listed so the list names them too
+  indiatoday: ["IndiaToday"],
+  reuters: ["Reuters"],
   apnews: ["AP", "AssociatedPress"],
   theguardian: ["guardian", "guardiannews"],
   hindustantimes: ["htTweets", "HindustanTimes"],
@@ -101,6 +106,30 @@ export function accountIsOutlet(
   const labels = host.split(".").slice(0, -1).filter((label) => !GENERIC_HOST_LABELS.has(label)).map(bare);
   if (name.length >= 3 && labels.includes(name)) return true;
   return labels.some((label) => (accounts[label] ?? []).some((listed) => bare(listed) === name));
+}
+
+/**
+ * The news sites (from `newsDomains`) whose official account the post's account is, by the same
+ * rule as accountIsOutlet: "@IndiaToday" gives indiatoday.in, "@BBCWorld" bbc.com and bbc.co.uk.
+ * Empty for any other account.
+ */
+export function outletDomainsFor(
+  handle: string | null | undefined,
+  newsDomains: readonly string[],
+  accounts: Readonly<Record<string, readonly string[]>> = OFFICIAL_OUTLET_ACCOUNTS
+): string[] {
+  return newsDomains.filter((domain) => accountIsOutlet(handle, `https://${domain}/`, accounts));
+}
+
+/** Whether a page is on one of these sites (the site itself or one of its subdomains) */
+export function onOutletSite(rawUrl: unknown, domains: readonly string[]): boolean {
+  let host = "";
+  try {
+    host = new URL(String(rawUrl)).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return false;
+  }
+  return domains.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
 /**
