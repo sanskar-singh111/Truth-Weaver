@@ -1,0 +1,148 @@
+// Tests for the backup tiers' part-by-part check of a Supported claim. Run with: npm test
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  BACKUP_PARTS_INSTRUCTION,
+  BACKUP_PARTS_NOTICE,
+  MAX_JUDGED_PARTS,
+  applyToAnswer,
+  claimElements,
+  finishCheck,
+  prepareCheck,
+  quoteInSource,
+  readJudgeAnswer,
+  readSupportedParts,
+  supportedClaims,
+  type JudgeOutcome,
+} from "./backupCheck";
+
+const CLAIM = "The Dunmore council approved the Kestrel Bridge on the condition that no trucks will use it for five years.";
+const SOURCE_1 = "The Dunmore council on Tuesday approved the Kestrel Bridge, a new crossing over the river.";
+const SOURCE_2 = "Under the approval, no trucks will use the Kestrel Bridge for five years, the council said.";
+const texts: Record<number, string> = { 1: SOURCE_1, 2: SOURCE_2 };
+const sourceTexts = (n: number) => (texts[n] ? [texts[n]] : []);
+const claims = [{ id: "overall", text: CLAIM }];
+
+const fullParts = [
+  { claim: "overall", part: "The Dunmore council approved the Kestrel Bridge", source: 1, quote: "The Dunmore council on Tuesday approved the Kestrel Bridge" },
+  { claim: "overall", part: "on the condition that no trucks will use it", source: 2, quote: "Under the approval, no trucks will use the Kestrel Bridge" },
+  { claim: "overall", part: "for five years", source: 2, quote: "for five years, the council said" },
+];
+const yesTo = (...n: number[]): JudgeOutcome => ({ kind: "answered", yes: new Set(n), who: "Groq (judge)" });
+
+test("a claim's conditions, durations, negations, quantifiers, numbers and names are each an element", () => {
+  const kinds = claimElements(CLAIM).map((e) => `${e.kind}:${e.text}`);
+  for (const expected of ["name:dunmore", "name:kestrel", "name:bridge", "number:5", "negation:negation", "condition:condition", "duration:year"]) {
+    assert.ok(kinds.includes(expected), `${expected} in ${kinds.join(", ")}`);
+  }
+  const quantified = claimElements("Officials said they won't allow any vehicle on the road.").map((e) => `${e.kind}:${e.text}`);
+  assert.ok(quantified.includes("negation:negation"));
+  assert.ok(quantified.includes("quantifier:any"));
+  // Links, hashtags and handles name no part
+  assert.deepEqual(claimElements("Look at this #Breaking @SomeAccount https://example.com/x").map((e) => e.kind), []);
+});
+
+test("a quote counts only when it is in its source word for word, case and spacing aside", () => {
+  assert.ok(quoteInSource("the dunmore  COUNCIL on tuesday approved", [SOURCE_1]));
+  assert.ok(quoteInSource("“no trucks will use the Kestrel Bridge…”", [SOURCE_2]));
+  assert.ok(!quoteInSource("The council approved the bridge", [SOURCE_1]));
+  assert.ok(!quoteInSource("approved", [SOURCE_1]));
+  assert.ok(!quoteInSource("", [SOURCE_1]));
+});
+
+test("a claim passes when every part is quoted from its source, covers every element and the judge says yes", () => {
+  const prepared = prepareCheck(claims, fullParts, sourceTexts);
+  assert.equal(prepared.toJudge.length, 3);
+  const result = finishCheck("Tier 2 Groq", "model-a", prepared, yesTo(1, 2, 3));
+  assert.equal(result.allOk, true);
+  assert.equal(result.claims[0].parts, 3);
+});
+
+test("a judge's no, a failed judge call, a missing judge or too many parts leave the claim unshown", () => {
+  const prepared = prepareCheck(claims, fullParts, sourceTexts);
+  assert.equal(finishCheck("t", "m", prepared, yesTo(1, 2)).allOk, false);
+  const failed = finishCheck("t", "m", prepared, { kind: "failed", why: "HTTP 429", who: "Groq (judge)" });
+  assert.equal(failed.allOk, false);
+  assert.match(failed.claims[0].why ?? "", /429/);
+  assert.equal(finishCheck("t", "m", prepared, null).allOk, false);
+  const many = Array.from({ length: MAX_JUDGED_PARTS + 1 }, () => fullParts[0]);
+  const tooMany = prepareCheck(claims, [...many, ...fullParts.slice(1)], sourceTexts);
+  assert.equal(finishCheck("t", "m", tooMany, yesTo(...tooMany.toJudge.map((p) => p.n))).allOk, false);
+});
+
+test("a condition, duration or name no part states leaves the claim unshown, even when every quote is good", () => {
+  const withoutCondition = [fullParts[0], fullParts[2]];
+  const result = finishCheck("t", "m", prepareCheck(claims, withoutCondition, sourceTexts), yesTo(1, 2));
+  assert.equal(result.allOk, false);
+  assert.match(result.claims[0].why ?? "", /negation|condition/);
+  const withoutDuration = [fullParts[0], fullParts[1]];
+  assert.equal(finishCheck("t", "m", prepareCheck(claims, withoutDuration, sourceTexts), yesTo(1, 2)).allOk, false);
+  // An element counts only in a part whose quote passed: a judged "no" does not show it
+  assert.equal(finishCheck("t", "m", prepareCheck(claims, fullParts, sourceTexts), yesTo(1, 3)).claims[0].ok, false);
+});
+
+test("a missing quote, a quote not in its source, or no numbered source fails before any judge", () => {
+  for (const bad of [
+    { ...fullParts[1], quote: "" },
+    { ...fullParts[1], quote: "trucks are banned from the bridge" },
+    { ...fullParts[1], source: 9 },
+    { ...fullParts[1], source: null },
+  ]) {
+    const prepared = prepareCheck(claims, [fullParts[0], bad, fullParts[2]], sourceTexts);
+    assert.equal(prepared.toJudge.length, 2);
+    assert.equal(finishCheck("t", "m", prepared, yesTo(1, 2)).allOk, false);
+  }
+  assert.equal(finishCheck("t", "m", prepareCheck(claims, [], sourceTexts), null).claims[0].why, "no part was listed with a quote");
+});
+
+test("a part listed under another claim's id belongs to that claim only; one with no known id to all", () => {
+  const two = [...claims, { id: "c1", text: "The Dunmore council approved the Kestrel Bridge" }];
+  const parts = [...fullParts, { claim: "c1", part: "The Dunmore council approved the Kestrel Bridge", source: 1, quote: "made-up words" }];
+  const result = finishCheck("t", "m", prepareCheck(two, parts, sourceTexts), yesTo(1, 2, 3));
+  assert.equal(result.claims.find((c) => c.id === "c1")?.ok, false);
+  assert.equal(result.claims.find((c) => c.id === "overall")?.ok, true);
+  assert.equal(result.allOk, false);
+  const unknown = finishCheck("t", "m", prepareCheck(two, [...fullParts, { ...parts[3], claim: "zz" }], sourceTexts), yesTo(1, 2, 3));
+  assert.ok(unknown.claims.every((c) => !c.ok));
+});
+
+test("the judge's answer is used only when it rates every part", () => {
+  const items = prepareCheck(claims, fullParts, sourceTexts).toJudge;
+  assert.deepEqual([...(readJudgeAnswer('{"answers":[{"n":1,"states":"yes"},{"n":2,"states":"no"},{"n":3,"states":"YES"}]}', items) ?? [])], [1, 3]);
+  assert.equal(readJudgeAnswer('{"answers":[{"n":1,"states":"yes"}]}', items), null);
+  assert.equal(readJudgeAnswer("not json", items), null);
+});
+
+test("the Supported claims of an answer are found, and the failed ones made Unverified with the notice", () => {
+  const parsed: any = {
+    overall_verdict: { verdict_label: "Supported" },
+    atomic_claims: [
+      { claim_id: "c1", claim_text: "The council approved the bridge", verdict: "Supported", reasoning: "Reported [1]." },
+      { claim_id: "c2", claim_text: "Trucks are kept off it", verdict: "Unverified" },
+    ],
+    video_claims: [{ claim_id: "v1", verdict: "Supported" }],
+    supported_parts: [{ claim: "c1", part: "approved", source: "[1]", quote: "approved the bridge" }, { part: "" }],
+  };
+  const found = supportedClaims(parsed, CLAIM, (id) => (id === "V1" ? "A video claim" : null));
+  assert.deepEqual(found.map((c) => c.id), ["overall", "c1", "V1"]);
+  assert.deepEqual(readSupportedParts(parsed), [{ claim: "c1", part: "approved", source: 1, quote: "approved the bridge" }]);
+  applyToAnswer(parsed, { tier: "t", model: "m", judge: null, allOk: false, claims: [
+    { id: "overall", text: CLAIM, parts: 0, ok: false, why: "x" },
+    { id: "c1", text: "", parts: 1, ok: false, why: "x" },
+    { id: "V1", text: "", parts: 0, ok: true, why: null },
+  ] });
+  assert.equal(parsed.atomic_claims[0].verdict, "Unverified");
+  assert.equal(parsed.atomic_claims[0].reasoning, `${BACKUP_PARTS_NOTICE} Reported [1].`);
+  assert.equal(parsed.atomic_claims[1].verdict, "Unverified");
+  assert.equal(parsed.video_claims[0].verdict, "Supported");
+  // Nothing Supported: nothing to check
+  assert.deepEqual(supportedClaims({ overall_verdict: { verdict_label: "Contradicted" } }, CLAIM, () => null), []);
+});
+
+test("the backup prompt asks for each part with a word-for-word quote, conditions, durations and negations included", () => {
+  assert.match(BACKUP_PARTS_INSTRUCTION, /"supported_parts"/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /copied character for character/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /Every condition .*duration .*negation .*number, name and place/);
+  assert.equal(BACKUP_PARTS_NOTICE, "The backup model's Supported was not shown, part by part, by a quoted source.");
+});

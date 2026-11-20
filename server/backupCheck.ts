@@ -1,0 +1,382 @@
+// The backup tiers' "Supported", shown part by part. When a backup model (Groq, OpenRouter) rates
+// a claim or the overall verdict "Supported", the answer must also list each part of that claim
+// with a quote from a numbered source ("supported_parts", asked for in BACKUP_PARTS_INSTRUCTION).
+// The claim is split the way the claim picker splits a sentence into claims that each state one
+// thing (see ONE_THING_RULE in server/claimPicker.ts), and every condition, duration, negation,
+// number, name and place is a part of its own. This file checks, in code:
+//   1. every such element of the claim is in one of the parts listed (see claimElements);
+//   2. every quote is in its source's text, word for word (see quoteInSource);
+// and reads the answer of one short judge call (made in server.ts, to a different backup model),
+// which says for each part whether its quote states it. Anything missing or failed makes the
+// claim Unverified (see BACKUP_PARTS_NOTICE). Gemini's answers are never checked here.
+
+import { containsWord, normalize } from "./relevance";
+import { claimNameTerms } from "./pageExcerpt";
+
+export const BACKUP_PARTS_NOTICE = "The backup model's Supported was not shown, part by part, by a quoted source.";
+
+// The id the overall claim's parts are listed under
+export const OVERALL_CLAIM_ID = "overall";
+
+// At most this many parts are judged in the one judge call; an answer with more is not checked
+export const MAX_JUDGED_PARTS = 16;
+// A quote must have at least this many words, and is cut to the first QUOTE_MAX_WORDS
+export const QUOTE_MIN_WORDS = 2;
+export const QUOTE_MAX_WORDS = 40;
+
+/** What a backup model is told to add to its answer (Groq and OpenRouter only) */
+export const BACKUP_PARTS_INSTRUCTION =
+  `\nSUPPORTED PARTS (required whenever "verdict_label", an "atomic_claims" entry or a "video_claims" entry is "Supported"): add the key "supported_parts" to your JSON, a list of {"claim": "${OVERALL_CLAIM_ID}" for the overall claim, or the "claim_id" of the Supported entry, "part": "<one part of that claim, in a few words>", "source": <the number of the source that states it>, "quote": "<the words of that source, copied character for character from its text above, at most 25 words>"}. ` +
+  `Split each Supported claim into parts that each state one thing: who did what, where and when. Every condition ("on the condition that", "if", "unless"), duration ("for two years"), negation ("not", "won't", "never", "no", "any"), number, name and place in it is a part of its own, written with those same words. ` +
+  `A part that no numbered source states word for word has no quote, and then that claim is not "Supported": rate it "Unverified". Leave "supported_parts" empty when nothing is Supported.\n`;
+
+// ------------------------------------------------------------------------------
+// The elements of a claim that must each be in a part
+// ------------------------------------------------------------------------------
+
+export type ElementKind = "name" | "number" | "negation" | "quantifier" | "condition" | "duration";
+
+export interface ClaimElement {
+  kind: ElementKind;
+  // The words of the claim it stands for (for the log)
+  text: string;
+  // Whether a part's text has it
+  covers: (partText: string) => boolean;
+}
+
+const NEGATION_WORDS = ["not", "no", "never", "none", "nobody", "nothing", "nowhere", "neither", "nor", "without", "cannot", "नहीं", "न", "ना", "मत", "बिना", "कभी"];
+const QUANTIFIER_WORDS = ["any", "all", "every", "each", "कोई", "किसी", "सभी", "हर"];
+const CONDITION_PHRASES = ["on the condition", "on condition", "condition", "conditions", "conditional", "provided that", "only if", "if", "unless", "as long as", "subject to", "शर्त", "शर्तों", "अगर", "यदि", "बशर्ते"];
+const CONDITION_WORDS = ["condition", "conditions", "conditional", "conditioned", "provided", "if", "unless", "subject", "शर्त", "शर्तों", "शर्तें", "अगर", "यदि", "बशर्ते"];
+const UNIT_WORDS: Record<string, string[]> = {
+  year: ["year", "years", "yr", "yrs", "साल", "वर्ष"],
+  month: ["month", "months", "महीने", "महीना", "माह"],
+  week: ["week", "weeks", "हफ्ते", "हफ़्ते", "सप्ताह"],
+  day: ["day", "days", "दिन"],
+  hour: ["hour", "hours", "घंटे"],
+  decade: ["decade", "decades", "दशक"],
+};
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000,
+  lakh: 100000, crore: 10000000, million: 1000000, billion: 1000000000, dozen: 12,
+};
+
+// The claim without what names no part of it: links, hashtags and account handles
+function claimBody(claim: string): string {
+  return claim.replace(/https?:\/\/\S+/gi, " ").replace(/[#@][\p{L}\p{N}_]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+const hasAny = (text: string, words: string[]) => words.some((w) => containsWord(text, w));
+const hasContraction = (text: string) => /n['’]t\b/i.test(text);
+
+// The digits of a number as written ("50,000" gives "50000"), or the value of a number word
+function numberKey(token: string): string {
+  const word = token.toLowerCase();
+  if (word in NUMBER_WORDS) return String(NUMBER_WORDS[word]);
+  return token.replace(/[,\s]/g, "").replace(/\.0+$/, "");
+}
+
+// Every number in a text, as keys (see numberKey)
+function numbersIn(text: string): string[] {
+  const keys: string[] = [];
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}])\d[\d,]*(?:\.\d+)?(?![\p{L}\p{N}])/gu)) keys.push(numberKey(m[0]));
+  for (const raw of text.toLowerCase().split(/[^\p{L}]+/u)) if (raw in NUMBER_WORDS) keys.push(numberKey(raw));
+  return keys;
+}
+
+/**
+ * The elements of a claim that must each be in one of its parts: every name or place (see
+ * claimNameTerms), every number, and each negation, quantifier ("any", "all"), condition and
+ * duration it states. Links, hashtags and handles are left out.
+ */
+export function claimElements(claim: string): ClaimElement[] {
+  const body = claimBody(claim);
+  const elements: ClaimElement[] = [];
+  for (const name of claimNameTerms(body)) {
+    // A number is checked as a number below
+    if (/^\d+$/.test(name)) continue;
+    elements.push({ kind: "name", text: name, covers: (part) => containsWord(part, name) });
+  }
+  for (const key of [...new Set(numbersIn(body))]) {
+    elements.push({ kind: "number", text: key, covers: (part) => numbersIn(part).includes(key) });
+  }
+  if (hasAny(body, NEGATION_WORDS) || hasContraction(body)) {
+    elements.push({ kind: "negation", text: "negation", covers: (part) => hasAny(part, NEGATION_WORDS) || hasContraction(part) });
+  }
+  for (const word of QUANTIFIER_WORDS) {
+    if (containsWord(body, word)) elements.push({ kind: "quantifier", text: word, covers: (part) => containsWord(part, word) });
+  }
+  if (CONDITION_PHRASES.some((p) => containsWord(body, p))) {
+    elements.push({ kind: "condition", text: "condition", covers: (part) => hasAny(part, CONDITION_WORDS) });
+  }
+  // A duration: a time unit after a number, "a" or "an" ("for one year", "a month"), or "until" / "till"
+  for (const [unit, words] of Object.entries(UNIT_WORDS)) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(\\d[\\d,]*|a|an|${Object.keys(NUMBER_WORDS).join("|")})\\s+(${words.join("|")})(?![\\p{L}\\p{N}])`, "iu");
+    if (pattern.test(normalize(body)) || words.some((w) => /\p{Script=Devanagari}/u.test(w) && containsWord(body, w))) {
+      elements.push({ kind: "duration", text: unit, covers: (part) => hasAny(part, words) });
+    }
+  }
+  if (hasAny(body, ["until", "till", "तक"])) {
+    elements.push({ kind: "duration", text: "until", covers: (part) => hasAny(part, ["until", "till", "तक"]) || Object.values(UNIT_WORDS).some((w) => hasAny(part, w)) });
+  }
+  return elements;
+}
+
+// ------------------------------------------------------------------------------
+// The parts and their quotes
+// ------------------------------------------------------------------------------
+
+export interface QuotedPart {
+  claim: string | null;
+  part: string;
+  source: number | null;
+  quote: string;
+}
+
+/** The "supported_parts" of a backup answer, as given; entries without a part are dropped */
+export function readSupportedParts(parsed: any): QuotedPart[] {
+  const raw = Array.isArray(parsed?.supported_parts) ? parsed.supported_parts : [];
+  const parts: QuotedPart[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const part = typeof entry.part === "string" ? entry.part.trim() : "";
+    if (!part) continue;
+    const n = Number(String(entry.source ?? "").replace(/[^\d]/g, ""));
+    parts.push({
+      claim: typeof entry.claim === "string" && entry.claim.trim() ? entry.claim.trim() : null,
+      part: part.slice(0, 300),
+      source: Number.isInteger(n) && n > 0 ? n : null,
+      quote: typeof entry.quote === "string" ? entry.quote.trim() : "",
+    });
+  }
+  return parts;
+}
+
+/** A text as quotes are compared: NFKC, one kind of quote mark, lower case, runs of spaces as one */
+export function quoteForm(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[‘’‚‛]/g, "'")
+    .replace(/[“”„‟]/g, '"')
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// A quote without the marks a model puts around or after it
+function bareQuote(quote: string): string {
+  return quote.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").replace(/(\.{3}|…)\s*$/, "").replace(/^(\.{3}|…)\s*/, "").trim();
+}
+
+const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+/**
+ * Whether a quote is in one of its source's texts word for word (see quoteForm): it has at least
+ * QUOTE_MIN_WORDS words, and none of it is changed.
+ */
+export function quoteInSource(quote: string, sourceTexts: Array<string | null | undefined>): boolean {
+  const q = quoteForm(bareQuote(quote));
+  if (!q || wordCount(q) < QUOTE_MIN_WORDS) return false;
+  return sourceTexts.some((text) => typeof text === "string" && quoteForm(text).includes(q));
+}
+
+// ------------------------------------------------------------------------------
+// The check, before and after the judge
+// ------------------------------------------------------------------------------
+
+export interface CheckedClaim {
+  // "overall", an atomic claim's id ("c1") or a video claim's id ("V1")
+  id: string;
+  text: string;
+}
+
+export interface PartToJudge {
+  // Its number in the judge's prompt
+  n: number;
+  claimId: string | null;
+  claimText: string;
+  part: string;
+  quote: string;
+}
+
+export interface PreparedCheck {
+  claims: CheckedClaim[];
+  // Every part listed, the claims it belongs to, and why it failed in code (null: it passed)
+  parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null; judged: number | null }>;
+  // The parts whose quotes passed, for the judge
+  toJudge: PartToJudge[];
+}
+
+/** The ids a part belongs to: its own claim's when that is one of the checked ones, else every one */
+function ownersOf(part: { claim: string | null }, claims: CheckedClaim[]): string[] {
+  const own = claims.find((c) => part.claim !== null && c.id.toLowerCase() === part.claim.toLowerCase());
+  return own ? [own.id] : claims.map((c) => c.id);
+}
+
+/**
+ * The checks made in code before the judge: every part has a quote of a numbered source, and
+ * the quote is in that source's text (see quoteInSource). `sourceTexts` gives a source's texts by
+ * its number (none: not a numbered source). The parts that pass go to the judge.
+ */
+export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[]): PreparedCheck {
+  const rows: PreparedCheck["parts"] = [];
+  const toJudge: PartToJudge[] = [];
+  for (const part of parts) {
+    const owners = ownersOf(part, claims);
+    const texts = part.source !== null ? sourceTexts(part.source) : [];
+    const failed = !part.quote
+      ? `part "${part.part}" has no quote`
+      : texts.length === 0
+      ? `part "${part.part}" names no numbered source`
+      : !quoteInSource(part.quote, texts)
+      ? `the quote for part "${part.part}" is not in source [${part.source}] word for word`
+      : null;
+    let judged: number | null = null;
+    if (!failed) {
+      judged = toJudge.length + 1;
+      toJudge.push({
+        n: judged,
+        claimId: owners.length === 1 ? owners[0] : null,
+        claimText: claims.find((c) => c.id === owners[0])?.text ?? "",
+        part: part.part,
+        quote: bareQuote(part.quote).split(/\s+/).slice(0, QUOTE_MAX_WORDS).join(" "),
+      });
+    }
+    rows.push({ part, owners, failed, judged });
+  }
+  return { claims, parts: rows, toJudge };
+}
+
+export const JUDGE_INSTRUCTION =
+  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source. Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
+  `A quote about something related but different (another condition, another time span, another number, a different person, or the event in general without this detail) is "no". A quote that only makes the part likely is "no". ` +
+  `Reply with one JSON object and nothing else: {"answers": [{"n": <item number>, "states": "yes" | "no"}]}, one entry per item.`;
+
+/** The judge's input: one block per part */
+export function judgeInput(items: PartToJudge[]): string {
+  return items
+    .map((item) => `[${item.n}] Claim: "${item.claimText.slice(0, 300)}"\nPart: "${item.part}"\nQuote: "${item.quote}"`)
+    .join("\n\n");
+}
+
+/**
+ * The judge's answer, read: the items it said "yes" to. null when the answer is not the JSON
+ * asked for, or leaves an item out (then nothing it said is used).
+ */
+export function readJudgeAnswer(text: string, items: PartToJudge[]): Set<number> | null {
+  let parsed: any;
+  try {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    parsed = JSON.parse(start >= 0 && end > start ? text.slice(start, end + 1) : text);
+  } catch {
+    return null;
+  }
+  const answers = Array.isArray(parsed?.answers) ? parsed.answers : null;
+  if (!answers) return null;
+  const yes = new Set<number>();
+  const seen = new Set<number>();
+  for (const a of answers) {
+    const n = Number(a?.n);
+    if (!Number.isInteger(n)) continue;
+    seen.add(n);
+    if (typeof a?.states === "string" && a.states.trim().toLowerCase() === "yes") yes.add(n);
+  }
+  return items.every((item) => seen.has(item.n)) ? yes : null;
+}
+
+export type JudgeOutcome = { kind: "answered"; yes: Set<number>; who: string } | { kind: "failed"; why: string; who: string | null };
+
+export interface BackupCheckResult {
+  tier: string;
+  model: string;
+  judge: string | null;
+  // Every claim checked, in order, and whether it passed
+  claims: Array<{ id: string; text: string; parts: number; ok: boolean; why: string | null }>;
+  // Whether every claim checked passed: the overall Supported may stand only then
+  allOk: boolean;
+}
+
+/**
+ * The result, from the checks in code and the judge's answer (null when no judge was called). A
+ * claim passes when it has at least one part, every part listed for it passed (its quote is in
+ * its source and the judge said it states the part), and every element of the claim (see
+ * claimElements) is in a part that passed. A part listed under another claim that passed shows
+ * an element too: its quote states it.
+ */
+export function finishCheck(tier: string, model: string, prepared: PreparedCheck, judge: JudgeOutcome | null): BackupCheckResult {
+  const { claims } = prepared;
+  const tooMany = prepared.toJudge.length > MAX_JUDGED_PARTS;
+  const partFailure = (row: PreparedCheck["parts"][number]): string | null => {
+    if (row.failed) return row.failed;
+    if (tooMany) return `${prepared.toJudge.length} parts are more than the ${MAX_JUDGED_PARTS} one judge call checks`;
+    if (!judge) return "the judge was not asked";
+    if (judge.kind === "failed") return `the judge call failed (${judge.why})`;
+    return row.judged !== null && judge.yes.has(row.judged) ? null : `the judge said the quote does not state part "${row.part.part}"`;
+  };
+  const failures = prepared.parts.map(partFailure);
+  const passedParts = prepared.parts.filter((_row, i) => failures[i] === null).map((row) => row.part.part);
+  const rows = claims.map((claim) => {
+    const owned = prepared.parts.map((row, i) => ({ row, why: failures[i] })).filter(({ row }) => row.owners.includes(claim.id));
+    const missing = claimElements(claim.text).filter((e) => !passedParts.some((p) => e.covers(p)));
+    const why =
+      owned.length === 0
+        ? "no part was listed with a quote"
+        : owned.find((o) => o.why !== null)?.why ??
+          (missing.length > 0
+            ? `no part shown by a quote states its ${missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ")}`
+            : null);
+    return { id: claim.id, text: claim.text, parts: owned.length, ok: why === null, why };
+  });
+  return { tier, model, judge: judge?.who ?? null, claims: rows, allOk: rows.every((r) => r.ok) };
+}
+
+/**
+ * The claims a backup answer rates "Supported": the overall claim, each atomic claim and each
+ * video claim. `videoClaimText` gives a video claim's text by its id.
+ */
+export function supportedClaims(parsed: any, overallText: string, videoClaimText: (id: string) => string | null): CheckedClaim[] {
+  const claims: CheckedClaim[] = [];
+  if (parsed?.overall_verdict?.verdict_label === "Supported" && overallText.trim()) claims.push({ id: OVERALL_CLAIM_ID, text: overallText });
+  (Array.isArray(parsed?.atomic_claims) ? parsed.atomic_claims : []).forEach((a: any, i: number) => {
+    if (a?.verdict !== "Supported" || typeof a?.claim_text !== "string" || !a.claim_text.trim()) return;
+    claims.push({ id: typeof a.claim_id === "string" && a.claim_id.trim() ? a.claim_id.trim() : `c${i + 1}`, text: a.claim_text });
+  });
+  for (const v of Array.isArray(parsed?.video_claims) ? parsed.video_claims : []) {
+    if (v?.verdict !== "Supported" || typeof v?.claim_id !== "string") continue;
+    const id = v.claim_id.trim().toUpperCase();
+    const text = videoClaimText(id);
+    if (text) claims.push({ id, text });
+  }
+  return claims;
+}
+
+/**
+ * The answer with each claim that failed made Unverified: an atomic claim or a video claim gets
+ * the verdict "Unverified" and the notice before its reasoning. The overall verdict is left to
+ * the response's rules (see server.ts), which show the notice as the reason it changed.
+ */
+export function applyToAnswer(parsed: any, result: BackupCheckResult): void {
+  const failed = new Set(result.claims.filter((c) => !c.ok).map((c) => c.id.toLowerCase()));
+  const mark = (entry: any) => {
+    entry.verdict = "Unverified";
+    entry.reasoning = `${BACKUP_PARTS_NOTICE}${typeof entry.reasoning === "string" && entry.reasoning.trim() ? ` ${entry.reasoning.trim()}` : ""}`;
+  };
+  (Array.isArray(parsed?.atomic_claims) ? parsed.atomic_claims : []).forEach((a: any, i: number) => {
+    const id = (typeof a?.claim_id === "string" && a.claim_id.trim() ? a.claim_id.trim() : `c${i + 1}`).toLowerCase();
+    if (a?.verdict === "Supported" && failed.has(id)) mark(a);
+  });
+  for (const v of Array.isArray(parsed?.video_claims) ? parsed.video_claims : []) {
+    if (v?.verdict === "Supported" && typeof v?.claim_id === "string" && failed.has(v.claim_id.trim().toLowerCase())) mark(v);
+  }
+}
+
+/** The log line for one claim checked */
+export function describeCheck(result: BackupCheckResult, row: BackupCheckResult["claims"][number]): string {
+  return (
+    `[Backup check] ${result.tier} | ${result.model} | ${row.id} "${row.text.replace(/\s+/g, " ").slice(0, 80)}" | parts ${row.parts} | ` +
+    `${row.ok ? `passed${result.judge ? ` (judge ${result.judge})` : ""}` : `failed: ${row.why}`}`
+  );
+}
