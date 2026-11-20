@@ -1,0 +1,128 @@
+// Tests for fact-check discovery for media and the same-clip rule. Run with: npm test
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  LOW_SCORE_NOTE,
+  aboutThisEvent,
+  mediaFactCheckQuery,
+  mediaFactCheckRating,
+  sameClipRule,
+  sameClipTie,
+  sameClipWarning,
+  withLowScoreNote,
+  type MediaFactCheck,
+} from "./mediaFactCheck";
+import { FACT_CHECK_DOMAINS, classifySourceType } from "./sourceType";
+
+test("the fact-checkers' list has the sites that rate viral media", () => {
+  for (const domain of [
+    "factcheck.afp.com", "leadstories.com", "snopes.com", "politifact.com", "factcheck.org", "boomlive.in",
+    "altnews.in", "factly.in", "newschecker.in", "vishvasnews.com", "factcheck.pib.gov.in",
+  ]) {
+    assert.ok(FACT_CHECK_DOMAINS.includes(domain), domain);
+    assert.equal(classifySourceType(`https://${domain}/some-check`), "fact-checker");
+  }
+});
+
+test("the query is the event in a few words, the media's noun and the rating words", () => {
+  assert.equal(
+    mediaFactCheckQuery("Riverton harbour crane collapse during storm", "video"),
+    "Riverton harbour crane collapse during storm video AI-generated OR fake OR old OR misleading"
+  );
+  // At most eight words of the event, without links, hashtags or handles
+  assert.equal(
+    mediaFactCheckQuery("#Breaking one two three four five six seven eight nine @someone https://example.com/x", "photo"),
+    "one two three four five six seven eight photo AI-generated OR fake OR old OR misleading"
+  );
+  // Oddities seen in the media put "AI-generated" first, outside the list
+  assert.equal(mediaFactCheckQuery("Crane collapse", "video", ["the same man appears twice"]), "Crane collapse video AI-generated fake OR old OR misleading");
+  assert.equal(mediaFactCheckQuery("Crane collapse", "video", ["  "]), "Crane collapse video AI-generated OR fake OR old OR misleading");
+  assert.equal(mediaFactCheckQuery("   ", "video"), null);
+});
+
+test("a fact-checker's rating of the media is read from its words, the most telling first", () => {
+  assert.equal(mediaFactCheckRating("Fact Check: Viral video of flooded runway is AI-generated"), "AI-generated");
+  assert.equal(mediaFactCheckRating("This clip was made with AI and is fake"), "AI-generated");
+  assert.equal(mediaFactCheckRating("Old video falsely shared as recent storm"), "old");
+  assert.equal(mediaFactCheckRating("Misleading claim about the bridge"), "misleading");
+  assert.equal(mediaFactCheckRating("Fake letter attributed to the mayor"), "fake");
+  assert.equal(mediaFactCheckRating("What we know about the storm"), null);
+});
+
+test("a fact-check is tied to the post when it names the post, its ID or account, or Lens matched its site", () => {
+  const post = { url: "https://x.com/someone/status/1234567890123", postId: "1234567890123", handle: "someone_here" };
+  const page = (text: string, url = "https://factcheck.example-checker.org/a") => ({ url, text });
+  assert.equal(sameClipTie(page("A post at https://x.com/someone/status/1234567890123 shared it"), post, []), "names_post");
+  assert.equal(sameClipTie(page("The account @someone_here posted the clip"), post, []), "names_post");
+  assert.equal(sameClipTie(page("A clip shared widely online"), post, ["https://factcheck.example-checker.org/other-page"]), "lens_match");
+  // A Lens match on another site, even another of the same publisher's, does not tie it
+  assert.equal(sameClipTie(page("A clip shared widely online"), post, ["https://www.example-checker.org/x", "https://news.example.com/y"]), null);
+  assert.equal(sameClipTie(page("A clip shared widely online"), post, []), null);
+});
+
+test("a page dated well before the post is about an earlier event", () => {
+  assert.equal(aboutThisEvent({ aboutEvent: true, pageDay: "2023-04-01", postDay: "2026-11-16" }), false);
+  assert.equal(aboutThisEvent({ aboutEvent: true, pageDay: "2026-11-15", postDay: "2026-11-16" }), true);
+  assert.equal(aboutThisEvent({ aboutEvent: true, pageDay: null, postDay: "2026-11-16" }), true);
+  assert.equal(aboutThisEvent({ aboutEvent: false, pageDay: "2026-11-15", postDay: "2026-11-16" }), false);
+});
+
+const check = (over: Partial<MediaFactCheck> = {}): MediaFactCheck => ({
+  url: "https://factcheck.example-checker.org/a",
+  title: "Viral clip is AI-generated",
+  publisher: "example-checker.org",
+  rating: "AI-generated",
+  tie: null,
+  number: 4,
+  ...over,
+});
+
+test("an untied fact-check of matching media keeps the verdict from Supported, with the warning", () => {
+  const rule = sameClipRule("Supported", [check()], [], "video");
+  assert.equal(rule.label, "Unverified");
+  assert.equal(rule.warning?.text, "Fact-checkers rated a video matching this description as AI-generated. It is not confirmed to be this same clip.");
+  assert.equal(rule.warning?.links[0].url, "https://factcheck.example-checker.org/a");
+  // Already Unverified: unchanged, and the warning is still shown
+  const unverified = sameClipRule("Unverified", [check()], [], "video");
+  assert.equal(unverified.label, null);
+  assert.ok(unverified.warning);
+});
+
+test("an untied fact-check cannot by itself make the verdict Misleading or Contradicted", () => {
+  for (const label of ["Misleading", "Contradicted"]) {
+    assert.equal(sameClipRule(label, [check()], [{ number: 4, social: false }], "video").label, "Unverified");
+    // Social media refuting beside it changes nothing
+    assert.equal(sameClipRule(label, [check()], [{ number: 4, social: false }, { number: 1, social: true }], "video").label, "Unverified");
+    // Another source that refutes carries the verdict
+    assert.equal(sameClipRule(label, [check()], [{ number: 4, social: false }, { number: 2, social: false }], "video").label, null);
+  }
+});
+
+test("a fact-check that names the post, or that Lens matched, may carry Misleading or Contradicted", () => {
+  for (const tie of ["names_post", "lens_match"] as const) {
+    const rule = sameClipRule("Contradicted", [check({ tie })], [{ number: 4, social: false }], "video");
+    assert.equal(rule.label, null);
+    assert.equal(rule.warning, null);
+    // But never Supported against it
+    assert.equal(sameClipRule("Supported", [check({ tie })], [], "video").label, "Unverified");
+  }
+});
+
+test("a fact-checker's page that gives the media no rating leaves the verdict alone", () => {
+  const rule = sameClipRule("Supported", [check({ rating: null })], [], "video");
+  assert.deepEqual(rule, { label: null, reason: null, warning: null });
+  assert.equal(sameClipWarning("old", "photo"), "Fact-checkers rated a photo matching this description as old. It is not confirmed to be this same clip.");
+});
+
+test("each key finding with a low detector score says a low score does not show the media is real", () => {
+  const points = ["Sightengine's AI-generated score was 0%, an automated signal, not proof [1].", "The event was reported [2]."];
+  assert.deepEqual(withLowScoreNote(points, [0, 2], 40), [`Sightengine's AI-generated score was 0%, an automated signal, not proof [1]; ${LOW_SCORE_NOTE}.`, "The event was reported [2]."]);
+  // A score that is not low, or no score measured, leaves the lines as they are
+  assert.deepEqual(withLowScoreNote(points, [0, 75], 40), points);
+  assert.deepEqual(withLowScoreNote(points, [null, null], 40), points);
+  assert.deepEqual(withLowScoreNote(points, [], 40), points);
+  // Not added twice
+  const once = withLowScoreNote(points, [1], 40);
+  assert.deepEqual(withLowScoreNote(once, [1], 40), once);
+});

@@ -11,7 +11,7 @@ import os from "os";
 import exifr from "exifr";
 import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
-import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, visualSignalStatus } from "./src/lib/sensorLabels";
+import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, SIGNAL_MEDIUM, visualSignalStatus } from "./src/lib/sensorLabels";
 import { createCooldowns } from "./server/cooldowns";
 import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
@@ -133,8 +133,18 @@ import {
   type JudgeOutcome,
   type PartToJudge,
 } from "./server/backupCheck";
+import {
+  MEDIA_FACT_CHECK_MAX_ADDED,
+  aboutThisEvent,
+  mediaFactCheckQuery,
+  mediaFactCheckRating,
+  sameClipRule,
+  sameClipTie,
+  withLowScoreNote,
+  type MediaFactCheck,
+} from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
-import { isXPostImageUrl, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
+import { isXPostImageUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1365,6 +1375,7 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Pro
       ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
       matches: matches.length,
       earliest,
+      pages: matches.slice(0, LENS_PAGES_KEPT).map((m) => ({ link: m.link, source: m.source, title: m.title })),
     };
     searchCache.set(cacheKey, result);
     console.log(
@@ -1530,6 +1541,33 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
   console.log(
     `[Search] Caption search returned ${results.length} fact-checker result(s) for "${clipText(query, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`
   );
+  return results;
+}
+
+/**
+ * Tavily search limited to the fact-checkers' sites in server/sourceType.ts, for a claim that
+ * rests on media: the event, the media's noun and the words fact-checkers rate media with (see
+ * server/mediaFactCheck.ts). One credit, through the cache and the tape like any Tavily search,
+ * and not run once this month's Tavily searches reach the limit for media checks. An empty list
+ * when there is no key, the limit is reached, or the call fails.
+ */
+async function runTavilyMediaFactCheckSearch(query: string, noun: string, timeoutMs: number): Promise<any[]> {
+  if (!tavilyPool.hasKeys()) return [];
+  const refused = searchQuota.usedUp("Tavily") ?? videoSearchesRefused(noun);
+  if (refused) {
+    console.warn(`[Search] No fact-checkers' sites search for the ${noun}: ${refused}`);
+    return [];
+  }
+  const startedAt = Date.now();
+  const outcome = await runTavilySearch(query, TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
+    includeDomains: FACT_CHECK_DOMAINS,
+  });
+  if (outcome.error && outcome.results.length === 0) {
+    console.warn(`[Search] Fact-checkers' sites search for the ${noun} failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+    return [];
+  }
+  const results = mergeSearchResults(outcome.results, [], outcome.results.length);
+  console.log(`[Search] Fact-checkers' sites search for the ${noun} returned ${results.length} result(s) for "${clipText(query, 100)}": ${results.map((r) => r.url).join(" | ") || "none"}`);
   return results;
 }
 
@@ -4031,6 +4069,13 @@ interface ResponseExtras {
   mediaIsVideo?: boolean;
   // Display name of the model that produced `data`; omitted when no model answered
   answeredBy?: string;
+  // The fact-checks of matching media the fact-checkers' sites search added, with their ties to
+  // this post (see server/mediaFactCheck.ts), and the media's noun
+  mediaFactChecks?: Array<Omit<MediaFactCheck, "number">>;
+  mediaFactCheckNoun?: "video" | "photo";
+  // Fact-checkers' pages that search found about a different or earlier event: listed under
+  // "Other fact-checks" only
+  otherMediaFactChecks?: PublishedFactCheck[];
   // For a backup tier's answer: whether its Supported claims were shown part by part by quoted
   // sources (see server/backupCheck.ts); omitted for Gemini, and when nothing was Supported
   backupCheck?: BackupCheckResult | null;
@@ -4634,6 +4679,31 @@ function formatVerificationResponse(
   }
   delete data.media_tied_by;
 
+  // Same-clip rule: a fact-check of matching media found by the fact-checkers' sites search
+  // moves the verdict to Misleading or Contradicted only when it names this post or Lens matched
+  // the post's picture to its site; otherwise it keeps the verdict from being Supported, and the
+  // report says the clip it rated is not confirmed to be this one (see sameClipRule)
+  let sameClipWarningOut: ReturnType<typeof sameClipRule>["warning"] = null;
+  if (extras.answeredBy && !mediaCheckOnly && (extras.mediaFactChecks ?? []).length > 0) {
+    const citations = extras.evidenceGiven?.citations ?? [];
+    const checks: MediaFactCheck[] = (extras.mediaFactChecks ?? []).map((fc) => ({ ...fc, number: citations.find((c) => urlKey(c.url) === urlKey(fc.url))?.number ?? null }));
+    const stances = (Array.isArray(data.sources) ? data.sources : [])
+      .map((e: any) => ({ n: Number(String(e?.n ?? e?.number ?? "").replace(/[^\d]/g, "")), stance: typeof e?.stance === "string" ? e.stance.trim().toLowerCase() : "" }))
+      .filter((e: { n: number }) => Number.isInteger(e.n) && e.n > 0);
+    const refutingNumbers = stances.some((e: { stance: string }) => e.stance) ? stances.filter((e: { stance: string }) => e.stance === "refutes").map((e: { n: number }) => e.n) : [...citedSourceNumbers(data)];
+    const refuting = refutingNumbers.map((n: number) => ({ number: n, social: citations.find((c) => c.number === n)?.source_type === "social media" }));
+    const rule = sameClipRule(reportedVerdict.verdict_label, checks, refuting, extras.mediaFactCheckNoun ?? "video");
+    sameClipWarningOut = rule.warning;
+    if (rule.label && rule.reason) {
+      const original = reportedVerdict.verdict_label;
+      verdictAdjustment = { original_verdict: verdictAdjustment?.original_verdict ?? original, reason: rule.reason };
+      reportedVerdict.verdict_label = rule.label;
+      console.warn(`[Evidence] Verdict changed from ${original} to ${rule.label}: ${rule.reason}`);
+    } else if (rule.warning) {
+      console.log(`[Evidence] Same-clip warning shown: ${rule.warning.text}`);
+    }
+  }
+
   // Investigative findings breakdown, falling back to the model's own verdict fields
   const ifb = data.investigative_findings_breakdown || {};
   const reportedFindings = {
@@ -4650,9 +4720,11 @@ function formatVerificationResponse(
   const keyPoints = Array.isArray(data.key_points)
     ? data.key_points.filter((k: unknown) => typeof k === "string" && k.trim())
     : [];
+  // A detector's low score is no sign the media is real: each key finding reporting one says so
+  const visualScores = forensicsTelemetry?.visual?.checked ? [forensicsTelemetry.visual.ai_generated_score, forensicsTelemetry.visual.deepfake_score] : [];
   data.key_points =
     keyPoints.length > 0
-      ? keyPoints
+      ? withLowScoreNote(keyPoints, visualScores, SIGNAL_MEDIUM)
       : [
           reportedVerdict.what_is_confirmed,
           reportedVerdict.what_is_disputed_or_needs_context,
@@ -4993,12 +5065,16 @@ function formatVerificationResponse(
   // Fact-checks are numbered after the search results in the model's prompt
   const factChecksShownToModel = extras.evidenceGiven?.fact_checks ?? 0;
   const firstFactCheckNumber = (extras.evidenceGiven?.search_results ?? 0) + 1;
-  const publishedFactChecks = factCheckLookup.items.map((fc, i) => ({
-    ...fc,
-    source_type: classifySourceType(fc.url, true),
-    addresses_claim:
-      modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(firstFactCheckNumber + i) : null,
-  }));
+  const publishedFactChecks = [
+    ...factCheckLookup.items.map((fc, i) => ({
+      ...fc,
+      source_type: classifySourceType(fc.url, true),
+      addresses_claim:
+        modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(firstFactCheckNumber + i) : null,
+    })),
+    // Fact-checkers' pages about a different or earlier event, from the media search: never sources
+    ...(extras.otherMediaFactChecks ?? []).map((fc) => ({ ...fc, source_type: classifySourceType(fc.url, true), addresses_claim: false, found_by: "media_fact_check_search" })),
+  ];
   delete data.relevant_fact_checks;
 
   return {
@@ -5010,6 +5086,9 @@ function formatVerificationResponse(
     fallback_reason: extras.isFallback ? extras.fallbackReason ?? null : null,
     // Set when the server changed the model's verdict because it broke the evidence rule
     verdict_adjustment: verdictAdjustment,
+    // Set when fact-checkers rated media matching this post's, and none is tied to this post
+    // (see server/mediaFactCheck.ts): the warning, with the fact-checks' links
+    same_clip_warning: sameClipWarningOut,
     // true when the overall verdict follows the media's own claims (no text was sent, or the
     // post's text is only an opinion; see verdictRestsOnVideoClaims)
     verdict_from_media_claims: verdictFromVideo || undefined,
@@ -6001,8 +6080,11 @@ const VISUAL_NOTES_MAX_OTHER_TEXT = 5;
 const VISUAL_NOTES_TEXT_MAX_CHARS = 100;
 const VISUAL_NOTES_SUBJECT_MAX_CHARS = 150;
 const VISUAL_NOTES_MAX_OBJECTS = 8;
+// Visible irregularities in the media (see "oddities" in VISUAL_NOTES_INSTRUCTION): a search clue
+// for the fact-checkers' sites search only, never shown as a finding and never given to a verdict
+const VISUAL_NOTES_MAX_ODDITIES = 4;
 const VISUAL_NOTES_INSTRUCTION = `You list what is visible in still images from a social media post: the post's image, or frames cut from its video. A search step uses your notes as clues. Reply with one JSON object and nothing else, in this form:
-{"place": "<kind of place>", "subject": "<subject line or headline>", "names": ["<name>"], "dates": ["<date>"], "other_text": ["<text>"], "objects": ["<object>"]}
+{"place": "<kind of place>", "subject": "<subject line or headline>", "names": ["<name>"], "dates": ["<date>"], "other_text": ["<text>"], "objects": ["<object>"], "oddities": ["<oddity>"]}
 
 Describe only what can be seen. Do not say what is happening or what happened, who anyone is, why, or where in the world this is. If you cannot tell something from the images, leave it out.
 "place": the kind of place in a few words, for example "bus stop", "hospital ward", "street market", "railway platform", "office corridor". "" when it cannot be told.
@@ -6011,7 +6093,8 @@ Describe only what can be seen. Do not say what is happening or what happened, w
 "dates": the dates written in the images, each exactly as written. At most ${VISUAL_NOTES_MAX_DATES}.
 "other_text": any other readable text that names or describes something, such as a sign, a caption or a letterhead, at most ${VISUAL_NOTES_MAX_OTHER_TEXT} entries. Do not repeat what is in the other fields.
 Every text is copied exactly as written, in its own script and spelling: do not translate, correct or complete it, and leave out text you cannot read clearly. Each entry is at most ${VISUAL_NOTES_TEXT_MAX_CHARS} characters: do not copy long passages. In no field copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
-"objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.`;
+"objects": up to ${VISUAL_NOTES_MAX_OBJECTS} notable objects, each in a few words, for example "metal barricade", "fire extinguisher", "stack of chairs". No people's names, and nothing about events.
+"oddities": up to ${VISUAL_NOTES_MAX_ODDITIES} visible irregularities only, each in a few words: the same person appearing twice, bodies or objects merged into each other, garbled, misspelt or misplaced text, signage that could not exist. Nothing you only suspect, and no judgement of whether the images are real. [] when you see none.`;
 
 // Added to the instruction when frames cut at the video's claims are among the images
 const VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION = `
@@ -6070,6 +6153,9 @@ export interface VisualNotes {
   // Other readable text
   other_text: string[];
   objects: string[];
+  // Visible irregularities (duplicated people, merged bodies, garbled text, impossible signage):
+  // a clue for the fact-checkers' sites search only (see mediaFactCheckQuery), never a finding
+  oddities: string[];
   // Token use as the provider reported it; null when it reported none or no call was made
   tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
   seconds: number | null;
@@ -6119,6 +6205,7 @@ function emptyNotes(media: VisualNotes["media"], model: string, provider: Visual
     dates: [],
     other_text: [],
     objects: [],
+    oddities: [],
     tokens: null,
     seconds: null,
     error: null,
@@ -6149,6 +6236,7 @@ function readNotesAnswer(notes: VisualNotes, text: string, claimFrameIds: string
   notes.dates = list(parsed.dates, 40, VISUAL_NOTES_MAX_DATES);
   notes.other_text = list(parsed.other_text, VISUAL_NOTES_TEXT_MAX_CHARS, VISUAL_NOTES_MAX_OTHER_TEXT);
   notes.objects = list(parsed.objects, 60, VISUAL_NOTES_MAX_OBJECTS);
+  notes.oddities = list(parsed.oddities, 80, VISUAL_NOTES_MAX_ODDITIES);
   // The text on each claim frame, through the same filter
   notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
   if (notes.media === "uploaded_image") notes.text_lines = readImageTextLines(parsed.text_lines);
@@ -6401,7 +6489,7 @@ function describeVisualNotes(notes: VisualNotes): string {
   const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
   return (
     `subject: ${notes.subject ? `"${notes.subject}"` : "none"} | names: ${quoted(notes.names)} | dates: ${quoted(notes.dates)} | ` +
-    `place: ${notes.place ? `"${notes.place}"` : "none"} | other text: ${quoted(notes.other_text)} | objects: ${notes.objects.join(", ") || "none"} ` +
+    `place: ${notes.place ? `"${notes.place}"` : "none"} | other text: ${quoted(notes.other_text)} | objects: ${notes.objects.join(", ") || "none"} | oddities: ${(notes.oddities ?? []).join(", ") || "none"} ` +
     (notes.claim_frames.length > 0
       ? `| claim frames: ${notes.claim_frames
           .map((f) => `${f.id}: headline ${f.headline ? `"${f.headline}"` : "none"}, outlet ${f.outlet ? `"${f.outlet}"` : "none"}, date ${f.date ? `"${f.date}"` : "none"}, slide ${f.slide_text ? `"${clipText(f.slide_text, 80)}"` : "none"}`)
@@ -6982,6 +7070,18 @@ async function verifyClaimCascade(
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
   const captionQuery = captionText && searchNow && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
+  // A claim that rests on media (a social post's video or image, or an upload sent with a claim)
+  // is also looked up on the fact-checkers' sites by the event and the words fact-checkers rate
+  // media with (see server/mediaFactCheck.ts). The visual notes' oddities are a clue for it only.
+  const mediaFactCheckNoun: "video" | "photo" = unfurled?.isVideo || isUploadedVideo ? "video" : "photo";
+  const claimRestsOnMedia =
+    (isSocialPost && Boolean(unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0))) || (Boolean(mediaBuffer) && !isUploadedAudio && Boolean(userText));
+  const mediaFactCheckEvent = writtenQuery?.neutralQuery ?? writtenQuery?.query ?? (hindiClaim ? null : evidenceQuery);
+  const mediaFactCheckSearch =
+    claimRestsOnMedia && searchNow && tavilyPool.hasKeys() && writtenQuery?.opinionOnly !== true && mediaFactCheckEvent && !isMostlyDevanagari(mediaFactCheckEvent)
+      ? mediaFactCheckQuery(mediaFactCheckEvent.replace(/\s+fact check$/i, ""), mediaFactCheckNoun, visualNotes?.oddities ?? [])
+      : null;
+  if (mediaFactCheckSearch) searchQueries.push(`${mediaFactCheckSearch} [fact-checker sites, media]`);
   // The searches the video's claims add run next to the main ones (see runVideoSearches)
   const postDay = isoDay(unfurled?.publishedDate);
   const noVideoSearch = { sources: [] as any[], factChecks: [] as Array<PublishedFactCheck & { video_claims: string[] }> };
@@ -6990,7 +7090,7 @@ async function verifyClaimCascade(
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
       return noVideoSearch;
     }) : Promise.resolve(noVideoSearch);
-  const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup] = await Promise.all([
+  const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup, mediaFactCheckResults] = await Promise.all([
     searchNow
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
@@ -7015,6 +7115,9 @@ async function verifyClaimCascade(
         : [],
       Math.min(FACTCHECK_TIMEOUT_MS, deadline - Date.now())
     ),
+    mediaFactCheckSearch
+      ? runTavilyMediaFactCheckSearch(mediaFactCheckSearch, mediaFactCheckNoun, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-fm` })))
+      : Promise.resolve([] as any[]),
   ]);
 
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
@@ -7203,10 +7306,49 @@ async function verifyClaimCascade(
     Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
     isSameSource
   );
+  // Then the fact-checkers' pages the media search found that no other search did: those about
+  // this post's event (they quote the post or pass the relevance check, and are not dated well
+  // before the post) on top, at most MEDIA_FACT_CHECK_MAX_ADDED; the others are about a different
+  // or earlier event and are listed only under "Other fact-checks", never as sources
+  const listedSoFar = [...assembled.kept, ...assembled.added, ...captionAdded];
+  const mediaFactCheckNew = mediaFactCheckResults.filter(notAFactCheck).filter((r: any) => !listedSoFar.some((s) => isSameSource(s, r)));
+  const aboutHere = (r: any) =>
+    aboutThisEvent({
+      aboutEvent: (Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string)) || aboutEvent(r),
+      pageDay: isoDay(r.date),
+      postDay,
+    });
+  const mediaFactCheckAdded = addOnTop(
+    listedSoFar,
+    mediaFactCheckNew.filter(aboutHere),
+    Math.max(0, Math.min(MEDIA_FACT_CHECK_MAX_ADDED, MAX_SOURCES_IN_ALL - listedSoFar.length)),
+    isSameSource
+  ).map((r: any) => ({ ...r, media_fact_check: true }));
+  const otherMediaFactChecks: PublishedFactCheck[] = mediaFactCheckNew
+    .filter((r: any) => !mediaFactCheckAdded.some((a: any) => isSameSource(a, r)))
+    .map((r: any) => ({
+      publisher: r.publisher ?? null,
+      publisher_site: r.domain ?? null,
+      title: r.title ?? null,
+      url: r.url,
+      textual_rating: mediaFactCheckRating(`${r.title ?? ""} ${r.snippet ?? ""}`),
+      review_date: r.date ?? null,
+      claim_text: null,
+      claimant: null,
+      claim_date: null,
+      language: null,
+    }));
+  if (mediaFactCheckResults.length > 0) {
+    console.log(
+      `[Search] Fact-checkers' sites search for the ${mediaFactCheckNoun}: ${mediaFactCheckResults.length} result(s), ${mediaFactCheckAdded.length} about this event added as sources` +
+        `${mediaFactCheckAdded.length > 0 ? ` (${mediaFactCheckAdded.map((r: any) => r.url).join(" | ")})` : ""}, ` +
+        `${otherMediaFactChecks.length} listed only under "Other fact-checks"${otherMediaFactChecks.length > 0 ? ` (${otherMediaFactChecks.map((r) => r.url).join(" | ")})` : ""}.`
+    );
+  }
   // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
-  // the mainstream fallback and of the caption search
+  // the mainstream fallback, the caption search and the media search
   const keptSources = assembled.kept;
-  const addedSources = [...assembled.added, ...captionAdded];
+  const addedSources = [...assembled.added, ...captionAdded, ...mediaFactCheckAdded];
   // Then what the video's searches found, on top as well. A result already listed is not added
   // twice: the listed source is tagged with the video claim instead.
   const videoSearch = await videoSearchWork;
@@ -7235,7 +7377,7 @@ async function verifyClaimCascade(
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
-      return id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
+      return id.endsWith("-fm") ? "fact-checkers' sites search for the media" : id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
     };
     const describe = (r: any, i: number) =>
       `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${relevance && passesRelevance?.(r) ? ", relevant" : ""}${quotesPost(r) ? ", quotes the post" : ""})`;
@@ -7743,6 +7885,23 @@ async function verifyClaimCascade(
     );
   };
 
+  // The fact-checks the media search added, each with how it is tied to this post, if it is (see
+  // sameClipTie: it names the post, or Lens matched the post's picture to a page on its site)
+  const lensMatchLinks = (reverseImage?.pages ?? []).map((p) => p.link);
+  const mediaFactChecks: Array<Omit<MediaFactCheck, "number">> = mediaFactCheckAdded.map((r: any) => {
+    const text = `${r.title ?? ""} ${r.snippet ?? ""} ${r.page_excerpt ?? ""}`;
+    return {
+      url: r.url,
+      title: r.title ?? null,
+      publisher: r.publisher ?? null,
+      rating: mediaFactCheckRating(text),
+      tie: sameClipTie({ url: r.url, text, page_media_ids: r.page_media_ids }, { url: unfurled?.canonicalUrl ?? null, postId: ownPostId, handle: unfurled?.authorHandle ?? null }, lensMatchLinks),
+    };
+  });
+  for (const fc of mediaFactChecks) {
+    console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : fc.tie === "lens_match" ? "Lens matched the post's picture to its site" : "not tied to this post"}.`);
+  }
+
   // What every response for this request reports, whichever tier answers
   const requestExtras = {
     claimText: cleanClaim,
@@ -7761,6 +7920,9 @@ async function verifyClaimCascade(
     visualNotes,
     videoSpeech,
     reverseImage,
+    mediaFactChecks,
+    mediaFactCheckNoun,
+    otherMediaFactChecks,
     // An uploaded video sent with a claim presents the video as the post's media does
     postPresentsMedia: (isSocialPost && postHasMedia) || (isUploadedVideo && Boolean(userText)),
     // Who speaks in a video is checked for linked and uploaded videos alike

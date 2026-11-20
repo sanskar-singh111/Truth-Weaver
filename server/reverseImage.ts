@@ -25,14 +25,21 @@ export interface ReverseImageResult {
   matches: number;
   // The match with the earliest date; null when none is dated
   earliest: LensMatch | null;
+  // The pages of the first LENS_PAGES_KEPT matches, in Lens's order, for the checks that ask
+  // whether the picture is on a given site (see server/mediaFactCheck.ts); absent in results
+  // saved before they were kept
+  pages?: Array<{ link: string; source: string | null; title: string | null }>;
   note: string;
 }
+
+// Matches whose pages are kept on a result
+export const LENS_PAGES_KEPT = 20;
 
 export const REVERSE_IMAGE_NOTE =
   "A search result, not proof: Google Lens shows where the same image appears and the date its page gives, often only roughly. An earlier match suggests the image is older than the post, but a page's date can be wrong or later edited.";
 
 export function reverseImageResult(status: ReverseImageResult["status"], reason: string | null, imageUrl: string | null): ReverseImageResult {
-  return { status, reason, engine: "SerpAPI google_lens (exact_matches)", image_url: imageUrl, matches: 0, earliest: null, note: REVERSE_IMAGE_NOTE };
+  return { status, reason, engine: "SerpAPI google_lens (exact_matches)", image_url: imageUrl, matches: 0, earliest: null, pages: [], note: REVERSE_IMAGE_NOTE };
 }
 
 /** True for an X post's own image address (pbs.twimg.com/media/...), the only kind searched */

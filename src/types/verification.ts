@@ -255,6 +255,8 @@ export interface VisualNotes {
   // Results saved before the notes were split into the fields above
   visible_text?: Array<{ text: string; language: string | null; on: string | null }>;
   objects: string[];
+  // Visible irregularities: a clue for the fact-checkers' sites search only, never a finding
+  oddities?: string[];
   tokens: { prompt: number | null; output: number | null; thinking: number | null } | null;
   seconds: number | null;
   error: string | null;
@@ -284,6 +286,8 @@ export interface ReverseImage {
   matches: number;
   // The exact match with the earliest date; `approximate` for a date Google gives as "2 years ago"
   earliest: { title: string | null; link: string; source: string | null; date_text: string | null; date: string | null; approximate: boolean } | null;
+  // The first matches' pages; absent in results saved before they were kept
+  pages?: Array<{ link: string; source: string | null; title: string | null }>;
   note: string;
 }
 
@@ -415,6 +419,9 @@ export interface PublishedFactCheck {
   // null or missing: no model judged it.
   addresses_claim?: boolean | null;
   source_type?: SourceType;
+  // "media_fact_check_search": a fact-checker's page about a different or earlier event, found by
+  // the search of fact-checkers' sites for the post's media; never a source
+  found_by?: string;
 }
 
 // One numbered source as it was shown to the answering model. The model's text cites these
@@ -449,6 +456,9 @@ export interface VerificationResult {
   // Set when the server changed the model's verdict to Unverified because the answer cited
   // no source other than social media
   verdict_adjustment?: { original_verdict: string; reason: string } | null;
+  // Fact-checkers rated media matching this post's, and none names this post or was matched to
+  // it by Google Lens (server/mediaFactCheck.ts); null or absent otherwise
+  same_clip_warning?: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string }> } | null;
   // true when the request had media but no claim text. There was nothing to verify, so the
   // result is a media check (sensor readings and file facts) and not a verdict.
   media_check_only?: boolean;

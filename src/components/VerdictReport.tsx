@@ -925,6 +925,29 @@ Takeaway: ${ov.takeaway}`;
         </div>
       )}
 
+      {/* Fact-checkers rated media matching this post's, and none is tied to this post */}
+      {result.same_clip_warning && !mediaCheck && (
+        <div
+          id="same-clip-warning"
+          className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <div className="space-y-1.5 min-w-0">
+            <p className="leading-relaxed font-semibold">{result.same_clip_warning.text}</p>
+            <ul className="space-y-1">
+              {result.same_clip_warning.links.map((link, i) => (
+                <li key={i} className="break-words">
+                  <a href={link.url} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
+                    {link.title || link.url}
+                  </a>
+                  {link.publisher ? ` (${link.publisher}, rated ${link.rating})` : ` (rated ${link.rating})`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {/* Ingested Media & Social / Source Context Card */}
       {(social || isMediaClaim || result.media_preview) && (
         <div className="rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] overflow-hidden shadow-xs">
@@ -1369,6 +1392,12 @@ Takeaway: ${ov.takeaway}`;
               flow
               icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
             >
+              {otherFactChecks.some((fc) => fc.found_by === "media_fact_check_search") && (
+                <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                  {otherFactChecks.filter((fc) => fc.found_by === "media_fact_check_search").length} found by a search of fact-checkers&apos; sites for this media
+                  are about a different or earlier event, so they are listed here and not used as sources.
+                </p>
+              )}
               <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
                 {factChecksWereJudged
                   ? `${otherFactChecks.length} more returned by the same keyword search. The answering model did not judge ${

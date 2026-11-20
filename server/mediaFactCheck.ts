@@ -1,0 +1,175 @@
+// Fact-check discovery for a claim that rests on media (a social post's video or image, or an
+// upload sent with a claim): one Tavily search of the fact-checkers' sites only, for the event
+// and the media's usual debunk words (see mediaFactCheckQuery). A fact-checker often rates a
+// clip that circulates under many captions, so its page may describe the media without naming
+// this post. The same-clip rule (see sameClipRule) keeps such a page from settling the verdict:
+// it can make the verdict Misleading or Contradicted only when it is tied to this post (it names
+// the post's URL, ID or account, or Google Lens matched the post's picture to a page on that
+// fact-checker's site). Untied, it only keeps the verdict from being Supported, and the report
+// says that fact-checkers rated a matching video, not confirmed to be this one.
+// server.ts runs the search and applies the rule.
+
+import { containsWord } from "./relevance";
+import { carriesPostMedia } from "./outletPost";
+import { namesAccount } from "./evidenceRule";
+
+// Words of the event kept in the query
+export const MEDIA_FACT_CHECK_EVENT_WORDS = 8;
+// Results of the search added on top of the other sources (they never take another's slot)
+export const MEDIA_FACT_CHECK_MAX_ADDED = 2;
+// A fact-check dated this many days or more before the post is about an earlier event
+export const EARLIER_EVENT_DAYS = 7;
+
+/**
+ * The search query: the event in a few words, the media's noun ("video" or "photo"), and the
+ * words fact-checkers rate such media with. When the visual notes saw oddities in the media
+ * (see VisualNotes.oddities), "AI-generated" leads the rating words: they are a search clue
+ * only, never a finding.
+ */
+export function mediaFactCheckQuery(event: string, noun: "video" | "photo", oddities: string[] = []): string | null {
+  const words = event
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[#@][\p{L}\p{N}_]+/gu, " ")
+    .replace(/["“”]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, MEDIA_FACT_CHECK_EVENT_WORDS);
+  if (words.length === 0) return null;
+  const ratings = oddities.some((o) => o.trim()) ? "AI-generated fake OR old OR misleading" : "AI-generated OR fake OR old OR misleading";
+  return `${words.join(" ")} ${noun} ${ratings}`;
+}
+
+// The ratings a fact-checker gives media, most telling first, each with the words that say it
+const RATINGS: Array<{ rating: string; words: string[] }> = [
+  { rating: "AI-generated", words: ["ai-generated", "ai generated", "generated with ai", "generated using ai", "made with ai", "created with ai", "created using ai", "ai-made", "ai video", "ai image", "deepfake", "synthetic"] },
+  { rating: "digitally altered", words: ["digitally altered", "doctored", "morphed", "edited video", "edited image", "manipulated"] },
+  { rating: "old", words: ["old video", "old image", "old photo", "older video", "unrelated video", "unrelated image", "out of context"] },
+  { rating: "misleading", words: ["misleading", "misleadingly", "falsely linked", "falsely shared", "wrongly shared"] },
+  { rating: "fake", words: ["fake", "fabricated", "hoax"] },
+  { rating: "false", words: ["false", "not real", "isn't real", "is not real", "didn't happen", "did not happen"] },
+];
+
+/** The rating a fact-checker's page gives the media, from its title and text, or null when it gives none */
+export function mediaFactCheckRating(text: string): string | null {
+  for (const { rating, words } of RATINGS) if (words.some((w) => containsWord(text, w))) return rating;
+  return null;
+}
+
+export type SameClipTie = "names_post" | "lens_match" | null;
+
+/**
+ * How a fact-checker's page is tied to this post, or null when it is not: it names the post
+ * (its URL, its video or post ID in its text or read page, or the posting account), or a Google
+ * Lens match of the post's picture is a page on the same site (see siteKey).
+ */
+export function sameClipTie(
+  source: { url: string; text: string; page_media_ids?: readonly string[] | null },
+  post: { url: string | null; postId: string | null; handle: string | null },
+  lensMatchLinks: readonly string[]
+): SameClipTie {
+  const text = source.text;
+  const url = (post.url ?? "").trim();
+  if ((url && text.includes(url)) || carriesPostMedia(text, source.page_media_ids, post.postId) || namesAccount(text, post.handle)) return "names_post";
+  const site = siteKey(source.url);
+  if (site && lensMatchLinks.some((link) => siteKey(link) === site)) return "lens_match";
+  return null;
+}
+
+/** A page's site, without www.: "factcheck.afp.com" stays whole, so another AFP site does not count */
+export function siteKey(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether a fact-checker's page found by this search is about the post's event, or goes only to
+ * "Other fact-checks": it must quote the post or be about the event (`aboutEvent`), and not be
+ * dated EARLIER_EVENT_DAYS or more before the post (an older page is about an earlier event).
+ */
+export function aboutThisEvent(input: { aboutEvent: boolean; pageDay: string | null; postDay: string | null }): boolean {
+  if (!input.aboutEvent) return false;
+  if (!input.pageDay || !input.postDay) return true;
+  const gap = (Date.parse(`${input.postDay}T00:00:00Z`) - Date.parse(`${input.pageDay}T00:00:00Z`)) / 86_400_000;
+  return !(Number.isFinite(gap) && gap >= EARLIER_EVENT_DAYS);
+}
+
+export interface MediaFactCheck {
+  url: string;
+  title: string | null;
+  publisher: string | null;
+  // The rating its page gives the media (see mediaFactCheckRating); null: it rates none
+  rating: string | null;
+  tie: SameClipTie;
+  // Its number in the answering model's prompt; null when the tier was not given it
+  number: number | null;
+}
+
+/** The report's line on fact-checks of matching media that are not tied to this post */
+export function sameClipWarning(rating: string, noun: "video" | "photo"): string {
+  return `Fact-checkers rated a ${noun} matching this description as ${rating}. It is not confirmed to be this same clip.`;
+}
+
+/**
+ * The same-clip rule, on the verdict after the other rules. `refuting` are the numbers of the
+ * sources the model says refute the claim (or that it cites, when it gave no stances), with
+ * whether each is social media. Fact-checks that rate the media (a rating was read) and are:
+ *   - tied to this post: the verdict may be Misleading or Contradicted on them; a Supported
+ *     verdict against one is made Unverified;
+ *   - not tied: a Supported verdict is made Unverified, and so is a Misleading or Contradicted
+ *     one that rests only on them (every refuting source that is not social media is one of them).
+ * The warning (see sameClipWarning) is shown whenever an untied one rates the media. Returns the
+ * label to show (null: unchanged), why, and the warning with its links.
+ */
+export function sameClipRule(
+  label: string,
+  checks: MediaFactCheck[],
+  refuting: Array<{ number: number; social: boolean }>,
+  noun: "video" | "photo"
+): { label: "Unverified" | null; reason: string | null; warning: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string }> } | null } {
+  const rated = checks.filter((c): c is MediaFactCheck & { rating: string } => c.rating !== null);
+  const untied = rated.filter((c) => c.tie === null);
+  const warning = untied.length > 0
+    ? { text: sameClipWarning(untied[0].rating, noun), links: untied.map((c) => ({ url: c.url, title: c.title, publisher: c.publisher, rating: c.rating })) }
+    : null;
+  if (rated.length === 0) return { label: null, reason: null, warning };
+  if (label === "Supported") {
+    const reason = untied.length > 0
+      ? `${warning!.text} So the post's media is not shown to be what it says, and the verdict cannot be Supported.`
+      : `A fact-checker tied to this post rated its ${noun} ${rated[0].rating}, so the verdict cannot be Supported.`;
+    return { label: "Unverified", reason, warning };
+  }
+  if (label === "Misleading" || label === "Contradicted") {
+    const untiedNumbers = new Set(untied.map((c) => c.number).filter((n): n is number => n !== null));
+    const decisive = refuting.filter((r) => !r.social);
+    if (decisive.length > 0 && decisive.every((r) => untiedNumbers.has(r.number))) {
+      return { label: "Unverified", reason: `${warning!.text} No fact-check names this post, and Google Lens matched it to none, so the verdict cannot rest on them.`, warning };
+    }
+  }
+  return { label: null, reason: null, warning };
+}
+
+// ------------------------------------------------------------------------------
+// A detector's low score, in the report's key findings
+// ------------------------------------------------------------------------------
+
+export const LOW_SCORE_NOTE = "a low score does not show the media is real";
+
+// A key finding that reports a detector score
+const DETECTOR_LINE = /sightengine|detector|ai-generated score|deepfake score|automated signal/i;
+
+/**
+ * The key findings with LOW_SCORE_NOTE added to each line that reports a detector score, when
+ * the detector's scores were all low (under `lowBelow`). Other lines, and every line when a score
+ * was not low or none was measured, are left as they are.
+ */
+export function withLowScoreNote(keyPoints: string[], scores: Array<number | null>, lowBelow: number): string[] {
+  const measured = scores.filter((s): s is number => typeof s === "number");
+  if (measured.length === 0 || measured.some((s) => s >= lowBelow)) return keyPoints;
+  return keyPoints.map((line) => {
+    if (!DETECTOR_LINE.test(line) || !/\d\s*%/.test(line) || line.toLowerCase().includes(LOW_SCORE_NOTE)) return line;
+    return `${line.trim().replace(/[.;,\s]+$/, "")}; ${LOW_SCORE_NOTE}.`;
+  });
+}
