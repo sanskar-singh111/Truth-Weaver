@@ -221,24 +221,41 @@ export function sameClipRule(
 }
 
 // ------------------------------------------------------------------------------
-// A detector's low score, in the report's key findings
+// The detector's reading, in the report's key findings
 // ------------------------------------------------------------------------------
 
 export const LOW_SCORE_NOTE = "a low score does not show the media is real";
 
-// A key finding that reports a detector score
+// A key finding that reports a detector reading
 const DETECTOR_LINE = /sightengine|detector|ai-generated score|deepfake score|automated signal/i;
 
+const percent = (n: number) => `${Math.round(n * 10) / 10}%`;
+
 /**
- * The key findings with LOW_SCORE_NOTE added to each line that reports a detector score, when
- * the detector's scores were all low (under `lowBelow`). Other lines, and every line when a score
- * was not low or none was measured, are left as they are.
+ * The key finding on Sightengine's reading, written from the measured scores (0-100), never from
+ * a model's words: the scores, that they are an automated signal and not proof, and, when every
+ * measured score is under `lowBelow`, LOW_SCORE_NOTE. null when no score was measured.
  */
-export function withLowScoreNote(keyPoints: string[], scores: Array<number | null>, lowBelow: number): string[] {
-  const measured = scores.filter((s): s is number => typeof s === "number");
-  if (measured.length === 0 || measured.some((s) => s >= lowBelow)) return keyPoints;
-  return keyPoints.map((line) => {
-    if (!DETECTOR_LINE.test(line) || !/\d\s*%/.test(line) || line.toLowerCase().includes(LOW_SCORE_NOTE)) return line;
-    return `${line.trim().replace(/[.;,\s]+$/, "")}; ${LOW_SCORE_NOTE}.`;
-  });
+export function sightengineFinding(reading: { ai: number | null; deepfake: number | null; frames: number | null }, lowBelow: number): string | null {
+  const parts = [
+    reading.ai !== null ? `${percent(reading.ai)} likely AI-generated` : null,
+    reading.deepfake !== null ? `${percent(reading.deepfake)} likely a deepfake` : null,
+  ].filter((p): p is string => p !== null);
+  if (parts.length === 0) return null;
+  const where = reading.frames !== null && reading.frames > 1 ? `the highest-scoring of ${reading.frames} sampled frames` : "the media";
+  const low = [reading.ai, reading.deepfake].every((s) => s === null || s < lowBelow);
+  return (
+    `Sightengine, an automated detector, scored ${where} ${parts.join(" and ")}: an automated signal, not proof` +
+    (low ? `; ${LOW_SCORE_NOTE}.` : ", that the media may be AI-generated or manipulated.")
+  );
+}
+
+/**
+ * The key findings with the detector's reading written by the server (see sightengineFinding):
+ * any line the model wrote about a detector is replaced by it. Unchanged when no score was
+ * measured.
+ */
+export function withSightengineFinding(keyPoints: string[], finding: string | null): string[] {
+  if (!finding) return keyPoints;
+  return [...keyPoints.filter((line) => !DETECTOR_LINE.test(line)), finding];
 }

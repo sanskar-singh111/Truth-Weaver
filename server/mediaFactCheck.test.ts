@@ -14,7 +14,8 @@ import {
   specificEventTerms,
   specificEventWords,
   titleNamesEventMedia,
-  withLowScoreNote,
+  sightengineFinding,
+  withSightengineFinding,
   type MediaFactCheck,
 } from "./mediaFactCheck";
 import { FACT_CHECK_DOMAINS, classifySourceType } from "./sourceType";
@@ -124,16 +125,21 @@ test("a fact-checker's page that gives the media no rating leaves the verdict al
   assert.equal(sameClipWarning("old", "photo"), "Fact-checkers rated a photo matching this description as old. It is not confirmed to be this same clip.");
 });
 
-test("each key finding with a low detector score says a low score does not show the media is real", () => {
-  const points = ["Sightengine's AI-generated score was 0%, an automated signal, not proof [1].", "The event was reported [2]."];
-  assert.deepEqual(withLowScoreNote(points, [0, 2], 40), [`Sightengine's AI-generated score was 0%, an automated signal, not proof [1]; ${LOW_SCORE_NOTE}.`, "The event was reported [2]."]);
-  // A score that is not low, or no score measured, leaves the lines as they are
-  assert.deepEqual(withLowScoreNote(points, [0, 75], 40), points);
-  assert.deepEqual(withLowScoreNote(points, [null, null], 40), points);
-  assert.deepEqual(withLowScoreNote(points, [], 40), points);
-  // Not added twice
-  const once = withLowScoreNote(points, [1], 40);
-  assert.deepEqual(withLowScoreNote(once, [1], 40), once);
+test("the detector's key finding is written from the measured scores, and a low one says it does not show the media is real", () => {
+  const low = sightengineFinding({ ai: 0, deepfake: 0.4, frames: 2 }, 40);
+  assert.equal(
+    low,
+    `Sightengine, an automated detector, scored the highest-scoring of 2 sampled frames 0% likely AI-generated and 0.4% likely a deepfake: an automated signal, not proof; ${LOW_SCORE_NOTE}.`
+  );
+  const high = sightengineFinding({ ai: 82, deepfake: null, frames: null }, 40);
+  assert.equal(high, "Sightengine, an automated detector, scored the media 82% likely AI-generated: an automated signal, not proof, that the media may be AI-generated or manipulated.");
+  assert.ok(!high?.includes(LOW_SCORE_NOTE));
+  // Nothing measured: no finding, and the model's lines stay
+  assert.equal(sightengineFinding({ ai: null, deepfake: null, frames: 2 }, 40), null);
+  const points = ["The event was reported [1].", "Automated Sightengine checks detected no AI-generation signals in the frames."];
+  assert.deepEqual(withSightengineFinding(points, null), points);
+  // A finding replaces whatever the model wrote about the detector, in any wording
+  assert.deepEqual(withSightengineFinding(points, low), ["The event was reported [1].", low]);
 });
 
 test("an older fact-check of a recycled clip stays eligible when Lens matched the post's picture on that very page", () => {

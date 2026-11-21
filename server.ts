@@ -144,7 +144,8 @@ import {
   specificEventTerms,
   specificEventWords,
   titleNamesEventMedia,
-  withLowScoreNote,
+  sightengineFinding,
+  withSightengineFinding,
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
@@ -4737,16 +4738,23 @@ function formatVerificationResponse(
   const keyPoints = Array.isArray(data.key_points)
     ? data.key_points.filter((k: unknown) => typeof k === "string" && k.trim())
     : [];
-  // A detector's low score is no sign the media is real: each key finding reporting one says so
-  const visualScores = forensicsTelemetry?.visual?.checked ? [forensicsTelemetry.visual.ai_generated_score, forensicsTelemetry.visual.deepfake_score] : [];
-  data.key_points =
+  // Sightengine's reading is written into the key findings by the server, from the measured
+  // scores, in place of whatever the model wrote about it (see sightengineFinding): a low score
+  // is said to be no sign that the media is real
+  const sensed = forensicsTelemetry?.visual;
+  const detectorFinding = sensed?.checked
+    ? sightengineFinding({ ai: sensed.ai_generated_score, deepfake: sensed.deepfake_score, frames: sensed.temporal_breakdown.length > 0 ? sensed.frames_analyzed : null }, SIGNAL_MEDIUM)
+    : null;
+  data.key_points = withSightengineFinding(
     keyPoints.length > 0
-      ? withLowScoreNote(keyPoints, visualScores, SIGNAL_MEDIUM)
+      ? keyPoints
       : [
           reportedVerdict.what_is_confirmed,
           reportedVerdict.what_is_disputed_or_needs_context,
           reportedVerdict.takeaway,
-        ].filter((t) => t !== NOT_PROVIDED);
+        ].filter((t) => t !== NOT_PROVIDED),
+    detectorFinding
+  );
   // What the model says is missing and would change the verdict: 2 to 4 lines, or null when it
   // gave fewer (the report then says it was not given) and for a media check, which has no verdict
   const couldChange = (Array.isArray(data.what_could_change) ? data.what_could_change : [])
