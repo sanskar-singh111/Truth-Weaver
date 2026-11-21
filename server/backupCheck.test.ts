@@ -10,6 +10,7 @@ import {
   capQuote,
   MAX_QUOTES_PER_PART,
   judgeInput,
+  JUDGE_INSTRUCTION,
   quoteForm,
   applyToAnswer,
   claimElements,
@@ -147,8 +148,8 @@ test("the Supported claims of an answer are found, and the failed ones made Unve
 
 test("the backup prompt asks for each part with a word-for-word quote, conditions, durations and negations included", () => {
   assert.match(BACKUP_PARTS_INSTRUCTION, /"supported_parts"/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /≤25 words copied exactly from source n>" or a list of ≤3 such pieces/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /each condition, duration, negation .*number, name and place/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /≤25 words copied exactly from source n, in its language>" or a list of ≤3 such pieces/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /each condition, duration, negation, number, name and place/);
   assert.match(BACKUP_PARTS_INSTRUCTION, /only if .* is "Supported"/);
   assert.match(BACKUP_PARTS_INSTRUCTION, /Else omit the key/);
   // Short, since it comes out of the answer's own output room within Groq's budget
@@ -237,4 +238,22 @@ test("each claim's elements are checked against one pool of every part that pass
   // No part passed at all: nothing is shown
   const none = finishCheck("t", "m", prepareCheck(claimsHere.slice(0, 2), fullParts, sourceTexts), yesTo());
   assert.ok(none.claims.every((c) => !c.ok));
+});
+
+test("a part is written in the claim's language and its quote stays in the source's: the judge says whether they match", () => {
+  assert.match(BACKUP_PARTS_INSTRUCTION, /"part": "<a few words, in the claim's language>"/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /copied exactly from source n, in its language/);
+  assert.match(JUDGE_INSTRUCTION, /The part and the quote may be in different languages/);
+  const claimHere = [{ id: "overall", text: "A body was found in a bedroom in Riverton" }];
+  const hindiSource = "रिवरटन में एक घर के बेडरूम में शव मिला, पुलिस ने बताया।";
+  const parts = [{ claim: "overall", part: "a body was found in a bedroom in Riverton", source: 1, quote: "रिवरटन में एक घर के बेडरूम में शव मिला" }];
+  const prepared = prepareCheck(claimHere, parts, (n) => (n === 1 ? [hindiSource] : []));
+  // The Hindi quote is in its Hindi source word for word; the English part carries the claim's place name
+  assert.equal(prepared.toJudge.length, 1);
+  assert.equal(finishCheck("t", "m", prepared, yesTo(1)).allOk, true);
+  // The judge's no still fails it
+  assert.equal(finishCheck("t", "m", prepared, yesTo()).allOk, false);
+  // A part that does not carry the place name in the claim's language does not show it
+  const hindiPart = prepareCheck(claimHere, [{ ...parts[0], part: "रिवरटन में बेडरूम में शव मिला" }], (n) => (n === 1 ? [hindiSource] : []));
+  assert.equal(finishCheck("t", "m", hindiPart, yesTo(1)).allOk, false);
 });

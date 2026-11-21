@@ -33,7 +33,7 @@ export const MAX_QUOTES_PER_PART = 3;
  * at that cap is lost), and a model with nothing Supported writes nothing for it.
  */
 export const BACKUP_PARTS_INSTRUCTION =
-  `\nSUPPORTED PARTS: only if verdict_label or an atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or its claim_id, "part": "<a few words>", "source": <n>, "quote": "<≤${QUOTE_MAX_WORDS} words copied exactly from source n>" or a list of ≤${MAX_QUOTES_PER_PART} such pieces}], one per part: who did what, and each condition, duration, negation ("not", "any"), number, name and place. A part no source states means that claim is "Unverified". Else omit the key.\n`;
+  `\nSUPPORTED PARTS: only if verdict_label or an atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or its claim_id, "part": "<a few words, in the claim's language>", "source": <n>, "quote": "<≤${QUOTE_MAX_WORDS} words copied exactly from source n, in its language>" or a list of ≤${MAX_QUOTES_PER_PART} such pieces}], one per part: who did what, each condition, duration, negation, number, name and place. A part no source states makes that claim "Unverified". Else omit the key.\n`;
 
 // ------------------------------------------------------------------------------
 // The elements of a claim that must each be in a part
@@ -318,7 +318,7 @@ export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], source
 }
 
 export const JUDGE_INSTRUCTION =
-  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source (or up to three pieces of quotes, to be read together). Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
+  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source (or up to three pieces of quotes, to be read together). The part and the quote may be in different languages: judge what the quote says. Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
   `A quote about something related but different (another condition, another time span, another number, a different person, or the event in general without this detail) is "no". A quote that only makes the part likely is "no". ` +
   `Reply with one JSON object and nothing else: {"answers": [{"n": <item number>, "states": "yes" | "no"}]}, one entry per item.`;
 
