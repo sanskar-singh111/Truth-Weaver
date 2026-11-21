@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult } from "./reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult, unwrapRedirect } from "./reverseImage";
 
 const NOW = Date.UTC(2026, 9, 22);
 
@@ -60,4 +60,20 @@ test("an X video's public poster image on pbs.twimg.com is searched, nothing els
 
 test("a result not searched keeps an empty list of matched pages", () => {
   assert.deepEqual(reverseImageResult("skipped", "why", null).pages, []);
+});
+
+test("a match's redirect link is unwrapped to the page it carries, or left out when it carries none", () => {
+  assert.equal(unwrapRedirect("https://www.google.com/url?q=https://factcheck.example.org/a?b=1&sa=U"), "https://factcheck.example.org/a?b=1");
+  assert.equal(unwrapRedirect("https://www.google.com/goto?url=https%3A%2F%2Fnews.example.com%2Fstory"), "https://news.example.com/story");
+  assert.equal(unwrapRedirect("https://www.google.co.in/imgres?imgurl=x&imgrefurl=https://example.org/page"), "https://example.org/page");
+  assert.equal(unwrapRedirect("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.net%2Fp&h=AT0"), "https://example.net/p");
+  // A redirect inside a redirect
+  assert.equal(unwrapRedirect("https://www.google.com/url?q=https%3A%2F%2Fl.facebook.com%2Fl.php%3Fu%3Dhttps%253A%252F%252Fexample.net%252Fp"), "https://example.net/p");
+  // Google Lens's encoded targets cannot be read: left out of the site checks
+  assert.equal(unwrapRedirect("https://www.google.com/goto?url=CAESaAHEIkXXazDxXzS4hsWVih4W&gsessionid=abc"), null);
+  assert.equal(unwrapRedirect("https://www.google.com/search?q=airport"), null);
+  // Any other link is its own page
+  assert.equal(unwrapRedirect("https://www.instagram.com/reel/AbC123/"), "https://www.instagram.com/reel/AbC123/");
+  assert.equal(unwrapRedirect("not a link"), null);
+  assert.equal(unwrapRedirect("javascript:alert(1)"), null);
 });

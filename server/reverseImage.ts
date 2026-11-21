@@ -73,6 +73,42 @@ export function isXPostImageUrl(url: string | null | undefined): boolean {
   }
 }
 
+// Hosts whose links only redirect to another page, and the query parameters that may carry the
+// page's own address
+const REDIRECT_PARAMS = ["url", "q", "u", "imgrefurl", "target", "dest"];
+const isRedirectHost = (host: string) =>
+  /(^|\.)google\.[a-z.]+$/.test(host) || /^(l|lm)\.facebook\.com$/.test(host) || host === "l.instagram.com" || host === "out.reddit.com";
+
+/**
+ * The page a match's link leads to: the link itself, or, for a redirect link (google.com/goto,
+ * google.com/url, l.facebook.com/l.php...), the http(s) address it carries in its query. null for
+ * a redirect link whose target cannot be read (Google Lens often gives an encoded one): such a
+ * link says nothing about which site the match is on, so it is left out of every site check.
+ */
+export function unwrapRedirect(link: string | null | undefined): string | null {
+  let url: URL;
+  try {
+    url = new URL(String(link ?? ""));
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(url.protocol)) return null;
+  const host = url.hostname.toLowerCase();
+  if (!isRedirectHost(host)) return url.toString();
+  for (const name of REDIRECT_PARAMS) {
+    const value = url.searchParams.get(name);
+    if (value && /^https?:\/\//i.test(value)) {
+      try {
+        const target = new URL(value);
+        return isRedirectHost(target.hostname.toLowerCase()) ? unwrapRedirect(target.toString()) : target.toString();
+      } catch {
+        // not an address: try the next parameter
+      }
+    }
+  }
+  return null;
+}
+
 const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 const UNIT_DAYS: Record<string, number> = { hour: 0, day: 1, week: 7, month: 30, year: 365 };
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);

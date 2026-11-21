@@ -147,7 +147,7 @@ import {
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
-import { isXPostImageUrl, isXVideoPosterUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, type ReverseImageResult } from "./server/reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, unwrapRedirect, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1387,7 +1387,7 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Pro
     searchCache.set(cacheKey, result);
     console.log(
       `[Lens] ${matches.length} exact match(es) in ${secondsSince(startedAt)}s; earliest dated: ` +
-        `${earliest ? `${earliest.date}${earliest.approximate ? " (approximate)" : ""} "${earliest.date_text}" at ${siteOf(earliest.link)}` : "none"}. ` +
+        `${earliest ? `${earliest.date}${earliest.approximate ? " (approximate)" : ""} "${earliest.date_text}" at ${unwrapRedirect(earliest.link) ? siteOf(unwrapRedirect(earliest.link)) : `${earliest.source ?? "a site"} (behind a redirect link)`}` : "none"}. ` +
         `This month's Lens searches: ${count.count} of ${LENS_MONTHLY_LIMIT}.`
     );
     return result;
@@ -7947,7 +7947,12 @@ async function verifyClaimCascade(
 
   // The fact-checks the media search added, each with how it is tied to this post, if it is (see
   // sameClipTie: it names the post, or Lens matched the post's picture to a page on its site)
-  const lensMatchLinks = (reverseImage?.pages ?? []).map((p) => p.link);
+  // The pages Lens matched, redirect links unwrapped (see unwrapRedirect); one whose target cannot
+  // be read is left out of every site check
+  const lensMatchLinks = (reverseImage?.pages ?? []).map((p) => unwrapRedirect(p.link)).filter((link): link is string => link !== null);
+  if (reverseImage?.pages && reverseImage.pages.length > 0) {
+    console.log(`[Lens] ${lensMatchLinks.length} of ${reverseImage.pages.length} kept match(es) have a readable page address for the site checks: ${[...new Set(lensMatchLinks.map((l) => siteOf(l)))].join(", ") || "none"}.`);
+  }
   // The held pages (about another event, or dated well before the post): one Lens matched the
   // post's picture on is added as a source, the others go to "Other fact-checks"
   let lensPromoted = 0;
@@ -7986,7 +7991,12 @@ async function verifyClaimCascade(
   });
   // A Lens match of the post's picture on the posting outlet's own site is the outlet's page with
   // that same picture: it is added as a source about the post itself (see aboutPostItself)
-  const lensOutletPages = outletDomains.length > 0 ? (reverseImage?.pages ?? []).filter((p) => onOutletSite(p.link, outletDomains)) : [];
+  const lensOutletPages =
+    outletDomains.length > 0
+      ? (reverseImage?.pages ?? [])
+          .map((p) => ({ ...p, link: unwrapRedirect(p.link) }))
+          .filter((p): p is { link: string; source: string | null; title: string | null } => p.link !== null && onOutletSite(p.link, outletDomains))
+      : [];
   for (const page of lensOutletPages.slice(0, OUTLET_SITE_SEARCH_MAX_ADDED)) {
     const listed: any = liveSources.find((s) => isSameSource(s, { url: page.link, title: page.title }));
     if (listed) {
