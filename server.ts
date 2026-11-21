@@ -1001,9 +1001,9 @@ const TAVILY_USAGE_REFRESH_MS = envMs("TAVILY_USAGE_REFRESH_MS", 30 * 60_000);
 let tavilyReportedUsage: { search_credits: number | null; plan_credits: number | null; plan_limit: number | null; read_at: string } | null = null;
 
 /**
- * Reads this key's usage from Tavily's /usage endpoint, logs it, and sets the count to the
- * search credits Tavily reports for its current billing cycle (a basic search is one credit),
- * lower than the count included: a count from an earlier cycle is never kept. Never throws.
+ * Reads this key's usage from Tavily's /usage endpoint, logs it, and brings the count up to the
+ * search credits Tavily reports for its current billing cycle (a basic search is one credit). A
+ * lower figure lowers it only when Tavily's cycle started again (see syncReported). Never throws.
  */
 async function readTavilyUsage(): Promise<void> {
   const key = tavilyPool.keys[0];
@@ -1023,7 +1023,8 @@ async function readTavilyUsage(): Promise<void> {
       read_at: new Date().toISOString(),
     };
     const before = tavilyMonth.get().count;
-    if (tavilyReportedUsage.search_credits !== null) tavilyMonth.setTo(tavilyReportedUsage.search_credits);
+    // Never lowered by a figure that lags this server's own searches (see syncReported)
+    if (tavilyReportedUsage.search_credits !== null) tavilyMonth.syncReported(tavilyReportedUsage.search_credits);
     console.log(
       `[Usage] Tavily reports for this billing cycle: ${tavilyReportedUsage.search_credits ?? "?"} search credit(s), ` +
         `${tavilyReportedUsage.plan_credits ?? "?"} of ${tavilyReportedUsage.plan_limit ?? "?"} plan credits used. ` +
