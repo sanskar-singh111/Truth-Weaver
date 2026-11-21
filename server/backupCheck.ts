@@ -20,15 +20,17 @@ export const OVERALL_CLAIM_ID = "overall";
 
 // At most this many parts are judged in the one judge call; an answer with more is not checked
 export const MAX_JUDGED_PARTS = 16;
-// A quote must have at least this many words, and is cut to the first QUOTE_MAX_WORDS
+// A quote must have at least this many words; only its first QUOTE_MAX_WORDS are checked and judged
 export const QUOTE_MIN_WORDS = 2;
-export const QUOTE_MAX_WORDS = 40;
+export const QUOTE_MAX_WORDS = 25;
 
-/** What a backup model is told to add to its answer (Groq and OpenRouter only) */
+/**
+ * What a backup model is told to add to its answer (Groq and OpenRouter only). Kept short: every
+ * token of it comes out of the answer's own output room within Groq's budget (an answer cut off
+ * at that cap is lost), and a model with nothing Supported writes nothing for it.
+ */
 export const BACKUP_PARTS_INSTRUCTION =
-  `\nSUPPORTED PARTS (required whenever "verdict_label", an "atomic_claims" entry or a "video_claims" entry is "Supported"): add the key "supported_parts" to your JSON, a list of {"claim": "${OVERALL_CLAIM_ID}" for the overall claim, or the "claim_id" of the Supported entry, "part": "<one part of that claim, in a few words>", "source": <the number of the source that states it>, "quote": "<the words of that source, copied character for character from its text above, at most 25 words>"}. ` +
-  `Split each Supported claim into parts that each state one thing: who did what, where and when. Every condition ("on the condition that", "if", "unless"), duration ("for two years"), negation ("not", "won't", "never", "no", "any"), number, name and place in it is a part of its own, written with those same words. ` +
-  `A part that no numbered source states word for word has no quote, and then that claim is not "Supported": rate it "Unverified". Leave "supported_parts" empty when nothing is Supported.\n`;
+  `\nSUPPORTED PARTS: only if a verdict_label, atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or that entry's claim_id, "part": "<one part, a few words>", "source": <n>, "quote": "<at most ${QUOTE_MAX_WORDS} words copied character for character from source n>"}], one entry per part: who did what, and each condition, duration, negation ("not", "any"), number, name and place. A part no source states word for word means that claim is "Unverified". Otherwise leave the key out.\n`;
 
 // ------------------------------------------------------------------------------
 // The elements of a claim that must each be in a part
@@ -172,6 +174,11 @@ function bareQuote(quote: string): string {
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
+/** A quote without its surrounding marks, cut to its first QUOTE_MAX_WORDS words */
+export function capQuote(quote: string): string {
+  return bareQuote(quote).split(/\s+/).filter(Boolean).slice(0, QUOTE_MAX_WORDS).join(" ");
+}
+
 /**
  * Whether a quote is in one of its source's texts word for word (see quoteForm): it has at least
  * QUOTE_MIN_WORDS words, and none of it is changed.
@@ -230,7 +237,7 @@ export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], source
       ? `part "${part.part}" has no quote`
       : texts.length === 0
       ? `part "${part.part}" names no numbered source`
-      : !quoteInSource(part.quote, texts)
+      : !quoteInSource(capQuote(part.quote), texts)
       ? `the quote for part "${part.part}" is not in source [${part.source}] word for word`
       : null;
     let judged: number | null = null;
@@ -241,7 +248,7 @@ export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], source
         claimId: owners.length === 1 ? owners[0] : null,
         claimText: claims.find((c) => c.id === owners[0])?.text ?? "",
         part: part.part,
-        quote: bareQuote(part.quote).split(/\s+/).slice(0, QUOTE_MAX_WORDS).join(" "),
+        quote: capQuote(part.quote),
       });
     }
     rows.push({ part, owners, failed, judged });

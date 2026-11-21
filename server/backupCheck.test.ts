@@ -6,6 +6,8 @@ import {
   BACKUP_PARTS_INSTRUCTION,
   BACKUP_PARTS_NOTICE,
   MAX_JUDGED_PARTS,
+  QUOTE_MAX_WORDS,
+  capQuote,
   applyToAnswer,
   claimElements,
   finishCheck,
@@ -142,7 +144,25 @@ test("the Supported claims of an answer are found, and the failed ones made Unve
 
 test("the backup prompt asks for each part with a word-for-word quote, conditions, durations and negations included", () => {
   assert.match(BACKUP_PARTS_INSTRUCTION, /"supported_parts"/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /copied character for character/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /Every condition .*duration .*negation .*number, name and place/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /at most 25 words copied character for character/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /each condition, duration, negation .*number, name and place/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /only if .* is "Supported"/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /Otherwise leave the key out/);
+  // Short, since it comes out of the answer's own output room within Groq's budget
+  assert.ok(BACKUP_PARTS_INSTRUCTION.length < 650, `${BACKUP_PARTS_INSTRUCTION.length} chars`);
   assert.equal(BACKUP_PARTS_NOTICE, "The backup model's Supported was not shown, part by part, by a quoted source.");
+});
+
+test("a quote is checked and judged on its first 25 words only", () => {
+  assert.equal(QUOTE_MAX_WORDS, 25);
+  const words = Array.from({ length: 30 }, (_v, i) => `word${i + 1}`);
+  const source = `Intro. ${words.join(" ")} Outro.`;
+  const longQuote = `"${words.join(" ")} and words the source does not have"`;
+  assert.equal(capQuote(longQuote), words.slice(0, 25).join(" "));
+  const prepared = prepareCheck([{ id: "overall", text: "A claim" }], [{ claim: "overall", part: "a part", source: 1, quote: longQuote }], (n) => (n === 1 ? [source] : []));
+  assert.equal(prepared.toJudge.length, 1);
+  assert.equal(prepared.toJudge[0].quote, words.slice(0, 25).join(" "));
+  // Changed words within the first 25 still fail
+  const changed = prepareCheck([{ id: "overall", text: "A claim" }], [{ claim: "overall", part: "a part", source: 1, quote: `word1 wordX ${words.slice(2).join(" ")}` }], (n) => (n === 1 ? [source] : []));
+  assert.equal(changed.toJudge.length, 0);
 });
