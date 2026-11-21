@@ -5698,7 +5698,6 @@ const GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS = ["qwen/qwen3.8-27b"];
 const OPENROUTER_MODELS = [
   { id: "google/gemma-4-31b-it:free", vision: true },
   { id: "google/gemma-4-26b-a4b-it:free", vision: true },
-  { id: "nvidia/nemotron-3-super-120b-a12b:free", vision: false },
 ];
 
 // True when most of the text's letters are Devanagari (Hindi, and the other languages written
