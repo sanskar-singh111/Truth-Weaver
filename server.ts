@@ -1524,6 +1524,9 @@ const CAPTION_SEARCH_MAX_ADDED = 2;
 // Results of the outlet site search (an outlet's own post looked up on its own site) added on
 // top of the other sources, the way the caption search's are
 const OUTLET_SITE_SEARCH_MAX_ADDED = 2;
+// Places among the sources the model is given kept for the post's own outlet's pages, whatever
+// their order (see keepWithReserved in server/sourceOrder.ts)
+const OUTLET_RESERVED_SLOTS = 2;
 // Words of the post's headline or caption the outlet site search is run with
 const OUTLET_SITE_QUERY_WORDS = 20;
 // Sources a model is given at most: the other searches' (DEFAULT_EVIDENCE_LIMITS.maxSources),
@@ -7144,24 +7147,16 @@ async function verifyClaimCascade(
       : Promise.resolve([] as any[]),
   ]);
 
-  // A post by a news outlet's official account (see outletDomainsFor) whose first search found no
-  // page on the outlet's own site: one more search, of that site only, for the post's headline or
-  // caption, so the outlet's own report of its post can be found. It runs while the extra
-  // searches below run, and its results are added on top of the other sources.
+  // A post by a news outlet's official account (see outletDomainsFor): up to
+  // OUTLET_RESERVED_SLOTS of the outlet's own pages keep a place among the sources the model is
+  // given, and when none of them is among those sources, one more search, of the outlet's site
+  // only, for the post's headline or caption (see below), so the outlet's own report of its post
+  // can be found. Its results are added on top of the other sources.
   const outletDomains = isSocialPost && unfurled ? outletDomainsFor(unfurled.authorHandle, NEWS_DOMAINS) : [];
   const outletSiteQuery =
     outletDomains.length > 0 && searchNow && tavilyPool.hasKeys()
       ? (unfurled?.postTitle ?? captionText ?? unfurled?.verbatimContent ?? "").replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, OUTLET_SITE_QUERY_WORDS).join(" ")
       : "";
-  const outletPageFound = [...mainSearchResults, ...secondReadingResults, ...englishSearchResults].some((r: any) => onOutletSite(r.url, outletDomains));
-  if (outletSiteQuery && outletPageFound) {
-    console.log(`[Search] No outlet site search: the first search already found a page on ${outletDomains.join(", ")}.`);
-  }
-  const outletSiteWork: Promise<any[]> =
-    outletSiteQuery && !outletPageFound
-      ? runTavilySiteSearch(outletSiteQuery, outletDomains, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-os` })))
-      : Promise.resolve([]);
-  if (outletSiteQuery && !outletPageFound) searchQueries.push(`${outletSiteQuery} [${outletDomains.join(", ")} only]`);
 
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
   // Two result lists as one: alternated, duplicates dropped by URL, and results on the dropped
@@ -7335,7 +7330,20 @@ async function verifyClaimCascade(
     isSame: isSameSource,
     maxSources: DEFAULT_EVIDENCE_LIMITS.maxSources,
     maxAdded: MAINSTREAM_FALLBACK_MAX_ADDED,
+    // The post's own outlet's pages keep their place whatever the order (see keepWithReserved)
+    ...(outletDomains.length > 0 ? { reserved: { isReserved: (r: any) => onOutletSite(r.url, outletDomains), max: OUTLET_RESERVED_SLOTS } } : {}),
   });
+  // The outlet site search, decided on the sources the model is given: only when none of them is
+  // on the outlet's own site
+  const outletPageFound = [...assembled.kept, ...assembled.added].some((r: any) => onOutletSite(r.url, outletDomains));
+  if (outletSiteQuery && outletPageFound) {
+    console.log(`[Search] No outlet site search: the sources given to the model already include a page on ${outletDomains.join(", ")}.`);
+  }
+  const outletSiteWork: Promise<any[]> =
+    outletSiteQuery && !outletPageFound
+      ? runTavilySiteSearch(outletSiteQuery, outletDomains, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-os` })))
+      : Promise.resolve([]);
+  if (outletSiteQuery && !outletPageFound) searchQueries.push(`${outletSiteQuery} [${outletDomains.join(", ")} only]`);
   // Then the caption search's first results that quote the post or pass the relevance check
   // (see captionResultsToAdd), in Tavily's order, on top of everything else and within
   // MAX_SOURCES_IN_ALL in all

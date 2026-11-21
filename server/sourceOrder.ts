@@ -47,6 +47,26 @@ export interface AssembleOptions<T> extends OrderOptions<T> {
   maxAdded: number;
   // true when two results are the same article (see isSameSource in server.ts)
   isSame: (a: T, b: T) => boolean;
+  // Sources kept whatever their place in the order, up to `max` of them (see keepWithReserved):
+  // a post's own outlet's pages, which the media rule's outlet tie needs
+  reserved?: { isReserved: (source: T) => boolean; max: number };
+}
+
+/**
+ * The first `limit` of `ordered`, with up to `max` reserved sources kept even when they come
+ * later: each takes the place of the last source that is not reserved. The order is kept.
+ */
+export function keepWithReserved<T>(ordered: T[], limit: number, isReserved: (source: T) => boolean, max: number): { kept: T[]; leftOut: T[] } {
+  const reserved = ordered.filter(isReserved).slice(0, Math.max(0, max));
+  const slotsForOthers = Math.max(0, limit - reserved.length);
+  let others = 0;
+  const kept = ordered.filter((source) => {
+    if (reserved.includes(source)) return true;
+    if (others >= slotsForOthers) return false;
+    others++;
+    return true;
+  });
+  return { kept, leftOut: ordered.filter((source) => !kept.includes(source)) };
 }
 
 const MAINSTREAM_TYPES: SourceType[] = ["fact-checker", "official", "news"];
@@ -56,7 +76,8 @@ const MAINSTREAM_TYPES: SourceType[] = ["fact-checker", "official", "news"];
  * in order (see orderSources) and cut to maxSources. Then up to maxAdded results of the
  * mainstream fallback are added on top: fact-checkers, official sources and news only, none
  * that is already listed, those that pass the relevance check first, then by search score.
- * The fallback never takes a slot from another search.
+ * The fallback never takes a slot from another search. With `reserved`, up to its `max` reserved
+ * sources are kept whatever their place (see keepWithReserved).
  */
 export function assembleSources<T extends { score?: unknown }>(
   searched: T[],
@@ -64,7 +85,9 @@ export function assembleSources<T extends { score?: unknown }>(
   options: AssembleOptions<T>
 ): { kept: T[]; added: T[]; leftOut: T[] } {
   const ordered = orderSources(searched, options);
-  const kept = ordered.slice(0, options.maxSources);
+  const { kept, leftOut } = options.reserved
+    ? keepWithReserved(ordered, options.maxSources, options.reserved.isReserved, options.reserved.max)
+    : { kept: ordered.slice(0, options.maxSources), leftOut: ordered.slice(options.maxSources) };
   const score = (s: T) => (typeof s.score === "number" ? s.score : null);
   const candidates = fallback
     .map((source, arrived) => ({ source, arrived, relevant: options.isRelevant ? options.isRelevant(source) : false }))
@@ -83,7 +106,7 @@ export function assembleSources<T extends { score?: unknown }>(
     if (added.length >= options.maxAdded) break;
     if (!added.some((a) => options.isSame(a, source))) added.push(source);
   }
-  return { kept, added, leftOut: ordered.slice(options.maxSources) };
+  return { kept, added, leftOut };
 }
 
 /**

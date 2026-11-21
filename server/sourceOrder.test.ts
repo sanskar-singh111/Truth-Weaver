@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addOnTop, assembleSources, orderSources, pickPagesToRead, SourceType } from "./sourceOrder";
+import { addOnTop, assembleSources, orderSources, pickPagesToRead, SourceType, keepWithReserved } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -119,4 +119,18 @@ test("pages to read: sources about the claim, fact-checkers first, then news, up
   const pick = (max: number) => pickPagesToRead(sources, (s) => s.type, (s) => s.about, max).map((s) => s.url);
   assert.deepEqual(pick(2), ["fc-1", "news-1"]);
   assert.deepEqual(pick(5), ["fc-1", "news-1", "news-2"]);
+});
+
+test("up to the reserved number of a post's own outlet's pages keep a place past the limit, in order", () => {
+  const ordered = ["a", "b", "c", "d", "e", "f", "own1", "g", "own2", "own3"];
+  const own = (s: string) => s.startsWith("own");
+  assert.deepEqual(keepWithReserved(ordered, 6, own, 2), {
+    kept: ["a", "b", "c", "d", "own1", "own2"],
+    leftOut: ["e", "f", "g", "own3"],
+  });
+  // Already within the limit: nothing moves
+  assert.deepEqual(keepWithReserved(["own1", "a", "b"], 6, own, 2).kept, ["own1", "a", "b"]);
+  // No reserved source, or none reserved
+  assert.deepEqual(keepWithReserved(ordered.slice(0, 8), 6, () => false, 2).kept, ["a", "b", "c", "d", "e", "f"]);
+  assert.deepEqual(keepWithReserved(ordered, 6, own, 0).kept, ["a", "b", "c", "d", "e", "f"]);
 });
