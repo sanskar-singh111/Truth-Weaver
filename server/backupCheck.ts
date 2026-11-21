@@ -372,11 +372,12 @@ export interface BackupCheckResult {
 }
 
 /**
- * The result, from the checks in code and the judge's answer (null when no judge was called). A
- * claim passes when it has at least one part, every part listed for it passed (its quote is in
- * its source and the judge said it states the part), and every element of the claim (see
- * claimElements) is in a part that passed. A part listed under another claim that passed shows
- * an element too: its quote states it.
+ * The result, from the checks in code and the judge's answer (null when no judge was called).
+ * Every part that passed (its quotes are in their sources and the judge said they state it) goes
+ * into one pool for the whole answer. A claim passes when no part listed for it failed, and every
+ * element of it (see claimElements) is in a part of the pool, whichever claim that part was listed
+ * under: a sub-claim of the overall claim is shown by the overall claim's parts. A claim with no
+ * part of its own passes only on elements it has: one with nothing to check is not shown.
  */
 export function finishCheck(tier: string, model: string, prepared: PreparedCheck, judge: JudgeOutcome | null): BackupCheckResult {
   const { claims } = prepared;
@@ -389,17 +390,20 @@ export function finishCheck(tier: string, model: string, prepared: PreparedCheck
     return row.judged !== null && judge.yes.has(row.judged) ? null : `the judge said the quote does not state part "${row.part.part}"`;
   };
   const failures = prepared.parts.map(partFailure);
-  const passedParts = prepared.parts.filter((_row, i) => failures[i] === null).map((row) => row.part.part);
+  const pool = prepared.parts.filter((_row, i) => failures[i] === null).map((row) => row.part.part);
   const rows = claims.map((claim) => {
     const owned = prepared.parts.map((row, i) => ({ row, why: failures[i] })).filter(({ row }) => row.owners.includes(claim.id));
-    const missing = claimElements(claim.text).filter((e) => !passedParts.some((p) => e.covers(p)));
+    const elements = claimElements(claim.text);
+    const missing = elements.filter((e) => !pool.some((p) => e.covers(p)));
     const why =
-      owned.length === 0
+      owned.find((o) => o.why !== null)?.why ??
+      (pool.length === 0
         ? "no part was listed with a quote"
-        : owned.find((o) => o.why !== null)?.why ??
-          (missing.length > 0
-            ? `no part shown by a quote states its ${missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ")}`
-            : null);
+        : owned.length === 0 && elements.length === 0
+        ? "no part was listed for it, and it has no name, number or condition the other parts could show"
+        : missing.length > 0
+        ? `no part shown by a quote states its ${missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ")}`
+        : null);
     return { id: claim.id, text: claim.text, parts: owned.length, ok: why === null, why };
   });
   return { tier, model, judge: judge?.who ?? null, claims: rows, allOk: rows.every((r) => r.ok) };

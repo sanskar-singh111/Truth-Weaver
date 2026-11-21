@@ -215,3 +215,26 @@ test("a part may be shown by up to three pieces of quotes, each checked on its o
   const four = prepareCheck(claim, [{ ...parts[1], quotes: Array.from({ length: 4 }, () => ({ source: 1, text: "Police detained more than 700 people" })) }], texts);
   assert.match(four.parts[0].failed ?? "", /more than 3/);
 });
+
+test("each claim's elements are checked against one pool of every part that passed, whatever claim it was filed under", () => {
+  const claimsHere = [
+    { id: "overall", text: CLAIM },
+    // A sub-claim with no parts of its own, all of whose elements the overall claim's parts show
+    { id: "c1", text: "The Dunmore council approved the Kestrel Bridge" },
+    // One with an element no part shows
+    { id: "c2", text: "The Dunmore council approved the Kestrel Bridge for 12 years" },
+    // One with nothing to check
+    { id: "c3", text: "it was approved" },
+  ];
+  const result = finishCheck("t", "m", prepareCheck(claimsHere, fullParts, sourceTexts), yesTo(1, 2, 3));
+  const ok = Object.fromEntries(result.claims.map((c) => [c.id, c.ok]));
+  assert.deepEqual(ok, { overall: true, c1: true, c2: false, c3: false });
+  assert.match(result.claims.find((c) => c.id === "c2")?.why ?? "", /number "12"/);
+  assert.equal(result.claims.find((c) => c.id === "c1")?.parts, 0);
+  // A part the judge rejected still fails the claim it was filed under, even when others cover it
+  const rejected = finishCheck("t", "m", prepareCheck(claimsHere.slice(0, 2), [...fullParts, { claim: "c1", part: "approved the bridge", source: 1, quote: "council on Tuesday approved the Kestrel Bridge" }], sourceTexts), yesTo(1, 2, 3));
+  assert.equal(rejected.claims.find((c) => c.id === "c1")?.ok, false);
+  // No part passed at all: nothing is shown
+  const none = finishCheck("t", "m", prepareCheck(claimsHere.slice(0, 2), fullParts, sourceTexts), yesTo());
+  assert.ok(none.claims.every((c) => !c.ok));
+});
