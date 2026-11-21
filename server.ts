@@ -116,6 +116,7 @@ import {
 import { GROQ_VISION_IMAGE_TOKENS, GROQ_VISION_MODEL, groqVisionOutputRoom, groqVisionSkipReason } from "./server/groqVision";
 import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_PICKER_INSTRUCTION } from "./server/claimPicker";
 import { exifDateCheck } from "./server/dateGap";
+import { GROQ_RETRY_MAX_WAIT_MS, groqResetMs, groqRetryWait } from "./server/groqRetry";
 import {
   BACKUP_PARTS_INSTRUCTION,
   BACKUP_PARTS_NOTICE,
@@ -8475,7 +8476,9 @@ async function verifyClaimCascade(
       console.info(`[Tier 2: Groq] Skipped for this answer, which rates video claims: ${GROQ_MODELS.filter((m) => !groqModels.includes(m)).join(", ")} (its answers with video claims ran past a 900-token output cap).`);
     }
 
-    const answer = await runTier<string>({
+    // Each Groq model's 429 in this tier, with how long Groq said to wait (see groqRetryWait)
+    const groq429 = new Map<string, number | null>();
+    const groqTier: TierSpec<string> = {
       label: "Tier 2 Groq",
       provider: "groq",
       models: groqModels,
@@ -8516,6 +8519,7 @@ async function verifyClaimCascade(
 
           if (resp.status !== 200) {
             const detail = await describeLlmHttpError(resp);
+            if (resp.status === 429) groq429.set(model, groqResetMs(resp.headers, detail));
             // In JSON mode Groq answers 400 when the output is not complete JSON, which is
             // what reaching the output cap in the middle of an answer produces
             if (resp.status === 400 && /failed to generate json|json_validate_failed/i.test(detail)) {
@@ -8551,7 +8555,27 @@ async function verifyClaimCascade(
             : { kind: "network", detail: describeLlmError(err, timeoutMs) };
         }
       },
-    });
+    };
+    let answer = await runTier<string>(groqTier);
+    // Every Groq model answered 429, or is cooling down after one: wait once for the soonest reset
+    // Groq gave (at most GROQ_RETRY_MAX_WAIT_MS, and only with time left for a call after it), then
+    // try the tier once more (see groqRetryWait)
+    if (!answer && budgetLeft() > 0) {
+      const states = groqModels.map((model) => {
+        if (groq429.has(model)) return { model, waitMs: groq429.get(model) ?? null };
+        const cooling = groqPool.keys.map((_key, i) => activeCooldown("groq", model, i)).find((c) => c?.reason === "HTTP 429");
+        return { model, waitMs: cooling ? cooling.secondsLeft * 1000 : null };
+      });
+      const wait = groqRetryWait(states, { maxWaitMs: GROQ_RETRY_MAX_WAIT_MS, budgetLeftMs: budgetLeft(), minCallMs: Math.min(GROQ_CALL_TIMEOUT_MS, 15_000) });
+      if (wait !== null) {
+        console.warn(`[Tier 2: Groq] Every model answered 429 (${states.map((st) => `${st.model} ${((st.waitMs ?? 0) / 1000).toFixed(1)}s`).join(", ")}); waiting ${(wait / 1000).toFixed(1)}s for the soonest reset, then trying once more.`);
+        // A little past the reset, so its cooldown has ended
+        await new Promise((resolve) => setTimeout(resolve, wait + 250));
+        answer = await runTier<string>(groqTier);
+      } else if (states.every((st) => st.waitMs !== null)) {
+        console.info(`[Tier 2: Groq] Every model answered 429, but the soonest reset (${(Math.min(...states.map((st) => st.waitMs as number)) / 1000).toFixed(1)}s) is past ${GROQ_RETRY_MAX_WAIT_MS / 1000}s or the time budget: no retry.`);
+      }
+    }
 
     if (answer) {
       const duration = Number(((Date.now() - startTime) / 1000).toFixed(2));
