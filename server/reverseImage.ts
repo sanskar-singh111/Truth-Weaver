@@ -35,8 +35,25 @@ export interface ReverseImageResult {
   note: string;
 }
 
-// Matches whose pages are kept on a result
+// Matches whose pages are kept on a result, in Lens's order
 export const LENS_PAGES_KEPT = 20;
+// Further matches kept, past those, because their page is on a site the checks ask about
+export const LENS_CHECKED_PAGES_KEPT = 50;
+
+/**
+ * The matches whose pages are kept on a result: the first LENS_PAGES_KEPT in Lens's order, then
+ * every later one whose page, its redirect link unwrapped (see unwrapRedirect), is on a site the
+ * checks ask about (`onCheckedSite`: a fact-checker's or a news site, where the posting outlet's
+ * is), up to LENS_CHECKED_PAGES_KEPT. The site is read from the page's address only, never from
+ * the name Lens shows for it: a match whose address cannot be read is never kept for its site.
+ */
+export function lensPagesToKeep<T extends { link: string }>(matches: T[], onCheckedSite: (pageUrl: string) => boolean): T[] {
+  const later = matches.slice(LENS_PAGES_KEPT).filter((m) => {
+    const target = unwrapRedirect(m.link);
+    return target !== null && onCheckedSite(target);
+  });
+  return [...matches.slice(0, LENS_PAGES_KEPT), ...later.slice(0, LENS_CHECKED_PAGES_KEPT)];
+}
 
 export const REVERSE_IMAGE_NOTE =
   "A search result, not proof: Google Lens shows where the same image appears and the date its page gives, often only roughly. An earlier match suggests the image is older than the post, but a page's date can be wrong or later edited.";

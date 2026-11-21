@@ -150,7 +150,7 @@ import {
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
-import { isXPostImageUrl, isXVideoPosterUrl, LENS_PAGES_KEPT, readLensMatches, reverseImageResult, unwrapRedirect, type ReverseImageResult } from "./server/reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, lensPagesToKeep, readLensMatches, reverseImageResult, unwrapRedirect, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1385,7 +1385,8 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Pro
       ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
       matches: matches.length,
       earliest,
-      pages: matches.slice(0, LENS_PAGES_KEPT).map((m) => ({ link: m.link, source: m.source, title: m.title })),
+      // The site checks run on every match before the list is cut (see lensPagesToKeep)
+      pages: lensPagesToKeep(matches, (page) => ["fact-checker", "news"].includes(classifySourceType(page))).map((m) => ({ link: m.link, source: m.source, title: m.title })),
     };
     searchCache.set(cacheKey, result);
     console.log(

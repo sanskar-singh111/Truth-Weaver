@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult, unwrapRedirect } from "./reverseImage";
+import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult, unwrapRedirect, lensPagesToKeep, LENS_PAGES_KEPT } from "./reverseImage";
 
 const NOW = Date.UTC(2026, 9, 22);
 
@@ -76,4 +76,19 @@ test("a match's redirect link is unwrapped to the page it carries, or left out w
   assert.equal(unwrapRedirect("https://www.instagram.com/reel/AbC123/"), "https://www.instagram.com/reel/AbC123/");
   assert.equal(unwrapRedirect("not a link"), null);
   assert.equal(unwrapRedirect("javascript:alert(1)"), null);
+});
+
+test("matches on a checked site are kept past the first ones, by their address only, never by the name shown", () => {
+  const filler = Array.from({ length: LENS_PAGES_KEPT + 10 }, (_v, i) => ({ link: `https://www.google.com/goto?url=CAES${i}`, source: "Social" }));
+  const late = [
+    { link: "https://www.google.com/url?q=https://factcheck.example-checker.org/airport-clip", source: "Example Checker" },
+    // Shown as a fact-checker, but its address cannot be read: not kept for its site
+    { link: "https://www.google.com/goto?url=CAESopaque", source: "Example Checker" },
+    { link: "https://www.othersite.com/page", source: "Other" },
+  ];
+  const kept = lensPagesToKeep([...filler, ...late], (page) => new URL(page).hostname.startsWith("factcheck."));
+  assert.equal(kept.length, LENS_PAGES_KEPT + 1);
+  assert.equal(kept[kept.length - 1].link, late[0].link);
+  assert.ok(!kept.includes(late[1]));
+  assert.ok(!kept.includes(late[2]));
 });
