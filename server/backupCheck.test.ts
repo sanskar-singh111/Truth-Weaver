@@ -8,6 +8,8 @@ import {
   MAX_JUDGED_PARTS,
   QUOTE_MAX_WORDS,
   capQuote,
+  MAX_QUOTES_PER_PART,
+  judgeInput,
   quoteForm,
   applyToAnswer,
   claimElements,
@@ -129,7 +131,7 @@ test("the Supported claims of an answer are found, and the failed ones made Unve
   };
   const found = supportedClaims(parsed, CLAIM, (id) => (id === "V1" ? "A video claim" : null));
   assert.deepEqual(found.map((c) => c.id), ["overall", "c1", "V1"]);
-  assert.deepEqual(readSupportedParts(parsed), [{ claim: "c1", part: "approved", source: 1, quote: "approved the bridge" }]);
+  assert.deepEqual(readSupportedParts(parsed), [{ claim: "c1", part: "approved", source: 1, quotes: [{ source: 1, text: "approved the bridge" }] }]);
   applyToAnswer(parsed, { tier: "t", model: "m", judge: null, allOk: false, claims: [
     { id: "overall", text: CLAIM, parts: 0, ok: false, why: "x" },
     { id: "c1", text: "", parts: 1, ok: false, why: "x" },
@@ -145,12 +147,13 @@ test("the Supported claims of an answer are found, and the failed ones made Unve
 
 test("the backup prompt asks for each part with a word-for-word quote, conditions, durations and negations included", () => {
   assert.match(BACKUP_PARTS_INSTRUCTION, /"supported_parts"/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /at most 25 words copied character for character/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /≤25 words copied exactly from source n>" or a list of ≤3 such pieces/);
   assert.match(BACKUP_PARTS_INSTRUCTION, /each condition, duration, negation .*number, name and place/);
   assert.match(BACKUP_PARTS_INSTRUCTION, /only if .* is "Supported"/);
-  assert.match(BACKUP_PARTS_INSTRUCTION, /Otherwise leave the key out/);
+  assert.match(BACKUP_PARTS_INSTRUCTION, /Else omit the key/);
   // Short, since it comes out of the answer's own output room within Groq's budget
-  assert.ok(BACKUP_PARTS_INSTRUCTION.length < 650, `${BACKUP_PARTS_INSTRUCTION.length} chars`);
+  // No longer than it was before quotes could come in pieces (537 characters)
+  assert.ok(BACKUP_PARTS_INSTRUCTION.length <= 537, `${BACKUP_PARTS_INSTRUCTION.length} chars`);
   assert.equal(BACKUP_PARTS_NOTICE, "The backup model's Supported was not shown, part by part, by a quoted source.");
 });
 
@@ -162,7 +165,7 @@ test("a quote is checked and judged on its first 25 words only", () => {
   assert.equal(capQuote(longQuote), words.slice(0, 25).join(" "));
   const prepared = prepareCheck([{ id: "overall", text: "A claim" }], [{ claim: "overall", part: "a part", source: 1, quote: longQuote }], (n) => (n === 1 ? [source] : []));
   assert.equal(prepared.toJudge.length, 1);
-  assert.equal(prepared.toJudge[0].quote, words.slice(0, 25).join(" "));
+  assert.deepEqual(prepared.toJudge[0].quotes, [words.slice(0, 25).join(" ")]);
   // Changed words within the first 25 still fail
   const changed = prepareCheck([{ id: "overall", text: "A claim" }], [{ claim: "overall", part: "a part", source: 1, quote: `word1 wordX ${words.slice(2).join(" ")}` }], (n) => (n === 1 ? [source] : []));
   assert.equal(changed.toJudge.length, 0);
@@ -182,4 +185,33 @@ test("quotes and sources are compared after hyphens, dashes, quote marks and spa
   assert.equal(quoteForm("A\u00A0B\u2009C\u3000D"), "a b c d");
   // Different words still fail
   assert.ok(!quoteInSource("A 16-year-old student was injured", [source]));
+});
+
+test("a part may be shown by up to three pieces of quotes, each checked on its own and judged together", () => {
+  const source1 = "Police detained more than 700 people, including party leaders Asha Verne, Tomas Quill and Rina Bose, on Friday.";
+  const source2 = "Among those held in the capital was Tomas Quill.";
+  const texts = (n: number) => (n === 1 ? [source1] : n === 2 ? [source2] : []);
+  const claim = [{ id: "overall", text: "More than 700 protesters, including Asha Verne and Tomas Quill, were detained" }];
+  const parsed = {
+    supported_parts: [
+      { claim: "overall", part: "including Asha Verne and Tomas Quill", source: 1, quote: ["including party leaders Asha Verne", { source: 2, quote: "was Tomas Quill" }] },
+      { claim: "overall", part: "more than 700 were detained", source: 1, quote: "Police detained more than 700 people" },
+    ],
+  };
+  const parts = readSupportedParts(parsed);
+  assert.deepEqual(parts[0].quotes, [{ source: 1, text: "including party leaders Asha Verne" }, { source: 2, text: "was Tomas Quill" }]);
+  const prepared = prepareCheck(claim, parts, texts);
+  assert.equal(prepared.toJudge.length, 2);
+  assert.deepEqual(prepared.toJudge[0].quotes, ["including party leaders Asha Verne", "was Tomas Quill"]);
+  assert.match(judgeInput(prepared.toJudge), /Quotes, read together: "including party leaders Asha Verne" \.\.\. "was Tomas Quill"/);
+  assert.equal(finishCheck("t", "m", prepared, { kind: "answered", yes: new Set([1, 2]), who: "j" }).allOk, true);
+  // One piece not word for word, or too short, fails the whole part
+  for (const bad of ["including Asha Verne and Tomas Quill", "Quill"]) {
+    const p = prepareCheck(claim, [{ ...parts[0], quotes: [parts[0].quotes![0], { source: 2, text: bad }] }], texts);
+    assert.equal(p.toJudge.length, 0);
+  }
+  // More than three pieces fails it
+  assert.equal(MAX_QUOTES_PER_PART, 3);
+  const four = prepareCheck(claim, [{ ...parts[1], quotes: Array.from({ length: 4 }, () => ({ source: 1, text: "Police detained more than 700 people" })) }], texts);
+  assert.match(four.parts[0].failed ?? "", /more than 3/);
 });

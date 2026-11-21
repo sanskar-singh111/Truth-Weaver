@@ -23,6 +23,9 @@ export const MAX_JUDGED_PARTS = 16;
 // A quote must have at least this many words; only its first QUOTE_MAX_WORDS are checked and judged
 export const QUOTE_MIN_WORDS = 2;
 export const QUOTE_MAX_WORDS = 25;
+// A part may be shown by up to this many pieces of quoted text (its words can be apart in a
+// source, or in two sources); each piece is checked on its own
+export const MAX_QUOTES_PER_PART = 3;
 
 /**
  * What a backup model is told to add to its answer (Groq and OpenRouter only). Kept short: every
@@ -30,7 +33,7 @@ export const QUOTE_MAX_WORDS = 25;
  * at that cap is lost), and a model with nothing Supported writes nothing for it.
  */
 export const BACKUP_PARTS_INSTRUCTION =
-  `\nSUPPORTED PARTS: only if a verdict_label, atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or that entry's claim_id, "part": "<one part, a few words>", "source": <n>, "quote": "<at most ${QUOTE_MAX_WORDS} words copied character for character from source n>"}], one entry per part: who did what, and each condition, duration, negation ("not", "any"), number, name and place. A part no source states word for word means that claim is "Unverified". Otherwise leave the key out.\n`;
+  `\nSUPPORTED PARTS: only if verdict_label or an atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or its claim_id, "part": "<a few words>", "source": <n>, "quote": "<≤${QUOTE_MAX_WORDS} words copied exactly from source n>" or a list of ≤${MAX_QUOTES_PER_PART} such pieces}], one per part: who did what, and each condition, duration, negation ("not", "any"), number, name and place. A part no source states means that claim is "Unverified". Else omit the key.\n`;
 
 // ------------------------------------------------------------------------------
 // The elements of a claim that must each be in a part
@@ -130,14 +133,38 @@ export function claimElements(claim: string): ClaimElement[] {
 // The parts and their quotes
 // ------------------------------------------------------------------------------
 
+// One piece of quoted text, and the numbered source it is from
+export interface QuoteFragment {
+  source: number | null;
+  text: string;
+}
+
 export interface QuotedPart {
   claim: string | null;
   part: string;
+  // The source the part names; a piece of its quote is from it unless the piece names another
   source: number | null;
-  quote: string;
+  // One quote, or several pieces (see MAX_QUOTES_PER_PART)
+  quote?: string;
+  quotes?: QuoteFragment[];
 }
 
-/** The "supported_parts" of a backup answer, as given; entries without a part are dropped */
+const sourceNumber = (value: unknown): number | null => {
+  const n = Number(String(value ?? "").replace(/[^\d]/g, ""));
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/** A part's pieces of quoted text: its "quotes", or its one "quote" from its own source */
+export function fragmentsOf(part: QuotedPart): QuoteFragment[] {
+  if (part.quotes) return part.quotes;
+  return part.quote && part.quote.trim() ? [{ source: part.source, text: part.quote.trim() }] : [];
+}
+
+/**
+ * The "supported_parts" of a backup answer, as given; entries without a part are dropped. A
+ * "quote" (or "quotes") is one text or a list of pieces, each a text from the part's own source,
+ * or an object naming its own source ({"source": n, "quote": "..."}).
+ */
 export function readSupportedParts(parsed: any): QuotedPart[] {
   const raw = Array.isArray(parsed?.supported_parts) ? parsed.supported_parts : [];
   const parts: QuotedPart[] = [];
@@ -145,12 +172,22 @@ export function readSupportedParts(parsed: any): QuotedPart[] {
     if (!entry || typeof entry !== "object") continue;
     const part = typeof entry.part === "string" ? entry.part.trim() : "";
     if (!part) continue;
-    const n = Number(String(entry.source ?? "").replace(/[^\d]/g, ""));
+    const source = sourceNumber(entry.source);
+    const given = entry.quotes ?? entry.quote;
+    const pieces: QuoteFragment[] = (Array.isArray(given) ? given : [given])
+      .map((piece: any): QuoteFragment | null =>
+        typeof piece === "string"
+          ? { source, text: piece.trim() }
+          : piece && typeof piece === "object" && typeof (piece.quote ?? piece.text) === "string"
+          ? { source: sourceNumber(piece.source) ?? source, text: String(piece.quote ?? piece.text).trim() }
+          : null
+      )
+      .filter((piece: QuoteFragment | null): piece is QuoteFragment => piece !== null && piece.text !== "");
     parts.push({
       claim: typeof entry.claim === "string" && entry.claim.trim() ? entry.claim.trim() : null,
       part: part.slice(0, 300),
-      source: Number.isInteger(n) && n > 0 ? n : null,
-      quote: typeof entry.quote === "string" ? entry.quote.trim() : "",
+      source,
+      quotes: pieces,
     });
   }
   return parts;
@@ -219,7 +256,8 @@ export interface PartToJudge {
   claimId: string | null;
   claimText: string;
   part: string;
-  quote: string;
+  // Its pieces of quoted text, each cut to QUOTE_MAX_WORDS, read together by the judge
+  quotes: string[];
 }
 
 export interface PreparedCheck {
@@ -236,24 +274,33 @@ function ownersOf(part: { claim: string | null }, claims: CheckedClaim[]): strin
   return own ? [own.id] : claims.map((c) => c.id);
 }
 
+/** Why a piece of quoted text fails before the judge, or null when it passes (see quoteInSource) */
+function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n: number) => string[]): string | null {
+  const texts = piece.source !== null ? sourceTexts(piece.source) : [];
+  if (texts.length === 0) return `part "${part.part}" names no numbered source for its quote`;
+  if (!quoteInSource(capQuote(piece.text), texts)) return `a quote for part "${part.part}" is not in source [${piece.source}] word for word`;
+  return null;
+}
+
 /**
- * The checks made in code before the judge: every part has a quote of a numbered source, and
- * the quote is in that source's text (see quoteInSource). `sourceTexts` gives a source's texts by
- * its number (none: not a numbered source). The parts that pass go to the judge.
+ * The checks made in code before the judge: every part has one to MAX_QUOTES_PER_PART pieces of
+ * quoted text, and each piece, on its own, is in its numbered source's text word for word (see
+ * quoteInSource), with at least QUOTE_MIN_WORDS words and cut to QUOTE_MAX_WORDS. `sourceTexts`
+ * gives a source's texts by its number (none: not a numbered source). The parts that pass go to
+ * the judge with all their pieces.
  */
 export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[]): PreparedCheck {
   const rows: PreparedCheck["parts"] = [];
   const toJudge: PartToJudge[] = [];
   for (const part of parts) {
     const owners = ownersOf(part, claims);
-    const texts = part.source !== null ? sourceTexts(part.source) : [];
-    const failed = !part.quote
-      ? `part "${part.part}" has no quote`
-      : texts.length === 0
-      ? `part "${part.part}" names no numbered source`
-      : !quoteInSource(capQuote(part.quote), texts)
-      ? `the quote for part "${part.part}" is not in source [${part.source}] word for word`
-      : null;
+    const pieces = fragmentsOf(part);
+    const failed =
+      pieces.length === 0
+        ? `part "${part.part}" has no quote`
+        : pieces.length > MAX_QUOTES_PER_PART
+        ? `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`
+        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ?? null;
     let judged: number | null = null;
     if (!failed) {
       judged = toJudge.length + 1;
@@ -262,7 +309,7 @@ export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], source
         claimId: owners.length === 1 ? owners[0] : null,
         claimText: claims.find((c) => c.id === owners[0])?.text ?? "",
         part: part.part,
-        quote: capQuote(part.quote),
+        quotes: pieces.map((piece) => capQuote(piece.text)),
       });
     }
     rows.push({ part, owners, failed, judged });
@@ -271,14 +318,18 @@ export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], source
 }
 
 export const JUDGE_INSTRUCTION =
-  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source. Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
+  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source (or up to three pieces of quotes, to be read together). Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
   `A quote about something related but different (another condition, another time span, another number, a different person, or the event in general without this detail) is "no". A quote that only makes the part likely is "no". ` +
   `Reply with one JSON object and nothing else: {"answers": [{"n": <item number>, "states": "yes" | "no"}]}, one entry per item.`;
 
 /** The judge's input: one block per part */
 export function judgeInput(items: PartToJudge[]): string {
   return items
-    .map((item) => `[${item.n}] Claim: "${item.claimText.slice(0, 300)}"\nPart: "${item.part}"\nQuote: "${item.quote}"`)
+    .map(
+      (item) =>
+        `[${item.n}] Claim: "${item.claimText.slice(0, 300)}"\nPart: "${item.part}"\n` +
+        (item.quotes.length === 1 ? `Quote: "${item.quotes[0]}"` : `Quotes, read together: ${item.quotes.map((q) => `"${q}"`).join(" ... ")}`)
+    )
     .join("\n\n");
 }
 
