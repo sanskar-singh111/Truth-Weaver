@@ -59,7 +59,7 @@ import { scoreSignalLabel } from "../lib/sensorLabels";
 import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { atomicClaimsRepeatClaims, matrixTargetClaim } from "../lib/mediaClaims";
-import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "../lib/factCheckLookups";
+import { countClaimLookups, describeClaimLookups, otherFactChecksLines, unlookedClaimsText } from "../lib/factCheckLookups";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
@@ -1398,19 +1398,11 @@ Takeaway: ${ov.takeaway}`;
               flow
               icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
             >
-              {otherFactChecks.some((fc) => fc.found_by === "media_fact_check_search") && (
-                <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-                  {otherFactChecks.filter((fc) => fc.found_by === "media_fact_check_search").length} found by a search of fact-checkers&apos; sites for this media
-                  are about a different or earlier event, so they are listed here and not used as sources.
+              {otherFactChecksLines(otherFactChecks, factChecksWereJudged).map((line, i) => (
+                <p key={i} className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                  {line}
                 </p>
-              )}
-              <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-                {factChecksWereJudged
-                  ? `${otherFactChecks.length} more returned by the same keyword search. The answering model did not judge ${
-                      otherFactChecks.length === 1 ? "it" : "them"
-                    } to review this claim.`
-                  : `${otherFactChecks.length} returned by keyword search. No model checked which of them review this claim.`}
-              </p>
+              ))}
               {renderFactCheckList(otherFactChecks)}
             </Section>
           )}

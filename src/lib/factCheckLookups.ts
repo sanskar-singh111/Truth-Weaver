@@ -42,3 +42,30 @@ export function describeClaimLookups(count: ClaimLookupCount, noun: string = "vi
   const lookups = `${count.lookups} ${count.lookups === 1 ? "lookup" : "lookups"} of the ${noun}'s claims`;
   return `${entries} from ${lookups}${count.failed > 0 ? ` (${count.failed} failed)` : ""}`;
 }
+
+/**
+ * The lines above the "Other fact-checks" list, one per place its entries came from: Google's
+ * Fact Check API (the answering model did not judge them to review this claim, or no model
+ * judged them), and the search of fact-checkers' sites for the post's media (pages about a
+ * different or earlier event, never used as sources). Each counts only its own entries.
+ */
+export function otherFactChecksLines(items: Array<{ found_by?: string | null }>, judged: boolean): string[] {
+  const fromMediaSearch = items.filter((fc) => fc.found_by === "media_fact_check_search").length;
+  const fromApi = items.length - fromMediaSearch;
+  const lines: string[] = [];
+  if (fromApi > 0) {
+    lines.push(
+      judged
+        ? `${fromApi} returned by Google's Fact Check API that the answering model did not judge to review this claim.`
+        : `${fromApi} returned by Google's Fact Check API by keyword search. No model checked which of them review this claim.`
+    );
+  }
+  if (fromMediaSearch > 0) {
+    lines.push(
+      `${fromMediaSearch} found by a search of fact-checkers' sites for this media ${fromMediaSearch === 1 ? "is" : "are"} about a different or earlier event, so ${
+        fromMediaSearch === 1 ? "it is" : "they are"
+      } listed here and not used as a source.`
+    );
+  }
+  return lines;
+}

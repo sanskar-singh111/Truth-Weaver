@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countClaimLookups, describeClaimLookups, unlookedClaimsText } from "./factCheckLookups";
+import { countClaimLookups, describeClaimLookups, otherFactChecksLines, unlookedClaimsText } from "./factCheckLookups";
 
 test("the lookups sent for a video's claims are counted, with the entries they returned", () => {
   const claims = [
@@ -35,4 +35,18 @@ test("claims that exist but were not looked up are said so, never called a reque
     unlookedClaimsText([{ fact_check: { status: "not_configured", hits: 0 } }], "image"),
     "No lookup for the post as a whole, which had no text, and none of the image's 1 claim was looked up on its own: the Fact Check API is not configured on this server."
   );
+});
+
+test("the other fact-checks are counted by where each came from", () => {
+  const api = { found_by: undefined };
+  const media = { found_by: "media_fact_check_search" };
+  assert.deepEqual(otherFactChecksLines([api, media, media, media, media, media], true), [
+    "1 returned by Google's Fact Check API that the answering model did not judge to review this claim.",
+    "5 found by a search of fact-checkers' sites for this media are about a different or earlier event, so they are listed here and not used as a source.",
+  ]);
+  assert.deepEqual(otherFactChecksLines([media], true), [
+    "1 found by a search of fact-checkers' sites for this media is about a different or earlier event, so it is listed here and not used as a source.",
+  ]);
+  assert.deepEqual(otherFactChecksLines([api, api], false), ["2 returned by Google's Fact Check API by keyword search. No model checked which of them review this claim."]);
+  assert.deepEqual(otherFactChecksLines([], true), []);
 });
