@@ -9,9 +9,9 @@
 // says that fact-checkers rated a matching video, not confirmed to be this one.
 // server.ts runs the search and applies the rule.
 
-import { containsWord } from "./relevance";
+import { containsWord, normalize } from "./relevance";
 import { carriesPostMedia } from "./outletPost";
-import { namesAccount } from "./evidenceRule";
+import { mentionsMedia, namesAccount } from "./evidenceRule";
 
 // Words of the event kept in the query
 export const MEDIA_FACT_CHECK_EVENT_WORDS = 8;
@@ -118,6 +118,42 @@ function pageKey(rawUrl: string): string {
 export function lensMatchedPage(pageUrl: string, lensMatchLinks: readonly string[]): boolean {
   const key = pageKey(pageUrl);
   return key !== "" && lensMatchLinks.some((link) => pageKey(link) === key);
+}
+
+// Words too general to name one event: kinds of place or thing, media words, and broad places.
+// An event term made only of these ("US airports") does not name the event.
+const GENERIC_EVENT_WORDS = new Set(
+  (
+    "airport airports flight flights plane planes airline airlines passenger passengers video videos clip clips footage photo photos image images " +
+    "viral news breaking latest today people crowd crowds city cities country state states police government official officials road roads " +
+    "us u.s usa america american americans uk britain india indian world global international national nationwide europe china"
+  ).split(" ")
+);
+
+/** Whether a term is made only of generic words (see GENERIC_EVENT_WORDS) */
+function isGenericTerm(term: string): boolean {
+  const words = normalize(term).split(/[^\p{L}\p{N}.]+/u).filter(Boolean);
+  return words.length === 0 || words.every((w) => GENERIC_EVENT_WORDS.has(w.replace(/\.$/, "")));
+}
+
+/**
+ * The terms that name the post's event: the query writer's anchors (both spellings), or, without
+ * them, the name-like words of the post's text, leaving out any made only of generic words.
+ */
+export function specificEventTerms(anchors: Array<{ en: string | null; hi: string | null }> | null, fallbackNames: string[]): string[] {
+  const spellings = anchors && anchors.length > 0 ? anchors.flatMap((a) => [a.en, a.hi]) : fallbackNames;
+  return [...new Set(spellings.filter((t): t is string => Boolean(t && t.trim())).map((t) => t.trim()))].filter((t) => !isGenericTerm(t));
+}
+
+/**
+ * Whether a fact-checker's page may stand as a check of this post's media: its title (or the
+ * claim it rates) names one of the event's specific terms (see specificEventTerms) and is about a
+ * video or image. Its body text does not count: a page on another event can mention the same
+ * agency or place in passing.
+ */
+export function titleNamesEventMedia(page: { title: string | null; ratedClaim?: string | null }, eventTerms: string[]): boolean {
+  const text = `${page.title ?? ""} ${page.ratedClaim ?? ""}`;
+  return eventTerms.some((t) => containsWord(text, t)) && mentionsMedia(text);
 }
 
 export interface MediaFactCheck {

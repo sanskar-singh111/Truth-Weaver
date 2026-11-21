@@ -11,6 +11,8 @@ import {
   sameClipRule,
   sameClipTie,
   sameClipWarning,
+  specificEventTerms,
+  titleNamesEventMedia,
   withLowScoreNote,
   type MediaFactCheck,
 } from "./mediaFactCheck";
@@ -149,4 +151,20 @@ test("an older fact-check of a recycled clip stays eligible when Lens matched th
   assert.ok(!lensMatchedPage(older, []));
   assert.ok(!lensMatchedPage(older, ["https://factcheck.example-checker.org/2025/01/another-clip"]));
   assert.ok(!lensMatchedPage("not a url", [older]));
+});
+
+test("a page stands as a check of the post's media only when its title names the event's specific terms and a video or image", () => {
+  const terms = specificEventTerms([{ en: "QRA", hi: null }, { en: "US airports", hi: null }, { en: "Riverton harbour", hi: "रिवरटन बंदरगाह" }], []);
+  // Generic terms ("US airports") are left out; specific ones and their other spellings are kept
+  assert.deepEqual(terms, ["QRA", "Riverton harbour", "रिवरटन बंदरगाह"]);
+  assert.ok(titleNamesEventMedia({ title: "Fact Check: Video of passengers stranded after QRA ground stop is AI-generated" }, terms));
+  assert.ok(titleNamesEventMedia({ title: "No rating here", ratedClaim: "Photo shows Riverton harbour flooded" }, terms));
+  // A page on another event that only mentions the agency in its body, or a title with no media, or only generic words
+  assert.ok(!titleNamesEventMedia({ title: "Did an airline ignore a storm warning?" }, terms));
+  assert.ok(!titleNamesEventMedia({ title: "What the QRA said about funding" }, terms));
+  assert.ok(!titleNamesEventMedia({ title: "Viral video of US airports is fake" }, terms));
+  assert.ok(!titleNamesEventMedia({ title: null }, terms));
+  // Without anchors the post's name-like words stand in, generic ones left out
+  assert.deepEqual(specificEventTerms(null, ["video", "qra", "usa"]), ["qra"]);
+  assert.deepEqual(specificEventTerms([], ["U.S.", "Airport"]), []);
 });

@@ -49,7 +49,7 @@ import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/c
 import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
-import { aboutClaimWithoutAnchors, matchingExcerpt } from "./server/pageExcerpt";
+import { aboutClaimWithoutAnchors, claimNameTerms, matchingExcerpt } from "./server/pageExcerpt";
 import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
 import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuthor";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
@@ -141,6 +141,8 @@ import {
   mediaFactCheckRating,
   sameClipRule,
   sameClipTie,
+  specificEventTerms,
+  titleNamesEventMedia,
   withLowScoreNote,
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
@@ -7371,9 +7373,13 @@ async function verifyClaimCascade(
   }
   const listedSoFar = [...beforeOutlet, ...outletSiteAdded];
   const mediaFactCheckNew = mediaFactCheckResults.filter(notAFactCheck).filter((r: any) => !listedSoFar.some((s) => isSameSource(s, r)));
+  // A page stands as a check of this post's media only when its title names the event (a
+  // specific term of it, not "airport" or "video") and a video or image, or quotes the post; its
+  // body text does not count (see titleNamesEventMedia). It must not be dated well before the post.
+  const eventTerms = specificEventTerms(relevance?.anchors ?? null, claimNameTerms(cleanClaim));
   const aboutHere = (r: any) =>
     aboutThisEvent({
-      aboutEvent: (Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string)) || aboutEvent(r),
+      aboutEvent: (Boolean(captionText) && quotesCaption(String(r.title ?? ""), captionText as string)) || titleNamesEventMedia({ title: r.title ?? null }, eventTerms),
       pageDay: isoDay(r.date),
       postDay,
     });
