@@ -12,6 +12,7 @@ import {
   sameClipTie,
   sameClipWarning,
   specificEventTerms,
+  specificEventWords,
   titleNamesEventMedia,
   withLowScoreNote,
   type MediaFactCheck,
@@ -167,4 +168,14 @@ test("a page stands as a check of the post's media only when its title names the
   // Without anchors the post's name-like words stand in, generic ones left out
   assert.deepEqual(specificEventTerms(null, ["video", "qra", "usa"]), ["qra"]);
   assert.deepEqual(specificEventTerms([], ["U.S.", "Airport"]), []);
+});
+
+test("a title that names the agency with another of its stories is not this event", () => {
+  const terms = specificEventTerms([{ en: "QRA", hi: null }], []);
+  const words = specificEventWords(["grounded", "flights", "cancelled", "airport", "ग्राउंडेड"]);
+  assert.deepEqual(words, ["grounded", "cancelled", "ग्राउंडेड"]);
+  assert.ok(titleNamesEventMedia({ title: "Video of crowds after QRA grounded all flights is AI-generated" }, terms, words));
+  assert.ok(!titleNamesEventMedia({ title: "Does video show the QRA chief changing his stance on funding?" }, terms, words));
+  // Only generic event words: the specific term and the media are enough
+  assert.ok(titleNamesEventMedia({ title: "Does video show the QRA chief changing his stance on funding?" }, terms, specificEventWords(["flights", "airport"])));
 });

@@ -142,6 +142,7 @@ import {
   sameClipRule,
   sameClipTie,
   specificEventTerms,
+  specificEventWords,
   titleNamesEventMedia,
   withLowScoreNote,
   type MediaFactCheck,
@@ -7378,9 +7379,10 @@ async function verifyClaimCascade(
   // specific term of it, not "airport" or "video") and a video or image, or quotes the post; its
   // body text does not count (see titleNamesEventMedia). It must not be dated well before the post.
   const eventTerms = specificEventTerms(relevance?.anchors ?? null, claimNameTerms(cleanClaim));
+  const eventActionWords = specificEventWords(relevance?.eventWords);
   const aboutHere = (r: any) =>
     aboutThisEvent({
-      aboutEvent: (Boolean(captionText) && quotesCaption(String(r.title ?? ""), captionText as string)) || titleNamesEventMedia({ title: r.title ?? null }, eventTerms),
+      aboutEvent: (Boolean(captionText) && quotesCaption(String(r.title ?? ""), captionText as string)) || titleNamesEventMedia({ title: r.title ?? null }, eventTerms, eventActionWords),
       pageDay: isoDay(r.date),
       postDay,
     });

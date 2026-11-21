@@ -145,15 +145,24 @@ export function specificEventTerms(anchors: Array<{ en: string | null; hi: strin
   return [...new Set(spellings.filter((t): t is string => Boolean(t && t.trim())).map((t) => t.trim()))].filter((t) => !isGenericTerm(t));
 }
 
+/** The query writer's event words without the generic ones ("flights", "airport", "video") */
+export function specificEventWords(eventWords: string[] | null | undefined): string[] {
+  return [...new Set((eventWords ?? []).map((w) => w.trim()).filter((w) => w && !isGenericTerm(w)))];
+}
+
 /**
  * Whether a fact-checker's page may stand as a check of this post's media: its title (or the
- * claim it rates) names one of the event's specific terms (see specificEventTerms) and is about a
- * video or image. Its body text does not count: a page on another event can mention the same
- * agency or place in passing.
+ * claim it rates) names one of the event's specific terms (see specificEventTerms), says what
+ * happened with one of its specific event words when there are any (see specificEventWords: an
+ * agency named with another of its stories is not this event), and is about a video or image.
+ * Its body text does not count: a page on another event can mention the same agency or place in
+ * passing.
  */
-export function titleNamesEventMedia(page: { title: string | null; ratedClaim?: string | null }, eventTerms: string[]): boolean {
+export function titleNamesEventMedia(page: { title: string | null; ratedClaim?: string | null }, eventTerms: string[], eventWords: string[] = []): boolean {
   const text = `${page.title ?? ""} ${page.ratedClaim ?? ""}`;
-  return eventTerms.some((t) => containsWord(text, t)) && mentionsMedia(text);
+  return (
+    eventTerms.some((t) => containsWord(text, t)) && (eventWords.length === 0 || eventWords.some((w) => containsWord(text, w))) && mentionsMedia(text)
+  );
 }
 
 export interface MediaFactCheck {
