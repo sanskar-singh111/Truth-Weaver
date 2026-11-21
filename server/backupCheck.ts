@@ -156,14 +156,28 @@ export function readSupportedParts(parsed: any): QuotedPart[] {
   return parts;
 }
 
-/** A text as quotes are compared: NFKC, one kind of quote mark, lower case, runs of spaces as one */
+// Hyphens and dashes (U+2010 to U+2015, the minus sign, the small and full-width forms, the two-
+// and three-em dashes), written "-" when quotes are compared
+const DASHES = /[\u2010-\u2015\u2212\u2E3A\u2E3B\uFE58\uFE63\uFF0D]/g;
+// Characters that show nothing (the soft hyphen, zero-width spaces and joiners, the BOM): left out,
+// since one inside a word would otherwise split it from the same word without it
+const INVISIBLE = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g;
+// Spaces of every width, the non-breaking ones included
+const SPACES = /[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g;
+
+/**
+ * A text as quotes are compared: NFKC, every hyphen and dash as "-", invisible characters left
+ * out, curly quote marks straight, every kind of space as one plain space, lower case.
+ */
 export function quoteForm(text: string): string {
   return text
     .normalize("NFKC")
-    .replace(/[‘’‚‛]/g, "'")
-    .replace(/[“”„‟]/g, '"')
+    .replace(INVISIBLE, "")
+    .replace(DASHES, "-")
+    .replace(/[‘’‚‛′`]/g, "'")
+    .replace(/[“”„‟″«»]/g, '"')
+    .replace(SPACES, " ")
     .toLowerCase()
-    .replace(/\s+/g, " ")
     .trim();
 }
 

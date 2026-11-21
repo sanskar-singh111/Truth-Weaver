@@ -8,6 +8,7 @@ import {
   MAX_JUDGED_PARTS,
   QUOTE_MAX_WORDS,
   capQuote,
+  quoteForm,
   applyToAnswer,
   claimElements,
   finishCheck,
@@ -165,4 +166,20 @@ test("a quote is checked and judged on its first 25 words only", () => {
   // Changed words within the first 25 still fail
   const changed = prepareCheck([{ id: "overall", text: "A claim" }], [{ claim: "overall", part: "a part", source: 1, quote: `word1 wordX ${words.slice(2).join(" ")}` }], (n) => (n === 1 ? [source] : []));
   assert.equal(changed.toJudge.length, 0);
+});
+
+test("quotes and sources are compared after hyphens, dashes, quote marks and spaces are made one form", () => {
+  const source = "Kota: A 16-year-old aspirant was injured \u2014 police said the \u201cclash\u201d began at 9\u00A0pm.";
+  // A model's U+2011 non-breaking hyphens
+  assert.ok(quoteInSource("A 16\u2011year\u2011old aspirant was injured", [source]));
+  // Other dashes, the minus sign, curly and straight quote marks, other spaces, case
+  assert.ok(quoteInSource("injured - police said the \"clash\" began", [source]));
+  assert.ok(quoteInSource("injured \u2013 police said the \u2018clash\u2019 began".replace(/\u2018|\u2019/g, '"'), [source]));
+  assert.ok(quoteInSource("BEGAN AT 9 PM", [source]));
+  assert.ok(quoteInSource("a 16\u2212year\u2212old aspirant", [source]));
+  // Invisible characters inside a word are left out on either side
+  assert.ok(quoteInSource("as\u00ADpi\u200Brant was injured", [source]));
+  assert.equal(quoteForm("A\u00A0B\u2009C\u3000D"), "a b c d");
+  // Different words still fail
+  assert.ok(!quoteInSource("A 16-year-old student was injured", [source]));
 });
