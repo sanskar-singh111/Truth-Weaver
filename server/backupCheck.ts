@@ -1,14 +1,16 @@
 // The backup tiers' "Supported", shown part by part. When a backup model (Groq, OpenRouter) rates
-// a claim or the overall verdict "Supported", the answer must also list each part of that claim
-// with a quote from a numbered source ("supported_parts", asked for in BACKUP_PARTS_INSTRUCTION).
-// The claim is split the way the claim picker splits a sentence into claims that each state one
-// thing (see ONE_THING_RULE in server/claimPicker.ts), and every condition, duration, negation,
-// number, name and place is a part of its own. This file checks, in code:
-//   1. every such element of the claim is in one of the parts listed (see claimElements);
-//   2. every quote is in its source's text, word for word (see quoteInSource);
-// and reads the answer of one short judge call (made in server.ts, to a different backup model),
-// which says for each part whether its quote states it. Anything missing or failed makes the
-// claim Unverified (see BACKUP_PARTS_NOTICE). Gemini's answers are never checked here.
+// a claim or the overall verdict "Supported", one verify call to a different backup model (made in
+// server.ts) is given those claims and the same numbered source text the answer saw, and splits
+// each claim into its parts, the way the claim picker splits a sentence into claims that each
+// state one thing (see ONE_THING_RULE in server/claimPicker.ts): every condition, duration,
+// negation, number, name and place is a part of its own. For each part it gives up to
+// MAX_QUOTES_PER_PART quotes from numbered sources and says whether they state it (see
+// VERIFY_INSTRUCTION). This file checks, in code:
+//   1. every quote is in its source's text, word for word (see quoteInSource);
+//   2. every element of each claim is in one of the parts that passed (see claimElements);
+// A part counts only when every quote passes and the verifier said "yes". Anything missing or
+// failed, or a verify call that failed, makes the claim Unverified (see BACKUP_PARTS_NOTICE).
+// Gemini's answers are never checked here.
 
 import { containsWord, normalize } from "./relevance";
 import { claimNameTerms } from "./pageExcerpt";
@@ -18,22 +20,12 @@ export const BACKUP_PARTS_NOTICE = "The backup model's Supported was not shown, 
 // The id the overall claim's parts are listed under
 export const OVERALL_CLAIM_ID = "overall";
 
-// At most this many parts are judged in the one judge call; an answer with more is not checked
-export const MAX_JUDGED_PARTS = 16;
-// A quote must have at least this many words; only its first QUOTE_MAX_WORDS are checked and judged
+// A quote must have at least this many words; only its first QUOTE_MAX_WORDS are checked
 export const QUOTE_MIN_WORDS = 2;
 export const QUOTE_MAX_WORDS = 25;
 // A part may be shown by up to this many pieces of quoted text (its words can be apart in a
 // source, or in two sources); each piece is checked on its own
 export const MAX_QUOTES_PER_PART = 3;
-
-/**
- * What a backup model is told to add to its answer (Groq and OpenRouter only). Kept short: every
- * token of it comes out of the answer's own output room within Groq's budget (an answer cut off
- * at that cap is lost), and a model with nothing Supported writes nothing for it.
- */
-export const BACKUP_PARTS_INSTRUCTION =
-  `\nSUPPORTED PARTS: only if verdict_label or an atomic_claims or video_claims entry is "Supported", add "supported_parts": [{"claim": "${OVERALL_CLAIM_ID}" or its claim_id, "part": "<a few words, in the claim's language>", "source": <n>, "quote": "<≤${QUOTE_MAX_WORDS} words copied exactly from source n, in its language>" or a list of ≤${MAX_QUOTES_PER_PART} such pieces}], one per part: who did what, each condition, duration, negation, number, name and place. A part no source states makes that claim "Unverified". Else omit the key.\n`;
 
 // ------------------------------------------------------------------------------
 // The elements of a claim that must each be in a part
@@ -147,6 +139,8 @@ export interface QuotedPart {
   // One quote, or several pieces (see MAX_QUOTES_PER_PART)
   quote?: string;
   quotes?: QuoteFragment[];
+  // Whether the verifier said its quotes state the part ("states": "yes"); anything else is no
+  states?: boolean;
 }
 
 const sourceNumber = (value: unknown): number | null => {
@@ -160,35 +154,55 @@ export function fragmentsOf(part: QuotedPart): QuoteFragment[] {
   return part.quote && part.quote.trim() ? [{ source: part.source, text: part.quote.trim() }] : [];
 }
 
+// One part as the verifier wrote it, or null when it has no part text
+function readPart(entry: any, claim: string | null): QuotedPart | null {
+  if (!entry || typeof entry !== "object") return null;
+  const part = typeof entry.part === "string" ? entry.part.trim() : "";
+  if (!part) return null;
+  const source = sourceNumber(entry.source);
+  const given = entry.quotes ?? entry.quote;
+  const pieces: QuoteFragment[] = (Array.isArray(given) ? given : [given])
+    .map((piece: any): QuoteFragment | null =>
+      typeof piece === "string"
+        ? { source, text: piece.trim() }
+        : piece && typeof piece === "object" && typeof (piece.quote ?? piece.text) === "string"
+        ? { source: sourceNumber(piece.source) ?? source, text: String(piece.quote ?? piece.text).trim() }
+        : null
+    )
+    .filter((piece: QuoteFragment | null): piece is QuoteFragment => piece !== null && piece.text !== "");
+  return {
+    claim: claim ?? (typeof entry.claim === "string" && entry.claim.trim() ? entry.claim.trim() : null),
+    part: part.slice(0, 300),
+    source,
+    quotes: pieces,
+    states: typeof entry.states === "string" ? entry.states.trim().toLowerCase() === "yes" : entry.states === true,
+  };
+}
+
 /**
- * The "supported_parts" of a backup answer, as given; entries without a part are dropped. A
- * "quote" (or "quotes") is one text or a list of pieces, each a text from the part's own source,
- * or an object naming its own source ({"source": n, "quote": "..."}).
+ * The verify call's answer, read (see VERIFY_INSTRUCTION): every part of every claim, each with
+ * the claim id it was listed under. A quote is a text from the part's own source, or an object
+ * naming its own ({"source": n, "quote": "..."}). null when the answer is not the JSON asked
+ * for. Entries without a part are dropped.
  */
-export function readSupportedParts(parsed: any): QuotedPart[] {
-  const raw = Array.isArray(parsed?.supported_parts) ? parsed.supported_parts : [];
+export function readVerifyAnswer(text: string): QuotedPart[] | null {
+  let parsed: any;
+  try {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    parsed = JSON.parse(start >= 0 && end > start ? text.slice(start, end + 1) : text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed?.claims)) return null;
   const parts: QuotedPart[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") continue;
-    const part = typeof entry.part === "string" ? entry.part.trim() : "";
-    if (!part) continue;
-    const source = sourceNumber(entry.source);
-    const given = entry.quotes ?? entry.quote;
-    const pieces: QuoteFragment[] = (Array.isArray(given) ? given : [given])
-      .map((piece: any): QuoteFragment | null =>
-        typeof piece === "string"
-          ? { source, text: piece.trim() }
-          : piece && typeof piece === "object" && typeof (piece.quote ?? piece.text) === "string"
-          ? { source: sourceNumber(piece.source) ?? source, text: String(piece.quote ?? piece.text).trim() }
-          : null
-      )
-      .filter((piece: QuoteFragment | null): piece is QuoteFragment => piece !== null && piece.text !== "");
-    parts.push({
-      claim: typeof entry.claim === "string" && entry.claim.trim() ? entry.claim.trim() : null,
-      part: part.slice(0, 300),
-      source,
-      quotes: pieces,
-    });
+  for (const entry of parsed.claims) {
+    if (!entry || typeof entry !== "object" || !Array.isArray(entry.parts)) continue;
+    const claim = typeof entry.claim === "string" && entry.claim.trim() ? entry.claim.trim() : typeof entry.claim_id === "string" && entry.claim_id.trim() ? entry.claim_id.trim() : null;
+    for (const raw of entry.parts) {
+      const part = readPart(raw, claim);
+      if (part) parts.push(part);
+    }
   }
   return parts;
 }
@@ -241,7 +255,7 @@ export function quoteInSource(quote: string, sourceTexts: Array<string | null | 
 }
 
 // ------------------------------------------------------------------------------
-// The check, before and after the judge
+// The verify call, and the check of its answer
 // ------------------------------------------------------------------------------
 
 export interface CheckedClaim {
@@ -250,22 +264,68 @@ export interface CheckedClaim {
   text: string;
 }
 
-export interface PartToJudge {
-  // Its number in the judge's prompt
+// The verify call's prompt and answer may come to about this many tokens, estimated
+export const VERIFY_INPUT_MAX_TOKENS = 3_000;
+export const VERIFY_OUTPUT_MAX_TOKENS = 700;
+// A source is cut to no fewer characters than this to fit the input; one that would need more cut is left out
+const VERIFY_SOURCE_MIN_CHARS = 120;
+
+export const VERIFY_INSTRUCTION =
+  `You check claims against numbered sources, part by part. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
+  `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that state the part, at most ${QUOTE_MAX_WORDS}. ` +
+  `"states" is "yes" only when the quotes themselves state that part: the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes the part likely, is "no". A part no source states gets "quotes": [] and "states": "no". ` +
+  `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "states": "yes" | "no"}]}]}, one entry per claim.`;
+
+export interface VerifySource {
   n: number;
-  claimId: string | null;
-  claimText: string;
-  part: string;
-  // Its pieces of quoted text, each cut to QUOTE_MAX_WORDS, read together by the judge
-  quotes: string[];
+  // Who published it, as the answer was told
+  label: string | null;
+  // What the answer was shown of it
+  text: string;
+}
+
+/**
+ * The verify call's input: the claims, then the numbered sources, each with the text the answer
+ * saw. When the instruction and all of it would be over `maxTokens` (estimated by `estimate`),
+ * every source is cut to the same shorter length, at least VERIFY_SOURCE_MIN_CHARS; the
+ * last sources are left out when even that is over. null when not one source fits.
+ */
+export function verifyInput(
+  claims: CheckedClaim[],
+  sources: VerifySource[],
+  estimate: (text: string) => number,
+  maxTokens: number = VERIFY_INPUT_MAX_TOKENS
+): { input: string; sources: number; cutTo: number | null } | null {
+  const head = `CLAIMS:\n${claims.map((c) => `[${c.id}] "${c.text.replace(/\s+/g, " ").trim().slice(0, 400)}"`).join("\n")}\n\nSOURCES:\n`;
+  const clean = sources.map((s) => ({ ...s, text: s.text.replace(/\s+/g, " ").trim() })).filter((s) => s.text !== "");
+  const render = (list: VerifySource[], cut: number | null) =>
+    head + list.map((s) => `[${s.n}]${s.label ? ` ${s.label}:` : ""} ${cut !== null && s.text.length > cut ? s.text.slice(0, cut) : s.text}`).join("\n");
+  const fits = (text: string) => estimate(VERIFY_INSTRUCTION + text) <= maxTokens;
+  for (let count = clean.length; count > 0; count--) {
+    const list = clean.slice(0, count);
+    if (fits(render(list, null))) return { input: render(list, null), sources: count, cutTo: null };
+    const longest = Math.max(...list.map((s) => s.text.length));
+    for (let cut = longest - 50; cut >= VERIFY_SOURCE_MIN_CHARS; cut -= 50) {
+      if (fits(render(list, cut))) return { input: render(list, cut), sources: count, cutTo: cut };
+    }
+  }
+  return null;
+}
+
+/**
+ * The models the verify call may go to, in order: `preferred` unless it gave the answer, then
+ * the other `models` in their order, never the answering model, nor one in `skipped` (a model
+ * the answer's prompt skipped). The call goes to the first one usable.
+ */
+export function verifyModelOrder(models: string[], answeredModel: string, preferred: string, skipped: string[] = []): string[] {
+  const usable = (m: string) => m !== answeredModel && !skipped.includes(m);
+  return [...new Set([preferred, ...models])].filter(usable);
 }
 
 export interface PreparedCheck {
   claims: CheckedClaim[];
-  // Every part listed, the claims it belongs to, and why it failed in code (null: it passed)
-  parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null; judged: number | null }>;
-  // The parts whose quotes passed, for the judge
-  toJudge: PartToJudge[];
+  // Every part listed, the claims it belongs to, and why it failed (null: it passed)
+  parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null }>;
 }
 
 /** The ids a part belongs to: its own claim's when that is one of the checked ones, else every one */
@@ -274,7 +334,7 @@ function ownersOf(part: { claim: string | null }, claims: CheckedClaim[]): strin
   return own ? [own.id] : claims.map((c) => c.id);
 }
 
-/** Why a piece of quoted text fails before the judge, or null when it passes (see quoteInSource) */
+/** Why a piece of quoted text fails, or null when it passes (see quoteInSource) */
 function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n: number) => string[]): string | null {
   const texts = piece.source !== null ? sourceTexts(piece.source) : [];
   if (texts.length === 0) return `part "${part.part}" names no numbered source for its quote`;
@@ -283,88 +343,35 @@ function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n
 }
 
 /**
- * The checks made in code before the judge: every part has one to MAX_QUOTES_PER_PART pieces of
- * quoted text, and each piece, on its own, is in its numbered source's text word for word (see
- * quoteInSource), with at least QUOTE_MIN_WORDS words and cut to QUOTE_MAX_WORDS. `sourceTexts`
- * gives a source's texts by its number (none: not a numbered source). The parts that pass go to
- * the judge with all their pieces.
+ * The checks made in code on each part the verifier listed: it has one to MAX_QUOTES_PER_PART
+ * pieces of quoted text, each piece on its own is in its numbered source's text word for word
+ * (see quoteInSource), with at least QUOTE_MIN_WORDS words and cut to QUOTE_MAX_WORDS, and the
+ * verifier said "yes" to it. `sourceTexts` gives a source's texts by its number (none: not a
+ * numbered source).
  */
 export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[]): PreparedCheck {
-  const rows: PreparedCheck["parts"] = [];
-  const toJudge: PartToJudge[] = [];
-  for (const part of parts) {
-    const owners = ownersOf(part, claims);
+  const rows: PreparedCheck["parts"] = parts.map((part) => {
     const pieces = fragmentsOf(part);
     const failed =
       pieces.length === 0
         ? `part "${part.part}" has no quote`
         : pieces.length > MAX_QUOTES_PER_PART
         ? `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`
-        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ?? null;
-    let judged: number | null = null;
-    if (!failed) {
-      judged = toJudge.length + 1;
-      toJudge.push({
-        n: judged,
-        claimId: owners.length === 1 ? owners[0] : null,
-        claimText: claims.find((c) => c.id === owners[0])?.text ?? "",
-        part: part.part,
-        quotes: pieces.map((piece) => capQuote(piece.text)),
-      });
-    }
-    rows.push({ part, owners, failed, judged });
-  }
-  return { claims, parts: rows, toJudge };
+        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ??
+          (part.states === true ? null : `the verifier said its quotes do not state part "${part.part}"`);
+    return { part, owners: ownersOf(part, claims), failed };
+  });
+  return { claims, parts: rows };
 }
 
-export const JUDGE_INSTRUCTION =
-  `You check quotes against the parts of a claim. For each numbered item you are given a claim, one part of it, and a quote from a news source (or up to three pieces of quotes, to be read together). The part and the quote may be in different languages: judge what the quote says. Answer "yes" only when the quote itself states that part: the same action, and the same condition, time span, negation, number, name and place where the part has them. ` +
-  `A quote about something related but different (another condition, another time span, another number, a different person, or the event in general without this detail) is "no". A quote that only makes the part likely is "no". ` +
-  `Reply with one JSON object and nothing else: {"answers": [{"n": <item number>, "states": "yes" | "no"}]}, one entry per item.`;
-
-/** The judge's input: one block per part */
-export function judgeInput(items: PartToJudge[]): string {
-  return items
-    .map(
-      (item) =>
-        `[${item.n}] Claim: "${item.claimText.slice(0, 300)}"\nPart: "${item.part}"\n` +
-        (item.quotes.length === 1 ? `Quote: "${item.quotes[0]}"` : `Quotes, read together: ${item.quotes.map((q) => `"${q}"`).join(" ... ")}`)
-    )
-    .join("\n\n");
-}
-
-/**
- * The judge's answer, read: the items it said "yes" to. null when the answer is not the JSON
- * asked for, or leaves an item out (then nothing it said is used).
- */
-export function readJudgeAnswer(text: string, items: PartToJudge[]): Set<number> | null {
-  let parsed: any;
-  try {
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    parsed = JSON.parse(start >= 0 && end > start ? text.slice(start, end + 1) : text);
-  } catch {
-    return null;
-  }
-  const answers = Array.isArray(parsed?.answers) ? parsed.answers : null;
-  if (!answers) return null;
-  const yes = new Set<number>();
-  const seen = new Set<number>();
-  for (const a of answers) {
-    const n = Number(a?.n);
-    if (!Number.isInteger(n)) continue;
-    seen.add(n);
-    if (typeof a?.states === "string" && a.states.trim().toLowerCase() === "yes") yes.add(n);
-  }
-  return items.every((item) => seen.has(item.n)) ? yes : null;
-}
-
-export type JudgeOutcome = { kind: "answered"; yes: Set<number>; who: string } | { kind: "failed"; why: string; who: string | null };
+// How the verify call went: who answered it, or why it failed (no answer is then used)
+export type VerifyOutcome = { kind: "answered"; who: string } | { kind: "failed"; why: string; who: string | null };
 
 export interface BackupCheckResult {
   tier: string;
   model: string;
-  judge: string | null;
+  // The model that made the verify call, when one was called
+  verifier: string | null;
   // Every claim checked, in order, and whether it passed
   claims: Array<{ id: string; text: string; parts: number; ok: boolean; why: string | null }>;
   // Whether every claim checked passed: the overall Supported may stand only then
@@ -372,31 +379,27 @@ export interface BackupCheckResult {
 }
 
 /**
- * The result, from the checks in code and the judge's answer (null when no judge was called).
- * Every part that passed (its quotes are in their sources and the judge said they state it) goes
- * into one pool for the whole answer. A claim passes when no part listed for it failed, and every
- * element of it (see claimElements) is in a part of the pool, whichever claim that part was listed
- * under: a sub-claim of the overall claim is shown by the overall claim's parts. A claim with no
- * part of its own passes only on elements it has: one with nothing to check is not shown.
+ * The result, from the verify call and the checks in code. A failed verify call fails every
+ * claim. Every part that passed (its quotes are in their sources and the verifier said they
+ * state it) goes into one pool for the whole answer. A claim passes when no part listed for it
+ * failed, and every element of it (see claimElements) is in a part of the pool, whichever claim
+ * that part was listed under: a sub-claim of the overall claim is shown by the overall claim's
+ * parts. A claim with no part of its own passes only on elements it has: one with nothing to
+ * check is not shown.
  */
-export function finishCheck(tier: string, model: string, prepared: PreparedCheck, judge: JudgeOutcome | null): BackupCheckResult {
+export function finishCheck(tier: string, model: string, prepared: PreparedCheck, verify: VerifyOutcome): BackupCheckResult {
   const { claims } = prepared;
-  const tooMany = prepared.toJudge.length > MAX_JUDGED_PARTS;
-  const partFailure = (row: PreparedCheck["parts"][number]): string | null => {
-    if (row.failed) return row.failed;
-    if (tooMany) return `${prepared.toJudge.length} parts are more than the ${MAX_JUDGED_PARTS} one judge call checks`;
-    if (!judge) return "the judge was not asked";
-    if (judge.kind === "failed") return `the judge call failed (${judge.why})`;
-    return row.judged !== null && judge.yes.has(row.judged) ? null : `the judge said the quote does not state part "${row.part.part}"`;
-  };
-  const failures = prepared.parts.map(partFailure);
-  const pool = prepared.parts.filter((_row, i) => failures[i] === null).map((row) => row.part.part);
+  if (verify.kind === "failed") {
+    const why = `the verify call failed (${verify.why})`;
+    return { tier, model, verifier: verify.who, claims: claims.map((c) => ({ id: c.id, text: c.text, parts: 0, ok: false, why })), allOk: false };
+  }
+  const pool = prepared.parts.filter((row) => row.failed === null).map((row) => row.part.part);
   const rows = claims.map((claim) => {
-    const owned = prepared.parts.map((row, i) => ({ row, why: failures[i] })).filter(({ row }) => row.owners.includes(claim.id));
+    const owned = prepared.parts.filter((row) => row.owners.includes(claim.id));
     const elements = claimElements(claim.text);
     const missing = elements.filter((e) => !pool.some((p) => e.covers(p)));
     const why =
-      owned.find((o) => o.why !== null)?.why ??
+      owned.find((o) => o.failed !== null)?.failed ??
       (pool.length === 0
         ? "no part was listed with a quote"
         : owned.length === 0 && elements.length === 0
@@ -406,7 +409,7 @@ export function finishCheck(tier: string, model: string, prepared: PreparedCheck
         : null);
     return { id: claim.id, text: claim.text, parts: owned.length, ok: why === null, why };
   });
-  return { tier, model, judge: judge?.who ?? null, claims: rows, allOk: rows.every((r) => r.ok) };
+  return { tier, model, verifier: verify.who, claims: rows, allOk: rows.every((r) => r.ok) };
 }
 
 /**
@@ -453,6 +456,6 @@ export function applyToAnswer(parsed: any, result: BackupCheckResult): void {
 export function describeCheck(result: BackupCheckResult, row: BackupCheckResult["claims"][number]): string {
   return (
     `[Backup check] ${result.tier} | ${result.model} | ${row.id} "${row.text.replace(/\s+/g, " ").slice(0, 80)}" | parts ${row.parts} | ` +
-    `${row.ok ? `passed${result.judge ? ` (judge ${result.judge})` : ""}` : `failed: ${row.why}`}`
+    `${row.ok ? `passed (verify ${result.verifier})` : `failed: ${row.why}`}`
   );
 }

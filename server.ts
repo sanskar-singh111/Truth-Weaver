@@ -118,21 +118,23 @@ import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_P
 import { exifDateCheck } from "./server/dateGap";
 import { GROQ_RETRY_MAX_WAIT_MS, groqResetMs, groqRetryWait } from "./server/groqRetry";
 import {
-  BACKUP_PARTS_INSTRUCTION,
   BACKUP_PARTS_NOTICE,
-  JUDGE_INSTRUCTION,
-  MAX_JUDGED_PARTS,
+  VERIFY_INPUT_MAX_TOKENS,
+  VERIFY_INSTRUCTION,
+  VERIFY_OUTPUT_MAX_TOKENS,
   applyToAnswer as applyBackupCheck,
   describeCheck,
   finishCheck,
-  judgeInput,
   prepareCheck,
-  readJudgeAnswer,
-  readSupportedParts,
+  readVerifyAnswer,
   supportedClaims,
+  verifyInput,
+  verifyModelOrder,
   type BackupCheckResult,
-  type JudgeOutcome,
-  type PartToJudge,
+  type CheckedClaim,
+  type QuotedPart,
+  type VerifyOutcome,
+  type VerifySource,
 } from "./server/backupCheck";
 import {
   MEDIA_FACT_CHECK_MAX_ADDED,
@@ -4475,7 +4477,7 @@ function formatVerificationResponse(
   }
 
   // A backup tier's Supported stands only when every Supported claim was shown part by part by a
-  // quoted source and a judge model agreed (see server/backupCheck.ts); the claims that failed
+  // quoted source, in a verify call to another backup model (see server/backupCheck.ts); the claims that failed
   // were made Unverified in the answer before it got here
   const backupCheck = extras.backupCheck ?? null;
   if (backupCheck && !backupCheck.allOk && reportedVerdict.verdict_label === "Supported") {
@@ -5828,80 +5830,89 @@ async function askQuickModelLive(
   }
 }
 
-// The judge call of the backup check (see server/backupCheck.ts): its output room and longest wait
-const BACKUP_JUDGE_MAX_TOKENS = 1_000;
-const BACKUP_JUDGE_TIMEOUT_MS = 15_000;
+// The verify call of the backup check (see server/backupCheck.ts): its longest wait, and the
+// Groq model it goes to first
+const BACKUP_VERIFY_TIMEOUT_MS = 15_000;
+const BACKUP_VERIFY_PREFERRED_MODEL = "openai/gpt-oss-120b";
 
 /**
- * One judge call for a backup tier's quoted parts: does each quote state its part, yes or no.
- * It goes to a backup model other than the one that answered, when one is usable: Groq's other
- * models first (each has its own per-minute token limit), then OpenRouter's, then the answering
- * model itself. It is made only within the Groq token budget. A 429, a timeout, an error or an
- * answer that is not the JSON asked for comes back as "failed": the claims then stay unshown.
+ * One verify call for a backup tier's Supported claims (see VERIFY_INSTRUCTION): the claims and
+ * the numbered sources the answer saw go to a Groq model other than the one that answered (see
+ * verifyModelOrder), within that model's per-minute token limit. After a 429 it waits once for
+ * Groq's reset (as the Groq tier does, see groqRetryWait) and tries again. A second 429, a
+ * timeout, an error or an answer that is not the JSON asked for comes back as "failed", and the
+ * claims are then not shown.
  */
-async function judgeQuotedParts(items: PartToJudge[], answered: { provider: "groq" | "openrouter"; model: string }, deadlineAt: number): Promise<JudgeOutcome> {
-  const input = judgeInput(items);
-  const usableKey = (pool: AccountKeyPool, provider: string, model: string) => pool.keys.findIndex((_key, i) => !activeCooldown(provider, model, i));
-  const candidates: Array<{ provider: "groq" | "openrouter"; model: string }> = [
-    ...GROQ_MODELS.map((model) => ({ provider: "groq" as const, model })),
-    ...OPENROUTER_MODELS.map((m) => ({ provider: "openrouter" as const, model: m.id })),
-  ];
-  const isAnswering = (c: { provider: string; model: string }) => c.provider === answered.provider && c.model === answered.model;
-  const pick =
-    [...candidates.filter((c) => !isAnswering(c)), ...candidates.filter(isAnswering)].find((c) =>
-      c.provider === "groq" ? usableKey(groqPool, "groq", c.model) !== -1 : usableKey(openrouterPool, "openrouter", c.model) !== -1
-    ) ?? null;
-  if (!pick) return { kind: "failed", why: "no backup model is usable for it", who: null };
-  const who = `${pick.provider === "groq" ? "Groq" : "OpenRouter"} (${pick.model})`;
-  const estimated = estimateTokens(JUDGE_INSTRUCTION + input);
-  const groqLimit = Math.floor(GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN));
-  if (estimated + BACKUP_JUDGE_MAX_TOKENS > groqLimit) {
-    return { kind: "failed", why: `~${estimated} prompt tokens and ${BACKUP_JUDGE_MAX_TOKENS} output are over the ${groqLimit}-token Groq budget`, who };
-  }
-  const timeoutMs = Math.min(BACKUP_JUDGE_TIMEOUT_MS, deadlineAt - Date.now());
-  if (timeoutMs < 2_000) return { kind: "failed", why: "the request's time budget is used up", who };
-  const pool = pick.provider === "groq" ? groqPool : openrouterPool;
-  const keyIdx = usableKey(pool, pick.provider, pick.model);
-  console.info(`[Backup check] Judge call to ${who}: ${items.length} part(s), ~${estimated} prompt tokens estimated + ${BACKUP_JUDGE_MAX_TOKENS} output.`);
-  try {
-    const messages = [
-      { role: "system", content: JUDGE_INSTRUCTION },
-      { role: "user", content: input },
-    ];
-    const resp =
-      pick.provider === "groq"
-        ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${pool.keys[keyIdx]}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: pick.model,
-              messages,
-              temperature: 0,
-              max_completion_tokens: BACKUP_JUDGE_MAX_TOKENS,
-              response_format: { type: "json_object" },
-              ...groqReasoningParams(pick.model),
-            }),
-            signal: AbortSignal.timeout(timeoutMs),
-          })
-        : await fetch("https://openrouter.ai/api/v1/chat/completions", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${pool.keys[keyIdx]}`, "Content-Type": "application/json", "HTTP-Referer": "http://localhost:3000", "X-Title": "Truth Weaver OSINT" },
-            body: JSON.stringify({ model: pick.model, messages, temperature: 0, max_tokens: BACKUP_JUDGE_MAX_TOKENS }),
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-    if (resp.status !== 200) {
-      const detail = await describeLlmHttpError(resp);
-      if (resp.status === 429) setCooldown(pick.provider, pick.model, keyIdx, Math.max(1000, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS), "HTTP 429");
-      return { kind: "failed", why: detail, who };
+async function verifySupportedClaims(
+  claims: CheckedClaim[],
+  sources: VerifySource[],
+  answered: { provider: "groq" | "openrouter"; model: string },
+  ratesVideoClaims: boolean,
+  deadlineAt: number
+): Promise<{ outcome: VerifyOutcome; parts: QuotedPart[] }> {
+  const failed = (why: string, who: string | null = null) => ({ outcome: { kind: "failed" as const, why, who }, parts: [] });
+  if (!groqPool.hasKeys()) return failed("no Groq key is set for it");
+  const usableKey = (model: string) => groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", model, i));
+  // A video-claim prompt skips the models its answer skips (see GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS)
+  const order = verifyModelOrder(GROQ_MODELS, answered.provider === "groq" ? answered.model : "", BACKUP_VERIFY_PREFERRED_MODEL, ratesVideoClaims ? GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS : []);
+  const model = order.find((m) => usableKey(m) !== -1);
+  if (!model) return failed(`no Groq model other than the answering one is usable (${order.join(", ") || "none"}: cooling down)`);
+  const who = `Groq (${model})`;
+  // Within the input cap, and within the model's own per-minute limit with the output room
+  const maxInput = Math.min(VERIFY_INPUT_MAX_TOKENS, GROQ_TPM_LIMIT - GROQ_TOKEN_MARGIN - VERIFY_OUTPUT_MAX_TOKENS);
+  const built = verifyInput(claims, sources, estimateTokens, maxInput);
+  if (!built) return failed(`the claims and not one source fit ~${maxInput} prompt tokens`, who);
+  const estimated = estimateTokens(VERIFY_INSTRUCTION + built.input);
+  console.info(
+    `[Backup check] Verify call to ${who}: ${claims.length} claim(s), ${built.sources} of ${sources.length} source(s)${built.cutTo !== null ? ` cut to ${built.cutTo} chars` : ""}, ` +
+      `~${estimated} prompt tokens estimated + ${VERIFY_OUTPUT_MAX_TOKENS} output (limit ${GROQ_TPM_LIMIT} tokens/min).`
+  );
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const timeoutMs = Math.min(BACKUP_VERIFY_TIMEOUT_MS, deadlineAt - Date.now());
+    if (timeoutMs < 2_000) return failed("the request's time budget is used up", who);
+    const keyIdx = Math.max(0, usableKey(model));
+    try {
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: VERIFY_INSTRUCTION },
+            { role: "user", content: built.input },
+          ],
+          temperature: 0,
+          max_completion_tokens: VERIFY_OUTPUT_MAX_TOKENS,
+          response_format: { type: "json_object" },
+          ...groqReasoningParams(model),
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.status === 429) {
+        const detail = await describeLlmHttpError(resp);
+        const resetMs = groqResetMs(resp.headers, detail);
+        setCooldown("groq", model, keyIdx, Math.max(1000, resetMs ?? RATE_LIMIT_COOLDOWN_MS), "HTTP 429");
+        const wait = attempt === 1 ? groqRetryWait([{ model, waitMs: resetMs }], { maxWaitMs: GROQ_RETRY_MAX_WAIT_MS, budgetLeftMs: deadlineAt - Date.now(), minCallMs: 5_000 }) : null;
+        if (wait === null) return failed(detail, who);
+        console.warn(`[Backup check] ${who} answered 429; waiting ${(wait / 1000).toFixed(1)}s for its reset, then trying once more.`);
+        await new Promise((resolve) => setTimeout(resolve, wait + 250));
+        continue;
+      }
+      if (resp.status !== 200) return failed(await describeLlmHttpError(resp), who);
+      const body = await resp.json();
+      const usage = body.usage || {};
+      const content = String(body.choices?.[0]?.message?.content ?? "");
+      const usageNote = `${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"`;
+      if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) return failed(`its answer was cut off at ${VERIFY_OUTPUT_MAX_TOKENS} output tokens (${usageNote})`, who);
+      const parts = readVerifyAnswer(content);
+      if (!parts) return failed(`its answer was not the JSON asked for (${usageNote})`, who);
+      console.info(`[Backup check] ${who} answered: ${parts.length} part(s) (${usageNote}).`);
+      return { outcome: { kind: "answered", who }, parts };
+    } catch (err: any) {
+      return failed(describeLlmError(err, timeoutMs), who);
     }
-    const body = await resp.json();
-    if (body?.error) return { kind: "failed", why: `HTTP ${Number(body.error.code) || 502}: ${clipText(body.error.message ?? "upstream error", 160)}`, who };
-    const yes = readJudgeAnswer(String(body.choices?.[0]?.message?.content ?? ""), items);
-    if (!yes) return { kind: "failed", why: "its answer was not a yes or no for every part", who };
-    return { kind: "answered", yes, who };
-  } catch (err: any) {
-    return { kind: "failed", why: describeLlmError(err, timeoutMs), who };
   }
+  return failed("HTTP 429 twice", who);
 }
 
 const secondsSince = (startedAt: number) => ((Date.now() - startedAt) / 1000).toFixed(1);
@@ -7878,8 +7889,7 @@ async function verifyClaimCascade(
   const buildUserPrompt = (
     mediaInput: ModelMediaInput,
     limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS,
-    // partQuotes: a backup tier's answer lists each part of a Supported claim with a quote (see server/backupCheck.ts)
-    output: { hindiTakeawayOnly?: boolean; shorter?: boolean; partQuotes?: boolean } = {}
+    output: { hindiTakeawayOnly?: boolean; shorter?: boolean } = {}
   ): string => {
     let prompt = "";
     if (unfurled) {
@@ -7960,7 +7970,7 @@ async function verifyClaimCascade(
       ? "\n\nSOURCES: No web search was run: the post's text was judged to be only an opinion, with no claims in its media to check, so there is nothing to cite. If the text is only a view, rate it \"Opinion\" and say in \"takeaway\" that it is a view, not a factual claim. If it does assert a checkable fact, rate it \"Unverified\" and say that no search was run."
       : "\n\nSOURCES: No sources were retrieved for this request. There is nothing to cite.";
     return (
-      prompt + evidence + noSources + (limits.compact ? automatedSignalsCompact : automatedSignalsBlock) + (output.partQuotes ? BACKUP_PARTS_INSTRUCTION : "") + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
+      prompt + evidence + noSources + (limits.compact ? automatedSignalsCompact : automatedSignalsBlock) + (output.shorter ? SHORTER_OUTPUT_SPEC : "") + replyLanguageLine(Boolean(output.hindiTakeawayOnly))
     );
   };
 
@@ -8152,15 +8162,16 @@ async function verifyClaimCascade(
   const callTimeout = (perCallMs: number, until: number = deadline) => Math.min(perCallMs, until - Date.now());
   const budgetLeft = () => deadline - Date.now();
 
-  // A backup tier's Supported claims, checked part by part (see server/backupCheck.ts): the parts
-  // and quotes in its answer, then one judge call to another backup model. The claims that fail
-  // are made Unverified in the answer; the overall verdict follows in formatVerificationResponse.
-  // null when nothing in the answer is Supported.
+  // A backup tier's Supported claims, checked part by part (see server/backupCheck.ts): one verify
+  // call to another backup model lists each claim's parts with quotes from the numbered sources
+  // the answer saw, and the code checks them. The claims that fail are made Unverified in the
+  // answer; the overall verdict follows in formatVerificationResponse. null when nothing in the
+  // answer is Supported.
   const checkBackupAnswer = async (
     tier: string,
     answered: { provider: "groq" | "openrouter"; model: string },
     parsed: any,
-    given: { given_texts?: Record<number, string>; source_texts?: Record<number, string>; citations: Citation[] }
+    given: { given_texts?: Record<number, string>; source_texts?: Record<number, string>; citations: Citation[]; video_claims_rated?: number }
   ): Promise<BackupCheckResult | null> => {
     const claims = supportedClaims(parsed, cleanClaim, (id) => speechForQuery?.claims.find((c) => c.id === id)?.claim ?? null);
     if (claims.length === 0) return null;
@@ -8169,9 +8180,9 @@ async function verifyClaimCascade(
       if (!citation) return [];
       return [given.given_texts?.[n], given.source_texts?.[n], citation.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
     };
-    const prepared = prepareCheck(claims, readSupportedParts(parsed), sourceTexts);
-    const judge = prepared.toJudge.length > 0 && prepared.toJudge.length <= MAX_JUDGED_PARTS ? await judgeQuotedParts(prepared.toJudge, answered, deadline) : null;
-    const result = finishCheck(tier, answered.model, prepared, judge);
+    const sources: VerifySource[] = given.citations.map((c) => ({ n: c.number, label: c.publisher, text: given.given_texts?.[c.number] ?? "" }));
+    const verify = await verifySupportedClaims(claims, sources, answered, (given.video_claims_rated ?? 0) > 0, deadline);
+    const result = finishCheck(tier, answered.model, prepareCheck(claims, verify.parts, sourceTexts), verify.outcome);
     for (const row of result.claims) console.log(describeCheck(result, row));
     applyBackupCheck(parsed, result);
     return result;
@@ -8450,7 +8461,7 @@ async function verifyClaimCascade(
     for (const [i, step] of GROQ_EVIDENCE_STEPS.entries()) {
       groqEvidence = step;
       groqStep = i + 1;
-      groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true, partQuotes: true });
+      groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
       groqPromptTokens = estimateTokens(groqSystemPrompt + groqPrompt);
       if (groqPromptTokens + GROQ_MIN_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN)) break;
     }
@@ -8491,7 +8502,7 @@ async function verifyClaimCascade(
       attempt: async (model, key, timeoutMs, shorter) => {
         try {
           // After a cut-off answer: the same evidence, with the shorter output spec added
-          const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true, partQuotes: true }) : groqPrompt;
+          const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
           const estimated = estimateTokens(groqSystemPrompt + prompt);
           const maxCompletion = outputRoom(estimated);
           console.info(
@@ -8628,7 +8639,7 @@ async function verifyClaimCascade(
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         const mediaInput = openrouterInput(model.vision);
-        const prompt = buildUserPrompt(mediaInput, DEFAULT_EVIDENCE_LIMITS, { partQuotes: true });
+        const prompt = buildUserPrompt(mediaInput, DEFAULT_EVIDENCE_LIMITS);
         // Support multimodal image verification in OpenRouter
         const image =
           mediaInput === "uploaded_file" && mediaBuffer
