@@ -72,3 +72,22 @@ test("no source at all fails the check", () => {
   assert.equal(check?.label, "Unverified");
   assert.match(describeTimeMatch(check!, false), /time; none\. None is/);
 });
+
+test("a Misleading verdict counts a time-matched source that supports or refutes", () => {
+  const otherTime = source(1, "refutes", { date: "2026-03-08" });
+  // A supporting source about the post's time keeps Misleading: the facts hold, the framing does not
+  const kept = timeMatchCheck({ verdict: "Misleading", postDate: "2024-06-30", now, sources: [otherTime, source(2, "supports", { date: "2024-07-02" })] });
+  assert.equal(kept?.label, null);
+  assert.equal(kept?.matched?.number, 2);
+  assert.deepEqual(kept?.accepted, ["supports", "refutes"]);
+  assert.match(describeTimeMatch(kept!, true), /with stance "supports" or "refutes"/);
+  // A neutral source does not count, nor does one about another time
+  const neutral = timeMatchCheck({ verdict: "Misleading", postDate: "2024-06-30", now, sources: [otherTime, source(2, "neutral", { date: "2024-06-30" })] });
+  assert.equal(neutral?.label, "Unverified");
+  // Contradicted and Supported still need their own stance
+  const contradicted = timeMatchCheck({ verdict: "Contradicted", postDate: "2024-06-30", now, sources: [otherTime, source(2, "supports", { date: "2024-07-02" })] });
+  assert.equal(contradicted?.label, "Unverified");
+  assert.deepEqual(contradicted?.accepted, ["refutes"]);
+  const supported = timeMatchCheck({ verdict: "Supported", postDate: "2024-06-30", now, sources: [source(1, "refutes", { date: "2024-06-30" })] });
+  assert.equal(supported?.label, "Unverified");
+});

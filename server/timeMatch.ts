@@ -36,8 +36,11 @@ export interface TimeMatchSource {
 
 export interface TimeMatchCheck {
   verdict: string;
-  // The stance the verdict rests on
+  // The stance the verdict rests on, which picks its notice
   stance: "supports" | "refutes";
+  // The stances a source may have to count: one for Supported and Contradicted, both for
+  // Misleading (see timeMatchCheck)
+  accepted: Array<"supports" | "refutes">;
   post_day: string;
   post_age_days: number;
   // The first source about the post's time, and why; null when none is
@@ -66,6 +69,8 @@ export function sameTimeAs(source: Pick<TimeMatchSource, "date" | "url" | "title
  * TIME_MATCH_MIN_POST_AGE_DAYS before `now`. `sources` are those the answer relied on. When the
  * answer gave no stance to any of them, every one counts as having the verdict's stance (as for
  * the same-clip rule): the rule then asks only that one of them is about the post's time.
+ * Supported needs a "supports" source and Contradicted a "refutes" one. Misleading takes either:
+ * it often rests on sources that confirm the facts and show the framing is wrong.
  */
 export function timeMatchCheck(input: { verdict: string; postDate: string | null | undefined; now: Date; sources: TimeMatchSource[] }): TimeMatchCheck | null {
   const stance = input.verdict === "Supported" ? "supports" : input.verdict === "Contradicted" || input.verdict === "Misleading" ? "refutes" : null;
@@ -74,7 +79,8 @@ export function timeMatchCheck(input: { verdict: string; postDate: string | null
   const age = daysBetween(postDay, input.now.toISOString().slice(0, 10));
   if (age === null || age < TIME_MATCH_MIN_POST_AGE_DAYS) return null;
   const anyStance = input.sources.some((s) => s.stance);
-  const withStance = input.sources.filter((s) => (anyStance ? s.stance === stance : true));
+  const accepted: Array<"supports" | "refutes"> = input.verdict === "Misleading" ? ["supports", "refutes"] : [stance];
+  const withStance = input.sources.filter((s) => (anyStance ? accepted.includes(s.stance as "supports" | "refutes") : true));
   const checked = withStance.map((s) => {
     const t = sameTimeAs(s, postDay);
     return { number: s.number, date: t.date, same_time: t.same, why: t.why };
@@ -83,6 +89,7 @@ export function timeMatchCheck(input: { verdict: string; postDate: string | null
   return {
     verdict: input.verdict,
     stance,
+    accepted,
     post_day: postDay,
     post_age_days: age,
     matched: first ? { number: first.number, why: first.why } : null,
@@ -96,7 +103,7 @@ export function describeTimeMatch(check: TimeMatchCheck, stanceGiven: boolean): 
   const list = check.checked.map((c) => `[${c.number}] ${c.same_time ? "same time" : "other time"} (${c.why})`).join("; ") || "none";
   return (
     `Time match (post ${check.post_day}, ${check.post_age_days} days before the run): ${check.verdict} needs a source ` +
-    `${stanceGiven ? `with stance "${check.stance}"` : "the answer relied on (it gave no stances)"} about the post's time; ${list}. ` +
+    `${stanceGiven ? `with stance ${check.accepted.map((a) => `"${a}"`).join(" or ")}` : "the answer relied on (it gave no stances)"} about the post's time; ${list}. ` +
     (check.matched ? `Kept: [${check.matched.number}] ${check.matched.why}.` : "None is, so it is shown as Unverified.")
   );
 }
