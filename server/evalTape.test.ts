@@ -104,3 +104,42 @@ test("a model call is replayed when the tape holds it, and runs live when it doe
   assert.equal(writer.runs, 2);
   assert.deepEqual(replayed.misses, []);
 });
+
+test("a search for another year or month is not matched approximately", () => {
+  const tape = emptyTape();
+  tape.entries["search|Tavily|crowds cheer as the home side is crowned champions|maxResults=10"] = { results: [] };
+  tape.entries["search|Tavily|harbour crane collapse october 2026|maxResults=10"] = { results: [] };
+  assert.equal(nearestKey(tape, "search|Tavily|crowds cheer as the home side is crowned champions 2024|maxResults=10"), null);
+  assert.equal(nearestKey(tape, "search|Tavily|harbour crane collapse riverton november 2026|maxResults=10"), null);
+  assert.equal(nearestKey(tape, "search|Tavily|riverton harbour crane collapse october 2026|maxResults=10"), "search|Tavily|harbour crane collapse october 2026|maxResults=10");
+});
+
+test("a filling replay answers misses live within its Tavily allowance and adds them to the tape", async () => {
+  const tape = emptyTape();
+  tape.entries["search|Tavily|on the tape|maxResults=10"] = { results: ["taped"] };
+  let live = 0;
+  const call = (key: string) => taped(key, async () => ({ results: [`live ${++live}`] }), () => ({ results: [] as string[] }));
+  const run = await runWithTape(
+    "replay",
+    tape,
+    async () => [
+      await call("search|Tavily|on the tape|maxResults=10"),
+      await call("search|Tavily|first miss|maxResults=10"),
+      await call("page|https://news.example/a"),
+      await call("search|Tavily|second miss|maxResults=10"),
+    ],
+    1
+  );
+  assert.deepEqual(run.value.map((v) => v.results), [["taped"], ["live 1"], ["live 2"], []]);
+  // The page read is free; the second Tavily search was over the allowance of 1
+  assert.deepEqual(run.fill?.filled, ["search|Tavily|first miss|maxResults=10", "page|https://news.example/a"]);
+  assert.deepEqual(run.fill?.refused, ["search|Tavily|second miss|maxResults=10"]);
+  assert.equal(run.misses.length, 3);
+  assert.deepEqual(tape.entries["search|Tavily|first miss|maxResults=10"], { results: ["live 1"] });
+  assert.equal("search|Tavily|second miss|maxResults=10" in tape.entries, false);
+  // A plain replay never runs the call
+  const plain = await runWithTape("replay", emptyTape(), () => call("search|Tavily|another|maxResults=10"));
+  assert.deepEqual(plain.value.results, []);
+  assert.equal(plain.fill, null);
+  assert.equal(live, 2);
+});

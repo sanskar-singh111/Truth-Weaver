@@ -9453,22 +9453,36 @@ async function startServer() {
         // back from one (see server/evalTape.ts); only with EVAL_TAPES_ENABLED
         const recordTo = EVAL_TAPES_ENABLED ? req.get("x-eval-record") : undefined;
         const replayFrom = EVAL_TAPES_ENABLED ? req.get("x-eval-replay") : undefined;
+        // A replay that searches live on a miss, within this many Tavily searches, and saves the
+        // tape with the live answers added to x-eval-record (see TapeFill)
+        const fillHeader = EVAL_TAPES_ENABLED ? req.get("x-eval-fill-tavily") : undefined;
+        const fillTavily = replayFrom && recordTo && fillHeader !== undefined && /^\d+$/.test(fillHeader.trim()) ? Number(fillHeader.trim()) : null;
         if (recordTo || replayFrom) {
-          const file = tapePath(process.cwd(), recordTo ?? replayFrom);
-          if (!file) return res.status(400).json({ detail: "The tape must be a .json file under eval/results/tapes." });
-          const tape: Tape | null = recordTo ? emptyTape() : readTape(file);
+          const filling = fillTavily !== null;
+          const file = tapePath(process.cwd(), filling ? replayFrom : recordTo ?? replayFrom);
+          const saveTo = filling ? tapePath(process.cwd(), recordTo) : file;
+          if (!file || !saveTo) return res.status(400).json({ detail: "The tape must be a .json file under eval/results/tapes." });
+          const tape: Tape | null = recordTo && !filling ? emptyTape() : readTape(file);
           if (!tape) return res.status(400).json({ detail: `The tape ${replayFrom} could not be read.` });
-          const mode = recordTo ? "record" : "replay";
-          const run = await runWithTape(mode, tape, verify);
-          if (mode === "record") writeTape(file, tape);
+          const mode = recordTo && !filling ? "record" : "replay";
+          const run = await runWithTape(mode, tape, verify, fillTavily);
+          if (mode === "record" || filling) writeTape(saveTo, tape);
           console.log(
             `[Tape] ${mode === "record" ? `Recorded ${run.calls} call(s) to` : `Replayed ${run.calls} call(s) from`} ${path.relative(process.cwd(), file)}` +
               `${run.approximate.length > 0 ? `; ${run.approximate.length} matched approximately: ${run.approximate.join(" | ")}` : ""}` +
-              `${run.misses.length > 0 ? `; ${run.misses.length} not on the tape: ${run.misses.join(" | ")}` : ""}.`
+              `${run.misses.length > 0 ? `; ${run.misses.length} not on the tape: ${run.misses.join(" | ")}` : ""}` +
+              `${run.fill ? `; ${run.fill.filled.length} answered live and saved to ${path.relative(process.cwd(), saveTo)}${run.fill.refused.length > 0 ? `, ${run.fill.refused.length} refused (Tavily allowance used up): ${run.fill.refused.join(" | ")}` : ""}` : ""}.`
           );
           return res.json({
             ...guardResponseSize(await send(run.value)),
-            eval_tape: { mode, file: path.relative(process.cwd(), file), calls: run.calls, misses: run.misses, approximate: run.approximate },
+            eval_tape: {
+              mode,
+              file: path.relative(process.cwd(), saveTo),
+              calls: run.calls,
+              misses: run.misses,
+              approximate: run.approximate,
+              ...(run.fill ? { filled: run.fill.filled, refused: run.fill.refused } : {}),
+            },
           });
         }
         // The same file sent again with the same text and link within 24 hours gets the result

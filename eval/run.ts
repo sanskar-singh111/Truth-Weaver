@@ -14,6 +14,12 @@
 //                                           answers to eval/results/tapes/<run>/<id>.json)
 //   npm run eval -- --replay=eval/results/2026-10-19_10-00.json   (runs the items of that recorded run
 //                                           again on their saved answers: no search, fact-check or page-read call)
+//   npm run eval -- --replay=<results file> --fill-live=40   (a replay that searches live when a call is not on
+//                                           the tape, at most 40 live Tavily searches in all, and saves each item's
+//                                           tape with the live answers to eval/results/tapes/<run>/<id>.json; the
+//                                           run stops when a search is refused for the allowance)
+//   npm run eval -- --stop-when-log="gemini-3\.5-flash-lite \| key #\d+ \| HTTP 429"   (stops the run after the
+//                                           first item whose server log lines match the pattern)
 //
 // Use --replay to test a prompt or rule change. It needs the server started with
 // EVAL_TAPES_ENABLED=true, and so does --record. A replay still reads the post and asks the
@@ -167,6 +173,9 @@ interface ItemResult {
   // The tape this item was recorded to or replayed from, and the replay's calls not on it
   tape: string | null;
   tape_misses: string[] | null;
+  // With --fill-live: the calls not on the tape that were answered live, and those refused
+  tape_filled: string[] | null;
+  tape_refused: string[] | null;
   // Searches a replay answered with a recorded search of a slightly different query
   tape_approximate: string[] | null;
   // The response's visual_notes (what the query writer was told about the post's media), as sent
@@ -188,6 +197,10 @@ function readArgs(argv: string[]) {
     sightengine: false,
     record: false,
     replay: null as string | null,
+    // With --replay: live Tavily searches allowed in all for calls not on the tape
+    fillLive: null as number | null,
+    // Stop after the first item whose saved server log lines match this
+    stopWhenLog: null as RegExp | null,
   };
   for (const arg of argv) {
     if (arg === "--sightengine") {
@@ -198,15 +211,25 @@ function readArgs(argv: string[]) {
       args.record = true;
       continue;
     }
-    const match = arg.match(/^--(only|limit|delay|compare|replay)=(.+)$/);
+    const match = arg.match(/^--(only|limit|delay|compare|replay|fill-live|stop-when-log)=(.+)$/);
     if (!match)
       fail(
         `Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest">, ` +
-          `--record, --replay=<results file of a recorded run> or --sightengine.`
+          `--record, --replay=<results file of a recorded run>, --fill-live=<Tavily searches> or --sightengine.`
       );
     const [, name, value] = match;
     if (name === "replay") {
       args.replay = value.trim();
+    } else if (name === "stop-when-log") {
+      try {
+        args.stopWhenLog = new RegExp(value);
+      } catch (e: any) {
+        fail(`--stop-when-log needs a regular expression: ${e.message}`);
+      }
+    } else if (name === "fill-live") {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 0) fail(`--fill-live needs a whole number of Tavily searches, got "${value}".`);
+      args.fillLive = n;
     } else if (name === "compare") {
       args.compare = value.trim();
     } else if (name === "only") {
@@ -515,6 +538,8 @@ function blankResult(item: ClaimItem): ItemResult {
     tape: null,
     tape_misses: null,
     tape_approximate: null,
+    tape_filled: null,
+    tape_refused: null,
   };
 }
 
@@ -524,9 +549,9 @@ async function runItemNotSent(item: ClaimItem): Promise<ItemResult> {
 }
 
 // tape: the tape's name under eval/results/tapes, and whether to record to it or replay from it
-async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name: string } | null = null): Promise<ItemResult> {
+async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name: string; fill?: { saveTo: string; tavilyLeft: number } } | null = null): Promise<ItemResult> {
   const result = blankResult(item);
-  if (tape) result.tape = path.join(TAPE_DIR, tape.name);
+  if (tape) result.tape = path.join(TAPE_DIR, tape.fill?.saveTo ?? tape.name);
 
   // /api/verify reads claim_text for a typed claim and url for a link
   const body = item.input_type === "url" ? { url: item.input } : { claim_text: item.input };
@@ -541,6 +566,7 @@ async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name:
         "Content-Type": "application/json",
         ...AUTH_HEADERS,
         ...(tape ? { [tape.mode === "record" ? "X-Eval-Record" : "X-Eval-Replay"]: tape.name } : {}),
+        ...(tape?.fill ? { "X-Eval-Record": tape.fill.saveTo, "X-Eval-Fill-Tavily": String(tape.fill.tavilyLeft) } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -592,6 +618,8 @@ async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name:
   if (tape) {
     result.tape_misses = Array.isArray(json.eval_tape?.misses) ? json.eval_tape.misses.map(String) : null;
     result.tape_approximate = Array.isArray(json.eval_tape?.approximate) ? json.eval_tape.approximate.map(String) : null;
+    result.tape_filled = Array.isArray(json.eval_tape?.filled) ? json.eval_tape.filled.map(String) : null;
+    result.tape_refused = Array.isArray(json.eval_tape?.refused) ? json.eval_tape.refused.map(String) : null;
   }
   const verdict = json.data?.overall_verdict;
   result.verdict_label = textOrNull(verdict?.verdict_label);
@@ -776,6 +804,7 @@ function summarize(results: ItemResult[]) {
     // A replay's calls that were not on the tape, by item
     tape_misses: Object.fromEntries(results.filter((r) => r.tape_misses && r.tape_misses.length > 0).map((r) => [r.id, r.tape_misses])),
     tape_approximate: Object.fromEntries(results.filter((r) => r.tape_approximate && r.tape_approximate.length > 0).map((r) => [r.id, r.tape_approximate])),
+    tape_filled: Object.fromEntries(results.filter((r) => r.tape_filled && r.tape_filled.length > 0).map((r) => [r.id, r.tape_filled])),
     search_query: {
       captured: results.filter((r) => r.search_query !== null).length,
       no_search_run_ids: results.filter((r) => r.search_query_source === "no search was run").map((r) => r.id),
@@ -887,6 +916,7 @@ function loadReplayTapes(file: string): Map<string, string> {
 async function main() {
   const args = readArgs(process.argv.slice(2));
   if (args.record && args.replay) fail("Use --record or --replay, not both.");
+  if (args.fillLive !== null && !args.replay) fail("--fill-live works with --replay only.");
   const replayTapes = args.replay ? loadReplayTapes(args.replay) : null;
   // A replay runs the items that run recorded, or those of them --only names
   const items = loadItems(args.only, args.limit).filter((item) => !replayTapes || replayTapes.has(item.id));
@@ -914,6 +944,8 @@ async function main() {
   for (let n = 2; fs.existsSync(resultsFile); n++) resultsFile = path.join(RESULTS_DIR, `${fileStamp(startedAt)}_${n}.json`);
   const results: ItemResult[] = [];
   let stoppedEarly: string | null = null;
+  // Live Tavily searches used by --fill-live so far
+  let tavilyFilled = 0;
 
   // Written after every item, so a run that is interrupted still leaves what it measured
   const save = (finished: boolean) =>
@@ -932,6 +964,8 @@ async function main() {
             request_timeout_seconds: REQUEST_TIMEOUT_MS / 1000,
             record: args.record,
             replay: args.replay,
+            fill_live: args.fillLive,
+            stop_when_log: args.stopWhenLog?.source ?? null,
           },
           health,
           engine,
@@ -966,7 +1000,11 @@ async function main() {
       const tape = args.record
         ? { mode: "record" as const, name: `${path.basename(resultsFile, ".json")}/${item.id}.json` }
         : replayTapes
-        ? { mode: "replay" as const, name: replayTapes.get(item.id)! }
+        ? {
+            mode: "replay" as const,
+            name: replayTapes.get(item.id)!,
+            ...(args.fillLive !== null ? { fill: { saveTo: `${path.basename(resultsFile, ".json")}/${item.id}.json`, tavilyLeft: Math.max(0, args.fillLive - tavilyFilled) } } : {}),
+          }
         : null;
       if (!problem) return runItem(item, tape);
       const skipped = await runItemNotSent(item);
@@ -981,11 +1019,26 @@ async function main() {
       r = await attempt();
     }
     results.push(r);
+    tavilyFilled += (r.tape_filled ?? []).filter((key) => key.startsWith("search|Tavily|")).length;
     console.log(
       `[${i + 1}/${items.length}] ${r.id}  ${r.result.padEnd(7)}  got ${r.verdict_label ?? "-"} (expected ${r.expected.join("/")})  ` +
         `${r.client_seconds.toFixed(1)}s${r.error ? `  ${r.error}` : ""}`
     );
 
+    if (r.tape_filled && r.tape_filled.length > 0) {
+      console.log(`         answered live: ${r.tape_filled.length} call(s), ${tavilyFilled} of ${args.fillLive} live Tavily searches used so far`);
+    }
+    const logMatch = args.stopWhenLog && r.server_log ? r.server_log.join("\n").match(args.stopWhenLog) : null;
+    if (logMatch) {
+      stoppedEarly = `${r.id}'s server log matched --stop-when-log ("${logMatch[0]}"); stopped with ${items.length - i - 1} item(s) not sent.`;
+      save(false);
+      break;
+    }
+    if (r.tape_refused && r.tape_refused.length > 0) {
+      stoppedEarly = `${r.tape_refused.length} live Tavily search(es) for ${r.id} would go over the --fill-live allowance of ${args.fillLive}; stopped with ${items.length - i - 1} item(s) not sent.`;
+      save(false);
+      break;
+    }
     if (results.filter(isProviderFailure).length >= MAX_PROVIDER_FAILURES) {
       stoppedEarly = `${MAX_PROVIDER_FAILURES} items failed with quota or server errors; stopped after ${r.id} with ${items.length - i - 1} item(s) not sent.`;
       save(false);
