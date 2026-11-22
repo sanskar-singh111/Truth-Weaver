@@ -145,6 +145,11 @@ test("the verify call goes to another backup model: the preferred one unless it 
   assert.deepEqual(verifyModelOrder(models, "model-c", "model-b", ["model-a"]), ["model-b"]);
   // An answer from another provider: every model, the preferred first
   assert.deepEqual(verifyModelOrder(models, "", "model-b"), ["model-b", "model-a", "model-c"]);
+  // When the preferred model answered, the one named to follow it goes first, then the rest
+  assert.deepEqual(verifyModelOrder(models, "model-b", "model-b", [], "model-c"), ["model-c", "model-a"]);
+  assert.deepEqual(verifyModelOrder(models, "model-b", "model-b", ["model-a"], "model-c"), ["model-c"]);
+  // It changes nothing when another model answered
+  assert.deepEqual(verifyModelOrder(models, "model-a", "model-b", [], "model-c"), ["model-b", "model-c"]);
 });
 
 test("the verify input has the claims and the numbered sources, cut to fit its token cap", () => {

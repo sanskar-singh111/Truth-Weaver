@@ -313,13 +313,16 @@ export function verifyInput(
 }
 
 /**
- * The models the verify call may go to, in order: `preferred` unless it gave the answer, then
- * the other `models` in their order, never the answering model, nor one in `skipped` (a model
- * the answer's prompt skipped). The call goes to the first one usable.
+ * The models the verify call may go to, in order: `preferred` unless it gave the answer, else
+ * `afterPreferred` first (when it answered, the next choice is the model with room for the
+ * output, not one with a small per-minute output limit), then the other `models` in their order,
+ * never the answering model, nor one in `skipped` (a model the answer's prompt skipped). The call
+ * goes to the first one usable.
  */
-export function verifyModelOrder(models: string[], answeredModel: string, preferred: string, skipped: string[] = []): string[] {
+export function verifyModelOrder(models: string[], answeredModel: string, preferred: string, skipped: string[] = [], afterPreferred: string | null = null): string[] {
   const usable = (m: string) => m !== answeredModel && !skipped.includes(m);
-  return [...new Set([preferred, ...models])].filter(usable);
+  const first = answeredModel === preferred && afterPreferred ? [afterPreferred] : [preferred];
+  return [...new Set([...first, ...models])].filter(usable);
 }
 
 export interface PreparedCheck {

@@ -5887,6 +5887,9 @@ async function askQuickModelLive(
 // Groq model it goes to first
 const BACKUP_VERIFY_TIMEOUT_MS = 15_000;
 const BACKUP_VERIFY_PREFERRED_MODEL = "openai/gpt-oss-120b";
+// When gpt-oss-120b answered: qwen allows only 1,000 output tokens a minute, which cut a verify
+// answer at 700 in one run, so gpt-oss-20b goes first
+const BACKUP_VERIFY_AFTER_PREFERRED_MODEL = "openai/gpt-oss-20b";
 
 /**
  * One verify call for a backup tier's Supported claims (see VERIFY_INSTRUCTION): the claims and
@@ -5907,7 +5910,7 @@ async function verifySupportedClaims(
   if (!groqPool.hasKeys()) return failed("no Groq key is set for it");
   const usableKey = (model: string) => groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", model, i));
   // A video-claim prompt skips the models its answer skips (see GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS)
-  const order = verifyModelOrder(GROQ_MODELS, answered.provider === "groq" ? answered.model : "", BACKUP_VERIFY_PREFERRED_MODEL, ratesVideoClaims ? GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS : []);
+  const order = verifyModelOrder(GROQ_MODELS, answered.provider === "groq" ? answered.model : "", BACKUP_VERIFY_PREFERRED_MODEL, ratesVideoClaims ? GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS : [], BACKUP_VERIFY_AFTER_PREFERRED_MODEL);
   const model = order.find((m) => usableKey(m) !== -1);
   if (!model) return failed(`no Groq model other than the answering one is usable (${order.join(", ") || "none"}: cooling down)`);
   const who = `Groq (${model})`;
