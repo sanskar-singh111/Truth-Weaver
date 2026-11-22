@@ -138,6 +138,7 @@ import {
 } from "./server/backupCheck";
 import {
   LENS_FACT_CHECK_NOT_READ,
+  LENS_MATCH_NOTE,
   MEDIA_FACT_CHECK_MAX_ADDED,
   aboutThisEvent,
   lensFactCheckLookups,
@@ -4755,8 +4756,7 @@ function formatVerificationResponse(
   delete data.media_tied_by;
 
   // Same-clip rule: a fact-check of matching media found by the fact-checkers' sites search
-  // moves the verdict to Misleading or Contradicted only when it names this post or Lens matched
-  // the post's picture to its site; otherwise it keeps the verdict from being Supported, and the
+  // moves the verdict to Misleading or Contradicted only when it names this post; otherwise it keeps the verdict from being Supported, and the
   // report says the clip it rated is not confirmed to be this one (see sameClipRule)
   let sameClipWarningOut: ReturnType<typeof sameClipRule>["warning"] = null;
   if (extras.answeredBy && !mediaCheckOnly && (extras.mediaFactChecks ?? []).length > 0) {
@@ -8022,47 +8022,51 @@ async function verifyClaimCascade(
     );
   };
 
-  // The pages Lens matched, redirect links unwrapped (see unwrapRedirect). They tie nothing (see
-  // server/reverseImage.ts); only a fact-checker's page among them is looked up (below)
-  const lensSamePages = reverseImage?.pages ?? [];
-  // A fact-checker's page Lens matched the post's picture on that no search returned: one search of that fact-checker's site with the
-  // match's title, at most LENS_FACT_CHECK_LOOKUPS_MAX. The page that comes back is added as a
-  // source with no title check of the event (the same picture is the tie, see sameClipTie); one
-  // that does not is listed under "Other fact-checks", not read.
+  // A fact-checker's page among the pages Lens matched (redirect links unwrapped, see
+  // unwrapRedirect), whose title names the event and its media (the same title gate as the media
+  // search's pages) and that no search returned: one search of that fact-checker's site with the
+  // match's title, at most LENS_FACT_CHECK_LOOKUPS_MAX. Lens's matches are loose, so a page that
+  // comes back can only show the same-clip warning, with LENS_MATCH_NOTE, and never changes the
+  // verdict (see sameClipRule); it is not a source. One that does not come back is listed under
+  // "Other fact-checks", not read.
   const isFactCheckerPage = (url: string) => classifySourceType(url) === "fact-checker";
   const lensFactCheckPages = lensFactCheckLookups(
-    lensSamePages.map((p) => ({ ...p, link: unwrapRedirect(p.link) })),
+    (reverseImage?.pages ?? []).map((p) => ({ ...p, link: unwrapRedirect(p.link) })),
     [...liveSources, ...mediaFactCheckHeld].map((r: any) => String(r.url ?? "")),
-    isFactCheckerPage
+    isFactCheckerPage,
+    (title) => titleNamesEventMedia({ title }, eventTerms, eventActionWords)
   );
+  const lensWarningChecks: Array<Omit<MediaFactCheck, "number">> = [];
   for (const page of lensFactCheckPages) {
     const site = siteKey(page.link);
     const query = lensTitleQuery(page.title);
     const results = query && deadline - Date.now() > 2_000 ? await runTavilySiteSearch(query, site, deadline - Date.now()) : [];
     const found = lensPageReturned(results, page.link, isFactCheckerPage);
-    if (found && liveSources.length < MAX_SOURCES_IN_ALL) {
-      const entry = { ...found, media_fact_check: true, lens_image_match: true };
-      mediaFactCheckAdded.push(entry);
-      addedSources.push(entry);
-      liveSources.push(entry);
-      console.log(`[Search] Fact-checker's page ${page.link} added as a source: Google Lens found the post's picture on it, and a search of ${site} returned it.`);
+    const rating = found ? mediaFactCheckRating(`${found.title ?? ""} ${found.snippet ?? ""}`) : null;
+    if (found && rating) {
+      lensWarningChecks.push({ url: found.url, title: found.title ?? page.title ?? null, publisher: found.publisher ?? site, rating, tie: null, warning_only: true, note: LENS_MATCH_NOTE });
+      console.log(`[Search] Fact-checker's page ${found.url}, matched by Google Lens and returned by a search of ${site}, rates the media ${rating}: it can show the same-clip warning only.`);
       continue;
     }
     otherMediaFactChecks.push({
       publisher: site,
       publisher_site: site,
-      title: page.title ?? null,
-      url: page.link,
-      textual_rating: mediaFactCheckRating(page.title ?? ""),
+      title: found?.title ?? page.title ?? null,
+      url: found?.url ?? page.link,
+      textual_rating: rating,
       review_date: null,
       claim_text: null,
       claimant: null,
       claim_date: null,
       language: null,
       found_by: "reverse_image_search",
-      note: LENS_FACT_CHECK_NOT_READ,
+      note: found ? LENS_MATCH_NOTE : LENS_FACT_CHECK_NOT_READ,
     });
-    console.log(`[Search] Fact-checker's page ${page.link} (Lens matched the post's picture on it) listed under "Other fact-checks", not read: ${query ? `a search of ${site} did not return it` : "Lens gave it no title to search for"}.`);
+    console.log(
+      `[Search] Fact-checker's page ${page.link} (matched by Google Lens) listed under "Other fact-checks": ${
+        found ? "a search of its site returned it, but it rates no media" : query ? `a search of ${site} did not return it, so it was not read` : "Lens gave it no title to search for"
+      }.`
+    );
   }
 
   // The held pages (about another event, or dated well before the post) go to "Other fact-checks"
@@ -8091,8 +8095,9 @@ async function verifyClaimCascade(
       tie: sameClipTie({ url: r.url, text, page_media_ids: r.page_media_ids }, { url: unfurled?.canonicalUrl ?? null, postId: ownPostId, handle: unfurled?.authorHandle ?? null }),
     };
   });
+  mediaFactChecks.push(...lensWarningChecks);
   for (const fc of mediaFactChecks) {
-    console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : "not tied to this post"}.`);
+    console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : "not tied to this post"}${fc.warning_only ? " (matched by Google Lens: the warning only, never the verdict)" : ""}.`);
   }
 
   // What every response for this request reports, whichever tier answers

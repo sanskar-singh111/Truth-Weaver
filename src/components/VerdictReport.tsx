@@ -944,6 +944,7 @@ Takeaway: ${ov.takeaway}`;
                     {link.title || link.url}
                   </a>
                   {link.publisher ? ` (${link.publisher}, rated ${link.rating})` : ` (rated ${link.rating})`}
+                  {link.note && <span className="block text-[11px] font-normal">{link.note}</span>}
                 </li>
               ))}
             </ul>

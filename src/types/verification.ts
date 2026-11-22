@@ -424,8 +424,8 @@ export interface PublishedFactCheck {
   source_type?: SourceType;
   // "media_fact_check_search": a fact-checker's page about a different or earlier event, found by
   // the search of fact-checkers' sites for the post's media; never a source.
-  // "reverse_image_search": a fact-checker's page Google Lens found the post's picture on, which
-  // a search of its site did not return, so it was not read
+  // "reverse_image_search": a fact-checker's page Google Lens matched the post's picture to, which
+  // a search of its site did not return (not read), or returned without rating any media
   found_by?: string;
   // What the report says of the entry ("Found by reverse image search; not read")
   note?: string;
@@ -463,9 +463,10 @@ export interface VerificationResult {
   // Set when the server changed the model's verdict to Unverified because the answer cited
   // no source other than social media
   verdict_adjustment?: { original_verdict: string; reason: string } | null;
-  // Fact-checkers rated media matching this post's, and none names this post or was matched to
-  // it by Google Lens (server/mediaFactCheck.ts); null or absent otherwise
-  same_clip_warning?: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string }> } | null;
+  // Fact-checkers rated media matching this post's, and none names this post
+  // (server/mediaFactCheck.ts); null or absent otherwise. A link's `note` says how it was found
+  // ("Matched by Google Lens; Lens matches can be loose.")
+  same_clip_warning?: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string; note?: string }> } | null;
   // true when the request had media but no claim text. There was nothing to verify, so the
   // result is a media check (sensor readings and file facts) and not a verdict.
   media_check_only?: boolean;

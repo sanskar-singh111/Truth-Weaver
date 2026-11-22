@@ -117,24 +117,29 @@ export function lensMatchedPage(pageUrl: string, lensMatchLinks: readonly string
   return key !== "" && lensMatchLinks.some((link) => pageKey(link) === key);
 }
 
-// Fact-checkers' pages Lens found the post's picture on that are searched for on their own site
-// (one search each), and what "Other fact-checks" says of one the search did not return
+// Fact-checkers' pages Google Lens matched the post's picture to that are searched for on their
+// own site (one search each); what "Other fact-checks" says of one the search did not return; and
+// the line a returned one carries in the same-clip warning, the only place it can show
 export const LENS_FACT_CHECK_LOOKUPS_MAX = 2;
 export const LENS_FACT_CHECK_NOT_READ = "Found by reverse image search; not read";
+export const LENS_MATCH_NOTE = "Matched by Google Lens; Lens matches can be loose.";
 
 /**
- * The fact-checkers' pages to look up on their own site: Lens matches checked to be the post's
- * picture (`same_image`), with a readable address on a fact-checker's site (`isFactChecker`),
- * that no search already returned (`listed`), at most `max`, in Lens's order.
+ * The fact-checkers' pages to look up on their own site: Lens matches with a readable address on
+ * a fact-checker's site (`isFactChecker`) whose title passes the event-term title gate
+ * (`titlePasses`, see titleNamesEventMedia), that no search already returned (`listed`), at most
+ * `max`, in Lens's order. A match whose redirect link could not be resolved has no address and is
+ * never looked up.
  */
-export function lensFactCheckLookups<T extends { link: string | null; same_image?: boolean }>(
+export function lensFactCheckLookups<T extends { link: string | null; title: string | null }>(
   pages: T[],
   listed: readonly string[],
   isFactChecker: (url: string) => boolean,
+  titlePasses: (title: string | null) => boolean,
   max: number = LENS_FACT_CHECK_LOOKUPS_MAX
 ): Array<T & { link: string }> {
   return pages
-    .filter((p): p is T & { link: string } => p.same_image === true && p.link !== null && isFactChecker(p.link))
+    .filter((p): p is T & { link: string } => p.link !== null && isFactChecker(p.link) && titlePasses(p.title))
     .filter((p) => !listed.some((url) => lensMatchedPage(url, [p.link])))
     .slice(0, max);
 }
@@ -204,6 +209,10 @@ export interface MediaFactCheck {
   tie: SameClipTie;
   // Its number in the answering model's prompt; null when the tier was not given it
   number: number | null;
+  // A page found only through a Google Lens match (see lensFactCheckLookups): it may show the
+  // warning, with `note`, but never changes the verdict
+  warning_only?: boolean;
+  note?: string | null;
 }
 
 /** The report's line on fact-checks of matching media that are not tied to this post */
@@ -219,24 +228,35 @@ export function sameClipWarning(rating: string, noun: "video" | "photo"): string
  *     verdict against one is made Unverified;
  *   - not tied: a Supported verdict is made Unverified, and so is a Misleading or Contradicted
  *     one that rests only on them (every refuting source that is not social media is one of them).
- * The warning (see sameClipWarning) is shown whenever an untied one rates the media. Returns the
- * label to show (null: unchanged), why, and the warning with its links.
+ * The warning (see sameClipWarning) is shown whenever an untied one rates the media. A check that is
+ * `warning_only` (a page found through Google Lens) shows in the warning only, and is left out of
+ * both verdict rules. Returns the label to show (null: unchanged), why, and the warning with its links.
  */
 export function sameClipRule(
   label: string,
   checks: MediaFactCheck[],
   refuting: Array<{ number: number; social: boolean }>,
   noun: "video" | "photo"
-): { label: "Unverified" | null; reason: string | null; warning: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string }> } | null } {
-  const rated = checks.filter((c): c is MediaFactCheck & { rating: string } => c.rating !== null);
-  const untied = rated.filter((c) => c.tie === null);
-  const warning = untied.length > 0
-    ? { text: sameClipWarning(untied[0].rating, noun), links: untied.map((c) => ({ url: c.url, title: c.title, publisher: c.publisher, rating: c.rating })) }
+): {
+  label: "Unverified" | null;
+  reason: string | null;
+  warning: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string; note?: string }> } | null;
+} {
+  const ratedAll = checks.filter((c): c is MediaFactCheck & { rating: string } => c.rating !== null);
+  const untiedAll = ratedAll.filter((c) => c.tie === null);
+  const warning = untiedAll.length > 0
+    ? {
+        text: sameClipWarning(untiedAll[0].rating, noun),
+        links: untiedAll.map((c) => ({ url: c.url, title: c.title, publisher: c.publisher, rating: c.rating, ...(c.note ? { note: c.note } : {}) })),
+      }
     : null;
+  // The verdict rules count only the checks that may change it
+  const rated = ratedAll.filter((c) => !c.warning_only);
+  const untied = rated.filter((c) => c.tie === null);
   if (rated.length === 0) return { label: null, reason: null, warning };
   if (label === "Supported") {
     const reason = untied.length > 0
-      ? `${warning!.text} So the post's media is not shown to be what it says, and the verdict cannot be Supported.`
+      ? `${sameClipWarning(untied[0].rating, noun)} So the post's media is not shown to be what it says, and the verdict cannot be Supported.`
       : `A fact-checker tied to this post rated its ${noun} ${rated[0].rating}, so the verdict cannot be Supported.`;
     return { label: "Unverified", reason, warning };
   }
@@ -244,7 +264,7 @@ export function sameClipRule(
     const untiedNumbers = new Set(untied.map((c) => c.number).filter((n): n is number => n !== null));
     const decisive = refuting.filter((r) => !r.social);
     if (decisive.length > 0 && decisive.every((r) => untiedNumbers.has(r.number))) {
-      return { label: "Unverified", reason: `${warning!.text} No fact-check names this post, and Google Lens matched it to none, so the verdict cannot rest on them.`, warning };
+      return { label: "Unverified", reason: `${sameClipWarning(untied[0].rating, noun)} No fact-check names this post, so the verdict cannot rest on them.`, warning };
     }
   }
   return { label: null, reason: null, warning };

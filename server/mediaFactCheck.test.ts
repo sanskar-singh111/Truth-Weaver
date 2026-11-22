@@ -19,6 +19,7 @@ import {
   type MediaFactCheck,
   LENS_FACT_CHECK_LOOKUPS_MAX,
   LENS_FACT_CHECK_NOT_READ,
+  LENS_MATCH_NOTE,
   lensFactCheckLookups,
   lensPageReturned,
   lensTitleQuery,
@@ -182,23 +183,45 @@ test("a title that names the agency with another of its stories is not this even
   assert.ok(titleNamesEventMedia({ title: "Does video show the QRA chief changing his stance on funding?" }, terms, specificEventWords(["flights", "airport"])));
 });
 
-test("a fact-checker's page Lens found the post's picture on is looked up only when it is the same image, on a fact-checker's site and not found already", () => {
+test("a fact-checker's page Lens matched is looked up only when its address is readable, on a fact-checker's site, its title passes the gate, and no search found it", () => {
   const isChecker = (url: string) => /^https:\/\/(www\.)?checker\.example\//.test(url);
+  const titlePasses = (title: string | null) => Boolean(title && /bridge collapse video/i.test(title));
   const pages = [
-    { link: "https://checker.example/a", same_image: true, title: "A" },
-    { link: "https://checker.example/b", same_image: false, title: "B" },
-    { link: "https://news.example/c", same_image: true, title: "C" },
-    { link: null, same_image: true, title: "D" },
-    { link: "https://checker.example/e", title: "E" },
-    { link: "https://www.checker.example/f/", same_image: true, title: "F" },
-    { link: "https://checker.example/g", same_image: true, title: "G" },
-    { link: "https://checker.example/h", same_image: true, title: "H" },
+    { link: "https://checker.example/a", title: "Fact check: Bridge collapse video is old" },
+    { link: "https://checker.example/b", title: "Fact check: a different story" },
+    { link: "https://news.example/c", title: "Bridge collapse video report" },
+    // A redirect link that could not be resolved: no address
+    { link: null, title: "Fact check: Bridge collapse video is AI-generated" },
+    { link: "https://www.checker.example/f/", title: "Bridge collapse video: what we know" },
+    { link: "https://checker.example/g", title: "Bridge collapse video is fake" },
+    { link: "https://checker.example/h", title: "Bridge collapse video, again" },
   ];
   assert.equal(LENS_FACT_CHECK_LOOKUPS_MAX, 2);
-  // F was found by a search already (same page, written another way)
-  const picked = lensFactCheckLookups(pages, ["https://checker.example/f"], isChecker);
-  assert.deepEqual(picked.map((p) => p.title), ["A", "G"]);
-  assert.deepEqual(lensFactCheckLookups(pages, [], isChecker, 5).map((p) => p.title), ["A", "F", "G", "H"]);
+  // F was found by a search already (the same page, written another way)
+  assert.deepEqual(lensFactCheckLookups(pages, ["https://checker.example/f"], isChecker, titlePasses).map((p) => p.link), ["https://checker.example/a", "https://checker.example/g"]);
+  assert.deepEqual(lensFactCheckLookups(pages, [], isChecker, titlePasses, 5).map((p) => p.link), [
+    "https://checker.example/a",
+    "https://www.checker.example/f/",
+    "https://checker.example/g",
+    "https://checker.example/h",
+  ]);
+});
+
+test("a page found only through Google Lens shows the warning with its note but never changes the verdict", () => {
+  assert.equal(LENS_MATCH_NOTE, "Matched by Google Lens; Lens matches can be loose.");
+  const lens = check({ number: null, warning_only: true, note: LENS_MATCH_NOTE });
+  for (const label of ["Supported", "Contradicted", "Misleading", "Unverified"]) {
+    const rule = sameClipRule(label, [lens], [{ number: 4, social: false }], "video");
+    assert.equal(rule.label, null, label);
+    assert.equal(rule.reason, null);
+    assert.equal(rule.warning?.links[0].note, LENS_MATCH_NOTE);
+    assert.match(rule.warning?.text ?? "", /not confirmed to be this same clip/);
+  }
+  // Beside a page a search found, only that page can change the verdict
+  const rule = sameClipRule("Supported", [lens, check({ url: "https://checker.example/searched" })], [], "video");
+  assert.equal(rule.label, "Unverified");
+  assert.equal(rule.warning?.links.length, 2);
+  assert.equal(rule.warning?.links.find((l) => l.url === "https://checker.example/searched")?.note, undefined);
 });
 
 test("the lookup searches the match's title, and only the very page counts as returned", () => {
