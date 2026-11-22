@@ -462,6 +462,9 @@ export interface VerificationResult {
   // true when no model answered and the server returned its non-answer
   is_fallback?: boolean;
   fallback_reason?: string | null;
+  // Set when the linked post could not be read (deleted, made private, or no reader answered):
+  // why. With fallback_reason "post_unavailable", nothing else was checked.
+  post_unavailable?: { platform: string; url: string; reason: string } | null;
   // Set when the server changed the model's verdict to Unverified because the answer cited
   // no source other than social media
   verdict_adjustment?: { original_verdict: string; reason: string } | null;

@@ -38,6 +38,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { PostUnavailable } from "./PostUnavailable";
 import { VideoClaimsSection } from "./VideoClaimsSection";
 import {
   DETECTOR_CAVEAT,
@@ -1716,11 +1717,15 @@ Takeaway: ${ov.takeaway}`;
 };
 
 // The report, with the one video player it shows offered to every part that jumps to a moment
-export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) => (
-  <VideoSeekProvider>
-    <VerdictReportBody result={result} />
-  </VideoSeekProvider>
-);
+// A post that could not be read, with nothing else sent, has no report: only why (see PostUnavailable)
+export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) =>
+  result.fallback_reason === "post_unavailable" ? (
+    <PostUnavailable result={result} />
+  ) : (
+    <VideoSeekProvider>
+      <VerdictReportBody result={result} />
+    </VideoSeekProvider>
+  );
 
 /**
  * "How this was checked": the parts of the report about the method rather than the claims,

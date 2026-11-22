@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimsBasisNote, imageTextNote, noFlagText } from "./mediaFacts";
+import { claimsBasisNote, imageTextNote, noFlagText, POST_NOT_READ_LABEL, verdictDisplayLabel } from "./mediaFacts";
 
 const result = (label: string, extra: { is_fallback?: boolean; media_check_only?: boolean } = {}) =>
   ({ ...extra, data: { overall_verdict: { verdict_label: label } } }) as any;
@@ -29,4 +29,11 @@ test("an image's notes say claims were picked from its text only when some were"
   assert.equal(imageTextNote(1, null), "with 1 line of its text. No claims were picked from it: the reason is under \u201CClaims made in the image\u201D.");
   assert.equal(imageTextNote(4, { claims: [{}], claim_picker: null }), "with 4 lines of its text. No model picked claims from it: only who says what in it is checked below.");
   assert.equal(imageTextNote(0, null), "and no text could be read in it.");
+});
+
+test("a result whose post could not be read is labelled so, not with a verdict", () => {
+  const notRead = { is_fallback: true, fallback_reason: "post_unavailable", data: { overall_verdict: { verdict_label: "Unverified" } } } as any;
+  assert.equal(verdictDisplayLabel(notRead), POST_NOT_READ_LABEL);
+  assert.equal(verdictDisplayLabel({ ...notRead, fallback_reason: "no_evidence" }), "Not checked");
+  assert.equal(verdictDisplayLabel(result("Contradicted")), "Contradicted");
 });

@@ -64,8 +64,12 @@ export function isMediaCheck(result?: Pick<VerificationResult, "media_check_only
 
 // What to show where a verdict would go: "Media check" when there was no claim to verify,
 // "Not checked" when no model answered, otherwise the verdict itself
+// The label of a result whose linked post could not be read
+export const POST_NOT_READ_LABEL = "Post not read";
+
 export function verdictDisplayLabel(result: VerificationResult): string {
   if (isMediaCheck(result)) return MEDIA_CHECK_LABEL;
+  if (result.is_fallback && result.fallback_reason === "post_unavailable") return POST_NOT_READ_LABEL;
   if (result.is_fallback) return "Not checked";
   return result.data?.overall_verdict?.verdict_label || "Unverified";
 }

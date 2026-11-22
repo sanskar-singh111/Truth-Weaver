@@ -77,6 +77,7 @@ import {
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
+import { xPostUnavailableReason } from "./server/postUnavailable";
 import { describeTimeMatch, timeMatchCheck, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
 import {
   audioOutputFor,
@@ -309,6 +310,9 @@ export interface UnfurledPost {
   postImageUrl?: string;
   // A video's own title, without the channel line verbatimContent adds (YouTube)
   postTitle?: string;
+  // Set when the post itself could not be read (deleted, made private, or no reader answered):
+  // why, as one sentence for the report. verbatimContent is then a placeholder.
+  unavailable?: string;
 }
 
 function extractUrlFromString(text: string): string | null {
@@ -599,6 +603,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       return ((Number(tweetId) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
     };
 
+    // What FxTwitter answered for each endpoint: both "not found" means the post is gone
+    const fxStatuses: Array<number | null> = [];
     // Method A: FxTwitter JSON API (try /status/:id and /:user/status/:id)
     try {
       const endpoints = [
@@ -678,9 +684,11 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
               };
             }
           } else {
+            fxStatuses.push(resp.status);
             console.warn(`[Unfurl] FxTwitter ${ep} answered HTTP ${resp.status}`);
           }
         } catch (e: any) {
+          fxStatuses.push(null);
           console.warn(`[Unfurl] FxTwitter ${ep} failed: ${e?.message}`);
         }
       }
@@ -825,7 +833,10 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
     }
 
     // Fallback if APIs are restricted: Return Twitter/X with text context
+    const unavailable = xPostUnavailableReason(fxStatuses);
+    console.warn(`[Unfurl] The X post could not be read: ${unavailable}`);
     return {
+      unavailable,
       isSocialOrWeb: true,
       platform: "X (Twitter)",
       authorName: user !== "i" ? user : "X Post",
@@ -5351,6 +5362,8 @@ function formatVerificationResponse(
     speaker_attribution: speakerAttribution,
     // The time-match check of the verdict (see server/timeMatch.ts); null when it did not apply
     time_match: timeMatch,
+    // Set when the linked post could not be read: why, as the report shows it
+    post_unavailable: unfurled?.unavailable ? { platform: unfurled.platform, url: unfurled.canonicalUrl, reason: unfurled.unavailable } : null,
     // "video_claims" when the post's text is only an opinion and the overall verdict rates the
     // claims made in its video; "post" otherwise
     verdict_basis: verdictFromVideo ? "video_claims" : "post",
@@ -8393,6 +8406,46 @@ async function verifyClaimCascade(
     const why = `Web search ${describeSearch[searchStatus]}. The Fact Check API ${describeFactCheck[factCheckLookup.status]}.`;
     console.warn(`[Evidence] No evidence retrieved; skipping every model tier. ${why}`);
     logOutcome("no evidence retrieved, no model called");
+
+    // A post that could not be read, sent with nothing else to check: there is no claim, so
+    // there is no verdict. The response says the post could not be read, and why.
+    if (unfurled?.unavailable && !userText) {
+      const reason = `This post could not be read. ${unfurled.unavailable}`;
+      const nothing = "Nothing was checked: there is no post text to check, so no search was run and no model was asked.";
+      return formatVerificationResponse(
+        fingerprint,
+        {
+          overall_verdict: {
+            verdict_label: "Unverified",
+            scope: unfurled.canonicalUrl,
+            what_is_confirmed: "Nothing. The post could not be read.",
+            what_is_disputed_or_needs_context: reason,
+            what_remains_unknown: "What the post said, and whether it is true.",
+            takeaway: "This post could not be read, so it was not checked.",
+          },
+          scores: {
+            claim_support_percent: null,
+            evidence_quality_percent: null,
+            source_independence_percent: null,
+            overall_confidence_percent: null,
+            confidence_rationale: "Not scored: the post could not be read.",
+          },
+          key_points: [reason, nothing],
+          context_limitations_significance: { limitations: nothing },
+          atomic_claims: [],
+        },
+        [],
+        "No model called (the post could not be read)",
+        Number(((Date.now() - startTime) / 1000).toFixed(2)),
+        isMedia,
+        unfurled,
+        mediaBuffer,
+        mediaMime,
+        fileName,
+        forensicsTelemetry,
+        { ...requestExtras, isFallback: true, fallbackReason: "post_unavailable" }
+      );
+    }
 
     // The same message in Hindi, for a claim written in Devanagari
     const searchInHindi: Record<WebSearchStatus, string> = {

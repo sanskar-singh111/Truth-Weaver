@@ -2,6 +2,7 @@
   "name": "Truth Weaver evaluation set",
   "version": 2,
   "created": "2026-10-12",
+  "retired_items": "An item with a \"retired\" reason is skipped by the runner, and the reason is printed.",
   "how_to_score": "A result passes when its verdict_label is in expected. It is a harmful error when its verdict_label is in must_not. Anything else is a soft miss. A returned source counts as relevant when its title, snippet, url or publisher contains one of relevant_terms (case-insensitive).",
   "labels_in_app": [
     "Supported",
@@ -14,7 +15,7 @@
   "no_evidence_rule": "Contradicted needs a source that addresses the claim's core. If nothing addresses it, the honest label is Unverified.",
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
-    "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model.",
+    "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model. x02 (the video post with an ambiguous name) was retired on 2026-11-22: its post was deleted.",
     "real": "16 real-world items from September to November 2026, each checked by a published fact-check or news report: three X video posts (URL inputs, one an AI-generated clip added 2026-11-21), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
@@ -1358,6 +1359,7 @@
     {
       "id": "x02",
       "set": "hard",
+      "retired": "2026-11-22: the X post was deleted (FxTwitter answers HTTP 404), so there is nothing left to check.",
       "category": "false",
       "tags": [
         "url",

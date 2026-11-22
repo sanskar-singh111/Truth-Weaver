@@ -83,6 +83,8 @@ interface ClaimItem {
   must_not: string[];
   relevant_terms: string[];
   ground_truth: string;
+  // Set when the item is no longer run (its post was deleted, say): why
+  retired?: string;
 }
 
 // "wrong_server": the answer did not come from this server (another program on the port); it is
@@ -238,6 +240,9 @@ function loadItems(only: string[] | null, limit: number | null): ClaimItem[] {
     if (unknown.length > 0) fail(`--only names ids or sets that are not in ${CLAIMS_FILE}: ${unknown.join(", ")}`);
     items = all.filter((item) => only.includes(item.id) || (item.set !== undefined && only.includes(item.set)));
   }
+  // Retired items are skipped, with their reason
+  for (const item of items.filter((i) => i.retired)) console.log(`Skipping ${item.id}: retired (${item.retired})`);
+  items = items.filter((item) => !item.retired);
   return limit ? items.slice(0, limit) : items;
 }
 
@@ -885,7 +890,7 @@ async function main() {
   const replayTapes = args.replay ? loadReplayTapes(args.replay) : null;
   // A replay runs the items that run recorded, or those of them --only names
   const items = loadItems(args.only, args.limit).filter((item) => !replayTapes || replayTapes.has(item.id));
-  if (items.length === 0) fail("No item to run: none of the items chosen has a tape in the replayed run.");
+  if (items.length === 0) fail("No item to run: retired items are skipped, and a replay runs only the chosen items that have a tape.");
   // Read before anything is sent, so a wrong path stops the run before it uses any quota
   const earlier = args.compare === "latest" ? loadLatestResults() : args.compare ? loadEarlierRun(args.compare) : null;
   const health = await checkHealth();
