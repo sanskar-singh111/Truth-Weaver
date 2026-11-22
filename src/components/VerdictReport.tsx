@@ -60,6 +60,7 @@ import { cleanSnippet, snippetExcerpt } from "../lib/snippets";
 import { isExpiredProxyLink } from "../lib/mediaLinks";
 import { atomicClaimsRepeatClaims, matrixTargetClaim } from "../lib/mediaClaims";
 import { countClaimLookups, describeClaimLookups, otherFactChecksLines, unlookedClaimsText } from "../lib/factCheckLookups";
+import { lensSummary } from "../lib/lensSummary";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
@@ -1126,24 +1127,24 @@ Takeaway: ${ov.takeaway}`;
                     )}
                     <p className="text-[11px] leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] break-words">
                       {(() => {
-                        const lens = result.reverse_image!;
-                        const earliest = lens.earliest;
-                        if (lens.status === "found" && earliest) {
-                          return (
-                            <>
-                              Earliest dated match of {lens.matches} exact match{lens.matches === 1 ? "" : "es"}:{" "}
-                              <a href={earliest.link} target="_blank" rel="noopener noreferrer" className="text-[#3E664C] dark:text-emerald-400 hover:underline font-medium">
-                                {earliest.title || earliest.link}
-                                <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
-                              </a>
-                              {earliest.source ? ` (${earliest.source})` : ""}, dated &ldquo;{earliest.date_text}&rdquo;
-                              {earliest.approximate ? `, about ${earliest.date}` : ""}.
-                            </>
-                          );
-                        }
-                        if (lens.status === "no_dated_match") return `${lens.matches} exact match${lens.matches === 1 ? "" : "es"}, none with a date.`;
-                        if (lens.status === "no_matches") return "No exact match was found.";
-                        return `Not searched: ${lens.reason ?? "reason not recorded"}`;
+                        const { count, earliest, noSameImage } = lensSummary(result.reverse_image!);
+                        return (
+                          <>
+                            {count}
+                            {earliest && (
+                              <>
+                                {" "}Earliest dated match, checked to be the same image:{" "}
+                                <a href={earliest.link} target="_blank" rel="noopener noreferrer" className="text-[#3E664C] dark:text-emerald-400 hover:underline font-medium">
+                                  {earliest.title || earliest.link}
+                                  <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
+                                </a>
+                                {earliest.source ? ` (${earliest.source})` : ""}, dated &ldquo;{earliest.date_text}&rdquo;
+                                {earliest.approximate ? `, about ${earliest.date}` : ""}.
+                              </>
+                            )}
+                            {noSameImage && <> Earliest dated match: {noSameImage}</>}
+                          </>
+                        );
                       })()}
                     </p>
                     <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">{result.reverse_image.note}</p>

@@ -283,11 +283,26 @@ export interface ReverseImage {
   reason: string | null;
   engine: string;
   image_url: string | null;
+  // Similar images Google Lens listed (not checked to be the same image)
   matches: number;
-  // The exact match with the earliest date; `approximate` for a date Google gives as "2 years ago"
-  earliest: { title: string | null; link: string; source: string | null; date_text: string | null; date: string | null; approximate: boolean } | null;
+  // The earliest dated match checked to be the post's own picture (`same_image`, with its dHash
+  // `distance` of 64); `approximate` for a date Google gives as "2 years ago". Results saved
+  // before the check give the earliest of all matches, without `same_image`: not checked.
+  earliest: {
+    title: string | null;
+    link: string;
+    source: string | null;
+    date_text: string | null;
+    date: string | null;
+    approximate: boolean;
+    same_image?: boolean;
+    distance?: number | null;
+  } | null;
+  // How many matches' thumbnails were compared with the post's picture, and how many were the same image
+  same_image_checked?: number;
+  same_image_found?: number;
   // The first matches' pages; absent in results saved before they were kept
-  pages?: Array<{ link: string; source: string | null; title: string | null }>;
+  pages?: Array<{ link: string; source: string | null; title: string | null; same_image?: boolean; distance?: number | null }>;
   // The picture searched; absent in results saved before it was recorded
   searched?: "post_image" | "video_poster" | "video_thumbnail";
   note: string;

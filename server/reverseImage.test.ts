@@ -18,6 +18,14 @@ import {
   LENS_PAGES_KEPT,
   LENS_REDIRECTS_RESOLVED_MAX,
   LENS_REDIRECT_TIMEOUT_MS,
+  SAME_IMAGE_FETCH_TIMEOUT_MS,
+  SAME_IMAGE_MAX_CHECKS,
+  SAME_IMAGE_MAX_DISTANCE,
+  dHash,
+  earliestDated,
+  hammingDistance,
+  isSameImage,
+  matchesToCheck,
 } from "./reverseImage";
 import { lensMatchedPage } from "./mediaFactCheck";
 
@@ -180,4 +188,58 @@ test("a resolved address goes through the same site checks as any other; the lab
   // A resolved address on another site does not count for the named one
   const elsewhere = [...filler, { link: "https://news.example.com/copy-of-the-check", source: "Full Fact", title: null }];
   assert.ok(!lensMatchedPage(fcPage, lensPagesToKeep(elsewhere, onChecked).map((p) => unwrapRedirect(p.link)).filter((l): l is string => l !== null)));
+});
+
+// 9 x 8 grey pixels from a function of the column and row
+const pixels = (f: (x: number, y: number) => number) => Uint8Array.from({ length: 72 }, (_v, i) => f(i % 9, Math.floor(i / 9)));
+
+test("a picture's dHash has one bit per pair of neighbours in a row, and distances count the bits that differ", () => {
+  // Brighter to the left everywhere: every bit set
+  assert.equal(dHash(pixels((x) => 255 - x * 20)), "ffffffffffffffff");
+  assert.equal(dHash(pixels((x) => x * 20)), "0000000000000000");
+  assert.equal(dHash(new Uint8Array(71)), null);
+  assert.equal(hammingDistance("ffffffffffffffff", "0000000000000000"), 64);
+  assert.equal(hammingDistance("f0f0f0f0f0f0f0f0", "f0f0f0f0f0f0f0f1"), 1);
+  // A slightly brighter copy of a picture has the same hash; another picture does not
+  const picture = pixels((x, y) => ((x * 37 + y * 91) % 200) + 20);
+  const brighter = picture.map((v) => Math.min(255, v + 15));
+  assert.equal(hammingDistance(dHash(picture)!, dHash(brighter)!), 0);
+  const other = pixels((x, y) => ((x * 53 + y * 17) % 180) + 30);
+  assert.ok(hammingDistance(dHash(picture)!, dHash(other)!) > SAME_IMAGE_MAX_DISTANCE);
+  assert.ok(SAME_IMAGE_MAX_DISTANCE <= 10);
+  assert.ok(isSameImage(SAME_IMAGE_MAX_DISTANCE) && !isSameImage(SAME_IMAGE_MAX_DISTANCE + 1));
+  // A thumbnail that could not be read is never the same image
+  assert.ok(!isSameImage(null) && !isSameImage(undefined));
+});
+
+test("the matches checked are those a rule would use, then the dated ones earliest first, at most ten with a thumbnail", () => {
+  assert.equal(SAME_IMAGE_MAX_CHECKS, 10);
+  assert.equal(SAME_IMAGE_FETCH_TIMEOUT_MS, 3000);
+  const m = (link: string, date: string | null, thumbnail: string | null = "https://img.example/t.jpg") => ({ link, date, thumbnail });
+  const matches = [
+    m("https://social.example/a", "2024-05-01"),
+    m("https://checker.example/check", null),
+    m("https://social.example/b", "2015-04-11"),
+    m("https://social.example/c", "2019-01-01", null),
+    m(GOTO(9), "2016-01-01"),
+    m("https://social.example/d", null),
+  ];
+  const picked = matchesToCheck(matches, (url) => url.startsWith("https://checker.example/"));
+  assert.deepEqual(picked.map((p) => p.link), ["https://checker.example/check", "https://social.example/b", GOTO(9), "https://social.example/a"]);
+  const many = Array.from({ length: 15 }, (_v, i) => m(`https://social.example/${i}`, `2020-01-${String(i + 10)}`));
+  assert.equal(matchesToCheck(many, () => false).length, 10);
+  assert.equal(earliestDated([m("a", "2021-01-01"), m("b", "2019-06-01"), m("c", null)])?.link, "b");
+  assert.equal(earliestDated([m("c", null)]), null);
+});
+
+test("a match's thumbnail is kept from Lens's answer when it is an https or image data address", () => {
+  const { matches } = readLensMatches({
+    exact_matches: [
+      { link: "https://a.example/1", thumbnail: "https://encrypted-tbn0.example/images?q=1" },
+      { link: "https://a.example/2", thumbnail: "data:image/jpeg;base64,AAAA" },
+      { link: "https://a.example/3", thumbnail: "javascript:alert(1)" },
+      { link: "https://a.example/4" },
+    ],
+  });
+  assert.deepEqual(matches.map((x) => x.thumbnail), ["https://encrypted-tbn0.example/images?q=1", "data:image/jpeg;base64,AAAA", null, null]);
 });
