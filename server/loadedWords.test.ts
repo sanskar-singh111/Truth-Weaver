@@ -47,3 +47,63 @@ test("a source whose headline denies something does not count as stating a loade
   // Only the text the model saw counts, not the headline
   assert.deepEqual(missingLoadedWords(claim, [{ title: "Fake forms found in council records", text: "The council withdrew 400 forms." }]), ["fake"]);
 });
+
+import { attributedWordsCheck, attributionIn, describeAttributedWords, type AttributionSource } from "./loadedWords";
+import { attributionTied, namesSpeaker } from "./evidenceRule";
+
+test("an attribution's subject and the loaded words after its verb", () => {
+  assert.deepEqual(attributionIn("RVP leaders alleged that the arrests at the rally were illegal."), { subject: "RVP leaders", name: "RVP", verb: "alleged", words: ["illegal"] });
+  assert.deepEqual(attributionIn("On Monday, the Harbour Workers Union said the sale was a scam."), { subject: "the Harbour Workers Union", name: "Harbour Workers Union", verb: "said", words: ["a scam"] });
+  assert.equal(attributionIn("Members of the Riverton council have claimed the vote was rigged.")?.name, "Riverton council");
+  assert.equal(attributionIn("Asha Verma accused the board of fraud.")?.name, "Asha Verma");
+  // A loaded word before the verb is not inside the attribution, and a plain claim has none
+  assert.equal(attributionIn("The illegal arrests, police said, were made at night."), null);
+  assert.equal(attributionIn("The detentions were illegal."), null);
+  // A subject that names no one
+  assert.equal(attributionIn("The claim that the vote was rigged spread fast."), null);
+});
+
+const src = (number: number, text: string, extra: Partial<AttributionSource> = {}): AttributionSource => ({
+  number,
+  text,
+  title: "Arrests at the rally",
+  source_type: "news",
+  url: `https://news.example/${number}`,
+  ...extra,
+});
+const check = (claim: string, cited: AttributionSource[], given: AttributionSource[] = cited) =>
+  attributedWordsCheck(claim, ["illegal"], cited, given, attributionTied, namesSpeaker);
+const CLAIM = "RVP leaders alleged that the arrests at the rally were illegal.";
+
+test("an attributed loaded word is exempt when a source reports the subject using it", () => {
+  const reporting = src(1, "Police held 300 people. RVP leaders called the arrests illegal and vowed to go to court.");
+  const result = check(CLAIM, [reporting]);
+  assert.deepEqual(result?.exempt, ["illegal"]);
+  assert.equal(result?.tied_by, 1);
+  assert.deepEqual(result?.reported_by, { illegal: 1 });
+  assert.match(describeAttributedWords(result!), /tied by \[1\]; "illegal" reported in \[1\]\. The rule does not apply to illegal\./);
+  // A close synonym counts, and the report may come from an uncited source the model was given
+  const tie = src(1, "RVP leaders were among 300 people held at the rally.");
+  const synonym = src(2, "The RVP said the arrests were illegitimate.");
+  assert.deepEqual(check(CLAIM, [tie], [tie, synonym])?.exempt, ["illegal"]);
+});
+
+test("otherwise the loaded-words rule applies as usual", () => {
+  // No source reports the subject using the word
+  const noWord = src(1, "RVP leaders said police held 300 people at the rally.");
+  assert.deepEqual(check(CLAIM, [noWord])?.exempt, []);
+  assert.match(describeAttributedWords(check(CLAIM, [noWord])!), /in no source sentence naming RVP\. The rule applies as usual\./);
+  // The word is there, but not in a sentence naming the subject
+  const elsewhere = src(1, "RVP leaders spoke to reporters. A court later heard a case about illegal parking.");
+  assert.deepEqual(check(CLAIM, [elsewhere])?.exempt, []);
+  // No cited source ties the attribution: the reporting one is social media and not cited
+  const social = src(2, "RVP leaders called the arrests illegal.", { source_type: "social media", url: "https://x.com/someone/status/1" });
+  const unrelated = src(1, "Police held 300 people at the rally.");
+  assert.deepEqual(check(CLAIM, [unrelated], [unrelated, social])?.exempt, []);
+  // A headline that denies something does not report the subject using the word
+  const denial = src(1, "RVP leaders called the arrests illegal.", { title: "Police reject claims of illegal arrests" });
+  assert.deepEqual(check(CLAIM, [denial])?.exempt, []);
+  // A claim with no attribution, or a missing word outside it: no check
+  assert.equal(check("The arrests at the rally were illegal.", [src(1, "RVP leaders called the arrests illegal.")]), null);
+  assert.equal(attributedWordsCheck(CLAIM, ["fake"], [], [], attributionTied, namesSpeaker), null);
+});

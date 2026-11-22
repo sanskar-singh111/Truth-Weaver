@@ -2,10 +2,10 @@
 // videos are transcribed and how the audio is cut out of the file, how a transcript is read,
 // and which of its claims are checked. server.ts does the calls.
 
-import { loadedWordsReason, missingLoadedWords } from "./loadedWords";
+import { attributedWordsCheck, loadedWordsReason, missingLoadedWords, type AttributionSource } from "./loadedWords";
 import { rankClaims } from "./claimRank";
 import { cleanNoteText } from "./noteRedact";
-import { cardRatedClaimBreach, DECISIVE_VERDICTS, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
+import { attributionTied, cardRatedClaimBreach, DECISIVE_VERDICTS, namesSpeaker, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
 import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, keyFigures, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, textHasFigure, type NumberCheck } from "./indianNumbers";
 
@@ -746,10 +746,21 @@ export function applyVideoClaimAnswers(
     // uses a word of the same kind (see server/loadedWords.ts)
     if (claim.verdict === "Supported" && givenText) {
       const own = [...new Set([...cited, ...claim.relevant_sources])].filter(usable);
-      const missing = missingLoadedWords(
+      let missing = missingLoadedWords(
         [claim.claim, claim.quote ?? ""],
         own.map((n) => ({ text: givenText(n) ?? "", title: citations.find((c) => c.number === n)?.title ?? null }))
       );
+      // A loaded word inside an attribution in the claim's wording is exempt when a source it
+      // rests on ties the attribution and a given source reports its subject using the word
+      if (missing.length > 0) {
+        const asSource = (n: number): AttributionSource[] => {
+          const c = citations.find((x) => x.number === n);
+          const s = source(n);
+          return c && s ? [{ number: n, text: [s.text, givenText(n) ?? ""].join("\n"), title: c.title ?? null, source_type: c.source_type, url: s.url }] : [];
+        };
+        const attributed = attributedWordsCheck(claim.claim, missing, own.flatMap(asSource), citations.flatMap((c) => asSource(c.number)), attributionTied, namesSpeaker);
+        if (attributed) missing = missing.filter((w) => !attributed.exempt.includes(w));
+      }
       if (missing.length > 0) {
         claim.verdict_note = `The model rated this claim "Supported". ${loadedWordsReason(missing)}`;
         claim.verdict = "Unverified";

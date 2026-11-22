@@ -22,6 +22,7 @@ import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
   atomicConsistency,
   attributionTied,
+  namesSpeaker,
   canTieMedia,
   citedSourceNumbers,
   evidenceRuleBreach,
@@ -59,7 +60,7 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDe
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { frameRunArgs, framesPerRun, frameTimeIn, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, videoSlices, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
-import { loadedWordsReason, missingLoadedWords } from "./server/loadedWords";
+import { attributedWordsCheck, describeAttributedWords, loadedWordsReason, missingLoadedWords, type AttributionSource } from "./server/loadedWords";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, normalizeQuery, searchCacheKey } from "./server/searchCache";
 import { emptyTape, readTape, runWithTape, taped, tapedModel, tapePath, writeTape, type Tape } from "./server/evalTape";
@@ -4572,7 +4573,32 @@ function formatVerificationResponse(
       text: shownTexts[n] ?? "",
       title: extras.evidenceGiven?.citations.find((c) => c.number === n)?.title ?? null,
     }));
-    const missing = missingLoadedWords([extras.claimText], cited);
+    let missing = missingLoadedWords([extras.claimText], cited);
+    // A loaded word inside an attribution ("X alleged illegal ...") is exempt when a cited source
+    // ties the attribution to X and a source reports X using that word (see attributedWordsCheck)
+    if (missing.length > 0) {
+      const citations = extras.evidenceGiven?.citations ?? [];
+      const asSource = (c: Citation): AttributionSource => ({
+        number: c.number,
+        text: [extras.evidenceGiven?.source_texts?.[c.number], shownTexts[c.number]].filter(Boolean).join("\n"),
+        title: c.title,
+        source_type: c.source_type,
+        url: c.url,
+      });
+      const citedNumbers = citedSourceNumbers(data);
+      const attributed = attributedWordsCheck(
+        extras.claimText,
+        missing,
+        citations.filter((c) => citedNumbers.has(c.number)).map(asSource),
+        citations.map(asSource),
+        (src, name) => attributionTied(src, name),
+        namesSpeaker
+      );
+      if (attributed) {
+        console.log(`[Evidence] ${describeAttributedWords(attributed)}`);
+        missing = missing.filter((w) => !attributed.exempt.includes(w));
+      }
+    }
     if (missing.length > 0) {
       const hindi = isMostlyDevanagari(extras.claimText);
       verdictAdjustment = {
