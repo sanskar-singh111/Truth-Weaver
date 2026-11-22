@@ -76,6 +76,7 @@ import {
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
+import { describeTimeMatch, timeMatchCheck, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
 import {
   audioOutputFor,
   describeGroqLimits,
@@ -1804,6 +1805,11 @@ async function addPageExcerpts(
       }
       const excerpt = matchingExcerpt(read.html, claim, relevance, String(source.snippet ?? ""), PAGE_EXCERPT_MAX_CHARS);
       if (excerpt) source.page_excerpt = excerpt;
+      // The page's own date, for a result its search gave none (see the time-match rule)
+      if (!source.date) {
+        const found = pageDate(read.html, String(source.url));
+        if (found) source.date = found.day;
+      }
       notePageImage(source, read.html);
       // The videos and posts the page embeds or links, for the media rule (see carriesPostMedia)
       source.page_media_ids = mediaIdsInHtml(read.html);
@@ -4246,6 +4252,8 @@ interface Citation {
   seen_chars?: number;
   trimmed?: boolean;
   shown_article_for?: string;
+  // The source's date as its search result, its page or the fact-check gave it; null when unknown
+  date?: string | null;
 }
 
 // The model returns the sources it relied on as { n, stance }. Replace each number with the
@@ -4825,6 +4833,38 @@ function formatVerificationResponse(
     }
   }
 
+  // Time-match rule, on every tier: for a post published at least 30 days before this run, a
+  // Supported, Contradicted or Misleading verdict needs a source the answer relied on, with that
+  // verdict's stance, that is about the post's time (see server/timeMatch.ts)
+  let timeMatch: TimeMatchCheck | null = null;
+  if (extras.answeredBy && !mediaCheckOnly) {
+    const citations = extras.evidenceGiven?.citations ?? [];
+    const entries = (Array.isArray(data.sources) ? data.sources : [])
+      .map((e: any) => ({ n: Number(String(e?.n ?? e?.number ?? "").replace(/[^\d]/g, "")), stance: typeof e?.stance === "string" ? e.stance.trim().toLowerCase() : "" }))
+      .filter((e: { n: number }) => Number.isInteger(e.n) && e.n > 0);
+    // The sources the answer relied on: its "sources" list, else the numbers its text cites
+    const relied: Array<{ n: number; stance: string }> = entries.length > 0 ? entries : [...citedSourceNumbers(data)].map((n) => ({ n, stance: "" }));
+    const sources: TimeMatchSource[] = relied.flatMap((e) => {
+      const c = citations.find((x) => x.number === e.n);
+      if (!c) return [];
+      const text = [extras.evidenceGiven?.source_texts?.[c.number], extras.evidenceGiven?.given_texts?.[c.number]].filter(Boolean).join(" ");
+      return [{ number: c.number, stance: e.stance || null, date: c.date ?? null, url: c.url, title: c.title, text }];
+    });
+    timeMatch = timeMatchCheck({ verdict: reportedVerdict.verdict_label, postDate: unfurled?.publishedDate ?? null, now: new Date(), sources });
+    if (timeMatch) {
+      console.log(`[Evidence] ${describeTimeMatch(timeMatch, sources.some((x) => x.stance))}`);
+      if (timeMatch.label) {
+        const original = reportedVerdict.verdict_label;
+        verdictAdjustment = {
+          original_verdict: verdictAdjustment?.original_verdict ?? original,
+          reason: isMostlyDevanagari(extras.claimText ?? "") ? TIME_MATCH_NOTICE_HINDI[timeMatch.stance] : TIME_MATCH_NOTICE[timeMatch.stance],
+        };
+        reportedVerdict.verdict_label = timeMatch.label;
+        console.warn(`[Evidence] Verdict changed from ${original} to Unverified: ${TIME_MATCH_NOTICE[timeMatch.stance]}`);
+      }
+    }
+  }
+
   // Investigative findings breakdown, falling back to the model's own verdict fields
   const ifb = data.investigative_findings_breakdown || {};
   const reportedFindings = {
@@ -5283,6 +5323,8 @@ function formatVerificationResponse(
     // Who the post or its video's claims say spoke the video's words, and whether a source ties
     // the words to them; null when no one is named
     speaker_attribution: speakerAttribution,
+    // The time-match check of the verdict (see server/timeMatch.ts); null when it did not apply
+    time_match: timeMatch,
     // "video_claims" when the post's text is only an opinion and the overall verdict rates the
     // claims made in its video; "post" otherwise
     verdict_basis: verdictFromVideo ? "video_claims" : "post",
@@ -8236,6 +8278,7 @@ async function verifyClaimCascade(
           // How much of it the model saw (see shownSourceText)
           seen_chars: shownSourceText(src, limits).seen,
           trimmed: shownSourceText(src, limits).trimmed,
+          date: typeof src.date === "string" && src.date.trim() ? src.date : null,
           // Found by a video topic group's search (tagged with its claims), or the article shown on screen at a claim
           ...(src.video_claims ? { video_claims: src.video_claims } : {}),
           ...(src.shown_article_for ? { shown_article_for: src.shown_article_for } : {}),
@@ -8253,6 +8296,7 @@ async function verifyClaimCascade(
             source_type: classifySourceType(fc.url, true),
             can_tie_media: tieCheck(text, true, asResult),
             about_post_itself: aboutPostItself(text, asResult),
+            date: fc.review_date ?? null,
             // Found by these video claims' own lookups
             ...((fc as any).video_claims ? { video_claims: (fc as any).video_claims } : {}),
           };
