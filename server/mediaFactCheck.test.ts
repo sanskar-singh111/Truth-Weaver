@@ -65,15 +65,14 @@ test("a fact-checker's rating of the media is read from its words, the most tell
   assert.equal(mediaFactCheckRating("What we know about the storm"), null);
 });
 
-test("a fact-check is tied to the post when it names the post, its ID or account, or Lens matched its site", () => {
+test("a fact-check is tied to the post only when it names the post, its ID or account; Lens never ties one", () => {
   const post = { url: "https://x.com/someone/status/1234567890123", postId: "1234567890123", handle: "someone_here" };
   const page = (text: string, url = "https://factcheck.example-checker.org/a") => ({ url, text });
-  assert.equal(sameClipTie(page("A post at https://x.com/someone/status/1234567890123 shared it"), post, []), "names_post");
-  assert.equal(sameClipTie(page("The account @someone_here posted the clip"), post, []), "names_post");
-  assert.equal(sameClipTie(page("A clip shared widely online"), post, ["https://factcheck.example-checker.org/other-page"]), "lens_match");
-  // A Lens match on another site, even another of the same publisher's, does not tie it
-  assert.equal(sameClipTie(page("A clip shared widely online"), post, ["https://www.example-checker.org/x", "https://news.example.com/y"]), null);
-  assert.equal(sameClipTie(page("A clip shared widely online"), post, []), null);
+  assert.equal(sameClipTie(page("A post at https://x.com/someone/status/1234567890123 shared it"), post), "names_post");
+  assert.equal(sameClipTie(page("The account @someone_here posted the clip"), post), "names_post");
+  assert.equal(sameClipTie(page("A clip shared widely online"), post), null);
+  // The tie takes no Lens input at all
+  assert.equal(sameClipTie.length, 2);
 });
 
 test("a page dated well before the post is about an earlier event", () => {
@@ -114,8 +113,8 @@ test("an untied fact-check cannot by itself make the verdict Misleading or Contr
   }
 });
 
-test("a fact-check that names the post, or that Lens matched, may carry Misleading or Contradicted", () => {
-  for (const tie of ["names_post", "lens_match"] as const) {
+test("a fact-check that names the post may carry Misleading or Contradicted", () => {
+  for (const tie of ["names_post"] as const) {
     const rule = sameClipRule("Contradicted", [check({ tie })], [{ number: 4, social: false }], "video");
     assert.equal(rule.label, null);
     assert.equal(rule.warning, null);
@@ -147,22 +146,14 @@ test("the detector's key finding is written from the measured scores, and a low 
   assert.deepEqual(withSightengineFinding(points, low), ["The event was reported [1].", low]);
 });
 
-test("an older fact-check of a recycled clip stays eligible when Lens matched the post's picture on that very page", () => {
-  const older = "https://factcheck.example-checker.org/2023/04/flooded-terminal-clip";
-  const post = { url: "https://x.com/someone/status/1234567890123", postId: "1234567890123", handle: "someone_here" };
-  // Dated weeks before the post, so it is held out of the sources by date alone
-  assert.equal(aboutThisEvent({ aboutEvent: true, pageDay: "2023-04-02", postDay: "2026-11-16" }), false);
-  // Lens matched this page (www., a trailing slash or a query aside): it comes back in, tied by Lens
-  for (const link of [older, "https://www.factcheck.example-checker.org/2023/04/flooded-terminal-clip/", `${older}?utm_source=x`]) {
-    assert.ok(lensMatchedPage(older, [link]), link);
+test("a page matches another address of the very same page, www., a trailing slash or a query aside", () => {
+  const page = "https://factcheck.example-checker.org/2023/04/flooded-terminal-clip";
+  for (const link of [page, "https://www.factcheck.example-checker.org/2023/04/flooded-terminal-clip/", `${page}?utm_source=x`]) {
+    assert.ok(lensMatchedPage(page, [link]), link);
   }
-  assert.equal(sameClipTie({ url: older, text: "An old clip of a flooded terminal" }, post, [older]), "lens_match");
-  const rule = sameClipRule("Contradicted", [{ url: older, title: "Old clip", publisher: null, rating: "old", tie: "lens_match", number: 5 }], [{ number: 5, social: false }], "video");
-  assert.equal(rule.label, null);
-  // Without a match on that page (none at all, or only another page of the same site) it stays out
-  assert.ok(!lensMatchedPage(older, []));
-  assert.ok(!lensMatchedPage(older, ["https://factcheck.example-checker.org/2025/01/another-clip"]));
-  assert.ok(!lensMatchedPage("not a url", [older]));
+  assert.ok(!lensMatchedPage(page, []));
+  assert.ok(!lensMatchedPage(page, ["https://factcheck.example-checker.org/2025/01/another-clip"]));
+  assert.ok(!lensMatchedPage("not a url", [page]));
 });
 
 test("a page stands as a check of the post's media only when its title names the event's specific terms and a video or image", () => {

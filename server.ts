@@ -143,7 +143,6 @@ import {
   lensFactCheckLookups,
   lensPageReturned,
   lensTitleQuery,
-  lensMatchedPage,
   siteKey,
   mediaFactCheckQuery,
   mediaFactCheckRating,
@@ -167,6 +166,7 @@ import {
   redirectsToResolve,
   reverseImageResult,
   unwrapRedirect,
+  withoutDates,
   type LensMatch,
   type ReverseImageResult,
 } from "./server/reverseImage";
@@ -1351,8 +1351,7 @@ const lensMonth = createMonthlyCounter(path.join(process.cwd(), ".data", "lens-u
 const LENS_MONTHLY_LIMIT = envMs("LENS_MONTHLY_LIMIT", 100);
 
 /**
- * Google Lens's exact matches for an X post's public image (see server/reverseImage.ts), and the
- * earliest dated one. Only an X post's own image address is sent; never an uploaded file.
+ * The similar images Google Lens lists for an X post's public image (see server/reverseImage.ts). Only an X post's own image address is sent; never an uploaded file.
  * Never throws.
  */
 function reverseImageSearch(imageUrl: string, deadlineAt: number, outletDomains: string[] = []): Promise<ReverseImageResult> {
@@ -1360,7 +1359,7 @@ function reverseImageSearch(imageUrl: string, deadlineAt: number, outletDomains:
     `lens|${imageUrl}`,
     () => reverseImageSearchLive(imageUrl, deadlineAt, outletDomains),
     () => reverseImageResult("failed", "not on the replay tape", imageUrl)
-  );
+  ).then(withoutDates);
 }
 
 /**
@@ -1433,20 +1432,18 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number, outl
       return reverseImageResult("failed", `${why}.`, imageUrl);
     }
     const count = lensMonth.add();
-    const { matches, earliest } = readLensMatches(body);
+    const { matches } = readLensMatches(body);
     // Before the list is cut, so a resolved match on a checked site is kept (see lensPagesToKeep)
     await resolveLensRedirects(matches, outletDomains);
     const result: ReverseImageResult = {
-      ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
+      ...reverseImageResult(matches.length === 0 ? "no_matches" : "found", null, imageUrl),
       matches: matches.length,
-      earliest,
       // The site checks run on every match before the list is cut (see lensPagesToKeep)
       pages: lensPagesToKeep(matches, (page) => ["fact-checker", "news"].includes(classifySourceType(page))).map((m) => ({ link: m.link, source: m.source, title: m.title })),
     };
     searchCache.set(cacheKey, result);
     console.log(
-      `[Lens] ${matches.length} similar image(s) in ${secondsSince(startedAt)}s; earliest dated: ` +
-        `${earliest ? `${earliest.date}${earliest.approximate ? " (approximate)" : ""} "${earliest.date_text}" at ${unwrapRedirect(earliest.link) ? siteOf(unwrapRedirect(earliest.link)) : `${earliest.source ?? "a site"} (behind a redirect link)`}` : "none"}. ` +
+      `[Lens] ${matches.length} similar image(s) in ${secondsSince(startedAt)}s (not checked to be the same image; never a tie). ` +
         `This month's Lens searches: ${count.count} of ${LENS_MONTHLY_LIMIT}.`
     );
     return result;
@@ -7476,9 +7473,7 @@ async function verifyClaimCascade(
     Math.max(0, Math.min(MEDIA_FACT_CHECK_MAX_ADDED, MAX_SOURCES_IN_ALL - listedSoFar.length)),
     isSameSource
   ).map((r: any) => ({ ...r, media_fact_check: true }));
-  // The rest are held: once Google Lens has answered, a page Lens matched the post's picture on
-  // is brought in as a source (a recycled clip's older fact-check, see lensMatchedPage), and the
-  // others go to "Other fact-checks"
+  // The rest go to "Other fact-checks" (a Google Lens match never brings one in: Lens's matches are loose)
   const mediaFactCheckHeld = mediaFactCheckNew.filter((r: any) => !mediaFactCheckAdded.some((a: any) => isSameSource(a, r)));
   const otherMediaFactChecks: PublishedFactCheck[] = [];
   if (mediaFactCheckResults.length > 0) {
@@ -7571,13 +7566,10 @@ async function verifyClaimCascade(
   const ownPostHeadline = isSocialPost && unfurled ? unfurled.postTitle ?? unfurled.verbatimContent : "";
   // Whether a source is about the post itself: it carries the post's video or post ID, or the
   // post is its outlet's own (handle and site agree) with a closely matching headline
-  // A page on the posting outlet's own site where Google Lens found the post's picture counts too
-  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[]; lens_outlet_match?: boolean }) =>
+  const aboutPostItself = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
     isSocialPost &&
     classifySourceType(src.url) !== "social media" &&
-    (src.lens_outlet_match === true ||
-      carriesPostMedia(text, src.page_media_ids, ownPostId) ||
-      outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
+    (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
   const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
   // The other searches' sources with those about the post itself first (see aboutPostFirst), so
   // a tier given only the first few still sees them
@@ -8030,17 +8022,9 @@ async function verifyClaimCascade(
     );
   };
 
-  // The fact-checks the media search added, each with how it is tied to this post, if it is (see
-  // sameClipTie: it names the post, or Lens matched the post's picture to a page on its site)
-  // The pages Lens matched, redirect links unwrapped (see unwrapRedirect); one whose target cannot
-  // be read is left out of every site check
+  // The pages Lens matched, redirect links unwrapped (see unwrapRedirect). They tie nothing (see
+  // server/reverseImage.ts); only a fact-checker's page among them is looked up (below)
   const lensSamePages = reverseImage?.pages ?? [];
-  const lensMatchLinks = lensSamePages.map((p) => unwrapRedirect(p.link)).filter((link): link is string => link !== null);
-  if (reverseImage?.pages && reverseImage.pages.length > 0) {
-    console.log(
-      `[Lens] ${lensMatchLinks.length} of ${reverseImage.pages.length} kept match(es) have a readable page address for the site checks: ${[...new Set(lensMatchLinks.map((l) => siteOf(l)))].join(", ") || "none"}.`
-    );
-  }
   // A fact-checker's page Lens matched the post's picture on that no search returned: one search of that fact-checker's site with the
   // match's title, at most LENS_FACT_CHECK_LOOKUPS_MAX. The page that comes back is added as a
   // source with no title check of the event (the same picture is the tie, see sameClipTie); one
@@ -8081,19 +8065,8 @@ async function verifyClaimCascade(
     console.log(`[Search] Fact-checker's page ${page.link} (Lens matched the post's picture on it) listed under "Other fact-checks", not read: ${query ? `a search of ${site} did not return it` : "Lens gave it no title to search for"}.`);
   }
 
-  // The held pages (about another event, or dated well before the post): one Lens matched the
-  // post's picture on is added as a source, the others go to "Other fact-checks"
-  let lensPromoted = 0;
+  // The held pages (about another event, or dated well before the post) go to "Other fact-checks"
   for (const r of mediaFactCheckHeld) {
-    if (lensMatchedPage(r.url, lensMatchLinks) && lensPromoted < MEDIA_FACT_CHECK_MAX_ADDED && liveSources.length < MAX_SOURCES_IN_ALL) {
-      const entry = { ...r, media_fact_check: true };
-      mediaFactCheckAdded.push(entry);
-      addedSources.push(entry);
-      liveSources.push(entry);
-      lensPromoted++;
-      console.log(`[Search] Fact-checker's page ${r.url} (dated ${r.date ?? "not given"}) added as a source: Google Lens matched the post's picture on it.`);
-      continue;
-    }
     otherMediaFactChecks.push({
       publisher: r.publisher ?? null,
       publisher_site: r.domain ?? null,
@@ -8107,6 +8080,7 @@ async function verifyClaimCascade(
       language: null,
     });
   }
+  // The fact-checks the media search added, each with how it is tied to this post, if it is (see sameClipTie)
   const mediaFactChecks: Array<Omit<MediaFactCheck, "number">> = mediaFactCheckAdded.map((r: any) => {
     const text = `${r.title ?? ""} ${r.snippet ?? ""} ${r.page_excerpt ?? ""}`;
     return {
@@ -8114,46 +8088,11 @@ async function verifyClaimCascade(
       title: r.title ?? null,
       publisher: r.publisher ?? null,
       rating: mediaFactCheckRating(text),
-      tie: sameClipTie({ url: r.url, text, page_media_ids: r.page_media_ids }, { url: unfurled?.canonicalUrl ?? null, postId: ownPostId, handle: unfurled?.authorHandle ?? null }, lensMatchLinks),
+      tie: sameClipTie({ url: r.url, text, page_media_ids: r.page_media_ids }, { url: unfurled?.canonicalUrl ?? null, postId: ownPostId, handle: unfurled?.authorHandle ?? null }),
     };
   });
-  // A Lens match of the post's picture on the posting outlet's own site is the outlet's page with
-  // that same picture: it is added as a source about the post itself (see aboutPostItself)
-  const lensOutletPages =
-    outletDomains.length > 0
-      ? lensSamePages
-          .map((p) => ({ ...p, link: unwrapRedirect(p.link) }))
-          .filter((p): p is { link: string; source: string | null; title: string | null } => p.link !== null && onOutletSite(p.link, outletDomains))
-      : [];
-  for (const page of lensOutletPages.slice(0, OUTLET_SITE_SEARCH_MAX_ADDED)) {
-    const listed: any = liveSources.find((s) => isSameSource(s, { url: page.link, title: page.title }));
-    if (listed) {
-      listed.lens_outlet_match = true;
-      continue;
-    }
-    if (liveSources.length >= MAX_SOURCES_IN_ALL) break;
-    let domain = "";
-    try {
-      domain = new URL(page.link).hostname.replace(/^www\./, "");
-    } catch {}
-    const entry = {
-      id: "lens-outlet",
-      title: page.title || domain,
-      publisher: domain,
-      domain,
-      url: page.link,
-      snippet: `Google Lens found this post's ${xVideoPoster ? "video poster image" : youTubeThumbnail ? "video thumbnail" : "image"} on this page of ${domain}, the posting outlet's own site.`,
-      origin: "retrieved",
-      retrieved_via: "google_lens",
-      lens_outlet_match: true,
-    };
-    // Numbered for the models after the other additions, and listed with the sources
-    addedSources.push(entry);
-    liveSources.push(entry);
-  }
-  if (lensOutletPages.length > 0) console.log(`[Evidence] Lens matched the post's picture on the outlet's own site: ${lensOutletPages.map((p) => p.link).join(" | ")}.`);
   for (const fc of mediaFactChecks) {
-    console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : fc.tie === "lens_match" ? "Lens matched the post's picture to its site" : "not tied to this post"}.`);
+    console.log(`[Evidence] Media fact-check ${fc.url}: rating ${fc.rating ?? "none read"}, ${fc.tie === "names_post" ? "names this post" : "not tied to this post"}.`);
   }
 
   // What every response for this request reports, whichever tier answers

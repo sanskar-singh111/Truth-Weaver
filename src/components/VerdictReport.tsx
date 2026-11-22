@@ -1127,26 +1127,7 @@ Takeaway: ${ov.takeaway}`;
                       </p>
                     )}
                     <p className="text-[11px] leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] break-words">
-                      {(() => {
-                        const { count, earliest, noSameImage } = lensSummary(result.reverse_image!);
-                        return (
-                          <>
-                            {count}
-                            {earliest && (
-                              <>
-                                {" "}Earliest dated match, checked to be the same image:{" "}
-                                <a href={earliest.link} target="_blank" rel="noopener noreferrer" className="text-[#3E664C] dark:text-emerald-400 hover:underline font-medium">
-                                  {earliest.title || earliest.link}
-                                  <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
-                                </a>
-                                {earliest.source ? ` (${earliest.source})` : ""}, dated &ldquo;{earliest.date_text}&rdquo;
-                                {earliest.approximate ? `, about ${earliest.date}` : ""}.
-                              </>
-                            )}
-                            {noSameImage && <> Earliest dated match: {noSameImage}</>}
-                          </>
-                        );
-                      })()}
+                      {lensSummary(result.reverse_image)}
                     </p>
                     <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">{result.reverse_image.note}</p>
                   </div>

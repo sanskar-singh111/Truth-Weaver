@@ -4,8 +4,8 @@
 // clip that circulates under many captions, so its page may describe the media without naming
 // this post. The same-clip rule (see sameClipRule) keeps such a page from settling the verdict:
 // it can make the verdict Misleading or Contradicted only when it is tied to this post (it names
-// the post's URL, ID or account, or Google Lens matched the post's picture to a page on that
-// fact-checker's site). Untied, it only keeps the verdict from being Supported, and the report
+// the post's URL, ID or account; a Google Lens match never ties one, since Lens's matches are
+// loose). Untied, it only keeps the verdict from being Supported, and the report
 // says that fact-checkers rated a matching video, not confirmed to be this one.
 // server.ts runs the search and applies the rule.
 
@@ -57,23 +57,20 @@ export function mediaFactCheckRating(text: string): string | null {
   return null;
 }
 
-export type SameClipTie = "names_post" | "lens_match" | null;
+export type SameClipTie = "names_post" | null;
 
 /**
  * How a fact-checker's page is tied to this post, or null when it is not: it names the post
- * (its URL, its video or post ID in its text or read page, or the posting account), or a Google
- * Lens match of the post's picture is a page on the same site (see siteKey).
+ * (its URL, its video or post ID in its text or read page, or the posting account). A Google
+ * Lens match never ties a page: Lens's "exact" matches are loose.
  */
 export function sameClipTie(
   source: { url: string; text: string; page_media_ids?: readonly string[] | null },
-  post: { url: string | null; postId: string | null; handle: string | null },
-  lensMatchLinks: readonly string[]
+  post: { url: string | null; postId: string | null; handle: string | null }
 ): SameClipTie {
   const text = source.text;
   const url = (post.url ?? "").trim();
   if ((url && text.includes(url)) || carriesPostMedia(text, source.page_media_ids, post.postId) || namesAccount(text, post.handle)) return "names_post";
-  const site = siteKey(source.url);
-  if (site && lensMatchLinks.some((link) => siteKey(link) === site)) return "lens_match";
   return null;
 }
 
