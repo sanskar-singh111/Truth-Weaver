@@ -589,6 +589,7 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
             </span>
             {sourceTypeChip(fc.source_type)}
           </div>
+          {fc.note && <p className="text-[10px] text-amber-700 dark:text-amber-400">{fc.note}</p>}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
             <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
             {fc.review_date && <span>Reviewed: {fc.review_date.slice(0, 10)}</span>}

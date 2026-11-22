@@ -50,3 +50,15 @@ test("the other fact-checks are counted by where each came from", () => {
   assert.deepEqual(otherFactChecksLines([api, api], false), ["2 returned by Google's Fact Check API by keyword search. No model checked which of them review this claim."]);
   assert.deepEqual(otherFactChecksLines([], true), []);
 });
+
+test("fact-checkers' pages Google Lens found the post's picture on, not read, are counted on their own", () => {
+  const lens = { found_by: "reverse_image_search" };
+  const media = { found_by: "media_fact_check_search" };
+  assert.deepEqual(otherFactChecksLines([lens], true), [
+    "1 page of fact-checkers where Google Lens found the post's picture was not returned by a search of its site, so it was not read and is not used as a source.",
+  ]);
+  const lines = otherFactChecksLines([lens, lens, media], false);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^2 pages of fact-checkers .* were not read and are not used as a source\.$/);
+  assert.ok(!lines.some((l) => /Fact Check API/.test(l)));
+});

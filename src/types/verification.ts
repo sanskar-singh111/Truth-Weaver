@@ -437,8 +437,12 @@ export interface PublishedFactCheck {
   addresses_claim?: boolean | null;
   source_type?: SourceType;
   // "media_fact_check_search": a fact-checker's page about a different or earlier event, found by
-  // the search of fact-checkers' sites for the post's media; never a source
+  // the search of fact-checkers' sites for the post's media; never a source.
+  // "reverse_image_search": a fact-checker's page Google Lens found the post's picture on, which
+  // a search of its site did not return, so it was not read
   found_by?: string;
+  // What the report says of the entry ("Found by reverse image search; not read")
+  note?: string;
 }
 
 // One numbered source as it was shown to the answering model. The model's text cites these

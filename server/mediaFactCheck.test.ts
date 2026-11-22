@@ -17,6 +17,11 @@ import {
   sightengineFinding,
   withSightengineFinding,
   type MediaFactCheck,
+  LENS_FACT_CHECK_LOOKUPS_MAX,
+  LENS_FACT_CHECK_NOT_READ,
+  lensFactCheckLookups,
+  lensPageReturned,
+  lensTitleQuery,
 } from "./mediaFactCheck";
 import { FACT_CHECK_DOMAINS, classifySourceType } from "./sourceType";
 
@@ -184,4 +189,36 @@ test("a title that names the agency with another of its stories is not this even
   assert.ok(!titleNamesEventMedia({ title: "Does video show the QRA chief changing his stance on funding?" }, terms, words));
   // Only generic event words: the specific term and the media are enough
   assert.ok(titleNamesEventMedia({ title: "Does video show the QRA chief changing his stance on funding?" }, terms, specificEventWords(["flights", "airport"])));
+});
+
+test("a fact-checker's page Lens found the post's picture on is looked up only when it is the same image, on a fact-checker's site and not found already", () => {
+  const isChecker = (url: string) => /^https:\/\/(www\.)?checker\.example\//.test(url);
+  const pages = [
+    { link: "https://checker.example/a", same_image: true, title: "A" },
+    { link: "https://checker.example/b", same_image: false, title: "B" },
+    { link: "https://news.example/c", same_image: true, title: "C" },
+    { link: null, same_image: true, title: "D" },
+    { link: "https://checker.example/e", title: "E" },
+    { link: "https://www.checker.example/f/", same_image: true, title: "F" },
+    { link: "https://checker.example/g", same_image: true, title: "G" },
+    { link: "https://checker.example/h", same_image: true, title: "H" },
+  ];
+  assert.equal(LENS_FACT_CHECK_LOOKUPS_MAX, 2);
+  // F was found by a search already (same page, written another way)
+  const picked = lensFactCheckLookups(pages, ["https://checker.example/f"], isChecker);
+  assert.deepEqual(picked.map((p) => p.title), ["A", "G"]);
+  assert.deepEqual(lensFactCheckLookups(pages, [], isChecker, 5).map((p) => p.title), ["A", "F", "G", "H"]);
+});
+
+test("the lookup searches the match's title, and only the very page counts as returned", () => {
+  assert.equal(lensTitleQuery("Fact Check: A Clip Is NOT From This Week ..."), "Fact Check: A Clip Is NOT From This Week");
+  assert.equal(lensTitleQuery("Fact Check: A Clip Is Old…"), "Fact Check: A Clip Is Old");
+  assert.equal(lensTitleQuery(" ... "), null);
+  assert.equal(lensTitleQuery(null), null);
+  const isChecker = (url: string) => url.startsWith("https://checker.example/") || url.startsWith("https://www.checker.example/");
+  const results = [{ url: "https://checker.example/other" }, { url: "https://www.checker.example/page/" }, { url: "https://copy.example/page" }];
+  assert.equal(lensPageReturned(results, "https://checker.example/page", isChecker)?.url, "https://www.checker.example/page/");
+  assert.equal(lensPageReturned([{ url: "https://copy.example/page" }], "https://copy.example/page", isChecker), null);
+  assert.equal(lensPageReturned([], "https://checker.example/page", isChecker), null);
+  assert.equal(LENS_FACT_CHECK_NOT_READ, "Found by reverse image search; not read");
 });

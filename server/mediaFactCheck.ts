@@ -120,6 +120,39 @@ export function lensMatchedPage(pageUrl: string, lensMatchLinks: readonly string
   return key !== "" && lensMatchLinks.some((link) => pageKey(link) === key);
 }
 
+// Fact-checkers' pages Lens found the post's picture on that are searched for on their own site
+// (one search each), and what "Other fact-checks" says of one the search did not return
+export const LENS_FACT_CHECK_LOOKUPS_MAX = 2;
+export const LENS_FACT_CHECK_NOT_READ = "Found by reverse image search; not read";
+
+/**
+ * The fact-checkers' pages to look up on their own site: Lens matches checked to be the post's
+ * picture (`same_image`), with a readable address on a fact-checker's site (`isFactChecker`),
+ * that no search already returned (`listed`), at most `max`, in Lens's order.
+ */
+export function lensFactCheckLookups<T extends { link: string | null; same_image?: boolean }>(
+  pages: T[],
+  listed: readonly string[],
+  isFactChecker: (url: string) => boolean,
+  max: number = LENS_FACT_CHECK_LOOKUPS_MAX
+): Array<T & { link: string }> {
+  return pages
+    .filter((p): p is T & { link: string } => p.same_image === true && p.link !== null && isFactChecker(p.link))
+    .filter((p) => !listed.some((url) => lensMatchedPage(url, [p.link])))
+    .slice(0, max);
+}
+
+/** The search query for a Lens match's page: its title, without the "..." Lens cuts it with; null without one */
+export function lensTitleQuery(title: string | null | undefined): string | null {
+  const query = (title ?? "").replace(/\s*(\.{3}|…)\s*$/, "").replace(/\s+/g, " ").trim();
+  return query.length >= 8 ? query : null;
+}
+
+/** The result that is the very page Lens matched, on a fact-checker's site; null when the search did not return it */
+export function lensPageReturned<R extends { url?: unknown }>(results: R[], pageUrl: string, isFactChecker: (url: string) => boolean): R | null {
+  return results.find((r) => typeof r.url === "string" && isFactChecker(r.url) && lensMatchedPage(r.url, [pageUrl])) ?? null;
+}
+
 // Words too general to name one event: kinds of place or thing, media words, and broad places.
 // An event term made only of these ("US airports") does not name the event.
 const GENERIC_EVENT_WORDS = new Set(

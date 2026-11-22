@@ -137,9 +137,14 @@ import {
   type VerifySource,
 } from "./server/backupCheck";
 import {
+  LENS_FACT_CHECK_NOT_READ,
   MEDIA_FACT_CHECK_MAX_ADDED,
   aboutThisEvent,
+  lensFactCheckLookups,
+  lensPageReturned,
+  lensTitleQuery,
   lensMatchedPage,
+  siteKey,
   mediaFactCheckQuery,
   mediaFactCheckRating,
   sameClipRule,
@@ -1935,6 +1940,9 @@ export interface PublishedFactCheck {
   claimant: string | null;
   claim_date: string | null;
   language: string | null;
+  // Where an entry of "Other fact-checks" came from, when not the Fact Check API, and what the report says of it
+  found_by?: string;
+  note?: string;
 }
 
 export interface FactCheckLookup {
@@ -5253,7 +5261,7 @@ function formatVerificationResponse(
         modelJudgedFactChecks && i < factChecksShownToModel ? relevantNumbers.has(firstFactCheckNumber + i) : null,
     })),
     // Fact-checkers' pages about a different or earlier event, from the media search: never sources
-    ...(extras.otherMediaFactChecks ?? []).map((fc) => ({ ...fc, source_type: classifySourceType(fc.url, true), addresses_claim: false, found_by: "media_fact_check_search" })),
+    ...(extras.otherMediaFactChecks ?? []).map((fc) => ({ ...fc, source_type: classifySourceType(fc.url, true), addresses_claim: false, found_by: fc.found_by ?? "media_fact_check_search" })),
   ];
   delete data.relevant_fact_checks;
 
@@ -8137,6 +8145,47 @@ async function verifyClaimCascade(
       `[Lens] ${lensMatchLinks.length} of ${reverseImage.pages.length} kept match(es) are checked to be the same image and have a readable page address for the site checks: ${[...new Set(lensMatchLinks.map((l) => siteOf(l)))].join(", ") || "none"}.`
     );
   }
+  // A fact-checker's page Lens found the post's own picture on (checked by dHash, see
+  // checkSameImage) that no search returned: one search of that fact-checker's site with the
+  // match's title, at most LENS_FACT_CHECK_LOOKUPS_MAX. The page that comes back is added as a
+  // source with no title check of the event (the same picture is the tie, see sameClipTie); one
+  // that does not is listed under "Other fact-checks", not read.
+  const isFactCheckerPage = (url: string) => classifySourceType(url) === "fact-checker";
+  const lensFactCheckPages = lensFactCheckLookups(
+    lensSamePages.map((p) => ({ ...p, link: unwrapRedirect(p.link) })),
+    [...liveSources, ...mediaFactCheckHeld].map((r: any) => String(r.url ?? "")),
+    isFactCheckerPage
+  );
+  for (const page of lensFactCheckPages) {
+    const site = siteKey(page.link);
+    const query = lensTitleQuery(page.title);
+    const results = query && deadline - Date.now() > 2_000 ? await runTavilySiteSearch(query, site, deadline - Date.now()) : [];
+    const found = lensPageReturned(results, page.link, isFactCheckerPage);
+    if (found && liveSources.length < MAX_SOURCES_IN_ALL) {
+      const entry = { ...found, media_fact_check: true, lens_image_match: true };
+      mediaFactCheckAdded.push(entry);
+      addedSources.push(entry);
+      liveSources.push(entry);
+      console.log(`[Search] Fact-checker's page ${page.link} added as a source: Google Lens found the post's picture on it (same image, distance ${page.distance ?? "?"} of 64), and a search of ${site} returned it.`);
+      continue;
+    }
+    otherMediaFactChecks.push({
+      publisher: site,
+      publisher_site: site,
+      title: page.title ?? null,
+      url: page.link,
+      textual_rating: mediaFactCheckRating(page.title ?? ""),
+      review_date: null,
+      claim_text: null,
+      claimant: null,
+      claim_date: null,
+      language: null,
+      found_by: "reverse_image_search",
+      note: LENS_FACT_CHECK_NOT_READ,
+    });
+    console.log(`[Search] Fact-checker's page ${page.link} (same image as the post's picture) listed under "Other fact-checks", not read: ${query ? `a search of ${site} did not return it` : "Lens gave it no title to search for"}.`);
+  }
+
   // The held pages (about another event, or dated well before the post): one Lens matched the
   // post's picture on is added as a source, the others go to "Other fact-checks"
   let lensPromoted = 0;

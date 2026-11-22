@@ -46,12 +46,14 @@ export function describeClaimLookups(count: ClaimLookupCount, noun: string = "vi
 /**
  * The lines above the "Other fact-checks" list, one per place its entries came from: Google's
  * Fact Check API (the answering model did not judge them to review this claim, or no model
- * judged them), and the search of fact-checkers' sites for the post's media (pages about a
- * different or earlier event, never used as sources). Each counts only its own entries.
+ * judged them), the search of fact-checkers' sites for the post's media (pages about a
+ * different or earlier event, never used as sources), and Google Lens (fact-checkers' pages with
+ * the post's picture that a search did not return, so not read). Each counts only its own entries.
  */
 export function otherFactChecksLines(items: Array<{ found_by?: string | null }>, judged: boolean): string[] {
   const fromMediaSearch = items.filter((fc) => fc.found_by === "media_fact_check_search").length;
-  const fromApi = items.length - fromMediaSearch;
+  const fromLens = items.filter((fc) => fc.found_by === "reverse_image_search").length;
+  const fromApi = items.length - fromMediaSearch - fromLens;
   const lines: string[] = [];
   if (fromApi > 0) {
     lines.push(
@@ -65,6 +67,13 @@ export function otherFactChecksLines(items: Array<{ found_by?: string | null }>,
       `${fromMediaSearch} found by a search of fact-checkers' sites for this media ${fromMediaSearch === 1 ? "is" : "are"} about a different or earlier event, so ${
         fromMediaSearch === 1 ? "it is" : "they are"
       } listed here and not used as a source.`
+    );
+  }
+  if (fromLens > 0) {
+    lines.push(
+      `${fromLens} ${fromLens === 1 ? "page" : "pages"} of fact-checkers where Google Lens found the post's picture ${fromLens === 1 ? "was" : "were"} not returned by a search of ${
+        fromLens === 1 ? "its" : "their"
+      } site, so ${fromLens === 1 ? "it was" : "they were"} not read and ${fromLens === 1 ? "is" : "are"} not used as a source.`
     );
   }
   return lines;
