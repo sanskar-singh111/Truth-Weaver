@@ -13,13 +13,6 @@ export interface LensMatch {
   date_text: string | null;
   date: string | null;
   approximate: boolean;
-  // The small picture SerpAPI gives for the match (not sent in a response)
-  thumbnail?: string | null;
-  // Whether its thumbnail was checked to be the post's picture (see SAME_IMAGE_MAX_DISTANCE):
-  // true, false (checked, another picture, or its thumbnail could not be read), or absent (not checked)
-  same_image?: boolean;
-  // The dHash distance of its thumbnail from the post's picture, of 64; null when not measured
-  distance?: number | null;
 }
 
 // A page a match is on, as a result keeps it
@@ -27,9 +20,6 @@ export interface LensPage {
   link: string;
   source: string | null;
   title: string | null;
-  // See LensMatch; absent in results saved before the check was made
-  same_image?: boolean;
-  distance?: number | null;
 }
 
 export interface ReverseImageResult {
@@ -44,9 +34,6 @@ export interface ReverseImageResult {
   // The match with the earliest date among those checked to be the same image; null when none
   // is (results saved before the check gave the earliest of all matches, unchecked)
   earliest: LensMatch | null;
-  // How many matches' thumbnails were compared with the post's picture, and how many were the same image
-  same_image_checked?: number;
-  same_image_found?: number;
   // The pages of the first LENS_PAGES_KEPT matches, in Lens's order, for the checks that ask
   // whether the picture is on a given site (see server/mediaFactCheck.ts); absent in results
   // saved before they were kept
@@ -78,7 +65,7 @@ export function lensPagesToKeep<T extends { link: string }>(matches: T[], onChec
 }
 
 export const REVERSE_IMAGE_NOTE =
-  "A search result, not proof: Google Lens lists images that look similar. A match counts as the same image only when its thumbnail was compared with the post's picture and found to be the same. Its page's date is often only rough, and can be wrong or later edited.";
+  "A search result, not proof: Google Lens shows where the same image appears and the date its page gives, often only roughly. An earlier match suggests the image is older than the post, but a page's date can be wrong or later edited.";
 
 export function reverseImageResult(status: ReverseImageResult["status"], reason: string | null, imageUrl: string | null): ReverseImageResult {
   return { status, reason, engine: "SerpAPI google_lens (exact_matches)", image_url: imageUrl, matches: 0, earliest: null, pages: [], note: REVERSE_IMAGE_NOTE };
@@ -231,73 +218,6 @@ export function redirectTarget(status: number, location: string | null): { url: 
   return { url: target };
 }
 
-// ------------------------------------------------------------------------------
-// Whether a match is the post's own picture: a difference hash of each, compared
-// ------------------------------------------------------------------------------
-
-// Most matches whose thumbnails are compared for one Lens answer, each fetched with this wait
-export const SAME_IMAGE_MAX_CHECKS = 10;
-export const SAME_IMAGE_FETCH_TIMEOUT_MS = 3_000;
-// Largest dHash distance (of 64 bits) at which a thumbnail is the post's picture
-export const SAME_IMAGE_MAX_DISTANCE = 10;
-// A picture as dHash reads it: 9 by 8 grey pixels, one byte each, row by row
-export const DHASH_WIDTH = 9;
-export const DHASH_HEIGHT = 8;
-
-/**
- * The difference hash of a picture scaled to 9 x 8 grey pixels (72 bytes, row by row, as ffmpeg
- * writes "-f rawvideo -pix_fmt gray"): one bit per pair of neighbours in a row, set when the left
- * one is brighter, 64 bits as 16 hex digits. null when the pixels are not 72.
- */
-export function dHash(pixels: Uint8Array): string | null {
-  if (pixels.length !== DHASH_WIDTH * DHASH_HEIGHT) return null;
-  let bits = "";
-  for (let y = 0; y < DHASH_HEIGHT; y++) {
-    for (let x = 0; x < DHASH_WIDTH - 1; x++) bits += pixels[y * DHASH_WIDTH + x] > pixels[y * DHASH_WIDTH + x + 1] ? "1" : "0";
-  }
-  let hex = "";
-  for (let i = 0; i < 64; i += 4) hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
-  return hex;
-}
-
-/** How many of the 64 bits two hashes (see dHash) differ in */
-export function hammingDistance(a: string, b: string): number {
-  let distance = 0;
-  for (let i = 0; i < 16; i++) {
-    let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
-    while (x) {
-      distance += x & 1;
-      x >>= 1;
-    }
-  }
-  return distance;
-}
-
-/** Whether a distance (see hammingDistance) makes a thumbnail the same image; one not measured never is */
-export const isSameImage = (distance: number | null | undefined) => typeof distance === "number" && distance <= SAME_IMAGE_MAX_DISTANCE;
-
-/**
- * The matches whose thumbnails are compared with the post's picture, at most `max`: those whose
- * page (read from its address, see unwrapRedirect) is on a site a rule asks about
- * (`onCheckedSite`), in Lens's order, then the dated ones, earliest first: only a match checked
- * this way can be the earliest dated match or count for a rule. One without a thumbnail is left out.
- */
-export function matchesToCheck<T extends { link: string; date: string | null; thumbnail?: string | null }>(matches: T[], onCheckedSite: (pageUrl: string) => boolean, max: number = SAME_IMAGE_MAX_CHECKS): T[] {
-  const withThumb = matches.filter((m) => typeof m.thumbnail === "string" && m.thumbnail !== "");
-  const onSite = withThumb.filter((m) => {
-    const page = unwrapRedirect(m.link);
-    return page !== null && onCheckedSite(page);
-  });
-  const dated = withThumb.filter((m) => m.date).sort((a, b) => ((a.date as string) < (b.date as string) ? -1 : (a.date as string) > (b.date as string) ? 1 : 0));
-  return [...new Set([...onSite, ...dated])].slice(0, max);
-}
-
-/** The match with the earliest date, or null when none is dated */
-export function earliestDated<T extends { date: string | null }>(matches: T[]): T | null {
-  const dated = matches.filter((m) => m.date);
-  return dated.length === 0 ? null : dated.reduce((a, b) => ((b.date as string) < (a.date as string) ? b : a));
-}
-
 const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 const UNIT_DAYS: Record<string, number> = { hour: 0, day: 1, week: 7, month: 30, year: 365 };
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -352,8 +272,9 @@ export function readLensMatches(body: any, now: number = Date.now()): { matches:
       date_text: dateText,
       date: parsed?.date ?? null,
       approximate: parsed?.approximate ?? false,
-      thumbnail: typeof m?.thumbnail === "string" && /^(https:\/\/|data:image\/)/i.test(m.thumbnail) ? m.thumbnail : null,
     });
   }
-  return { matches, earliest: earliestDated(matches) };
+  const dated = matches.filter((m) => m.date);
+  const earliest = dated.length === 0 ? null : dated.reduce((a, b) => ((b.date as string) < (a.date as string) ? b : a));
+  return { matches, earliest };
 }

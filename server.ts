@@ -4,7 +4,7 @@ import crypto from "crypto";
 import multer from "multer";
 import dotenv from "dotenv";
 import { Readable } from "stream";
-import { execFile, spawn } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import os from "os";
@@ -158,19 +158,10 @@ import {
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import {
-  DHASH_HEIGHT,
-  DHASH_WIDTH,
   LENS_REDIRECT_TIMEOUT_MS,
-  SAME_IMAGE_FETCH_TIMEOUT_MS,
-  SAME_IMAGE_MAX_DISTANCE,
-  dHash,
-  earliestDated,
-  hammingDistance,
-  isSameImage,
   isXPostImageUrl,
   isXVideoPosterUrl,
   lensPagesToKeep,
-  matchesToCheck,
   readLensMatches,
   redirectTarget,
   redirectsToResolve,
@@ -1406,88 +1397,6 @@ async function resolveLensRedirects(matches: LensMatch[], outletDomains: string[
   );
 }
 
-/**
- * A picture's difference hash (see dHash): ffmpeg scales it to 9 x 8 grey pixels and writes them
- * raw, through pipes. null when ffmpeg is missing or fails, or within `timeoutMs` gives no 72 bytes.
- */
-function pictureHash(image: Buffer, timeoutMs: number): Promise<string | null> {
-  if (!FFMPEG_BIN || image.length === 0) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let done = false;
-    const finish = (value: string | null) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const child = spawn(
-      FFMPEG_BIN as string,
-      ["-hide_banner", "-loglevel", "error", ...FFMPEG_THREAD_ARGS, "-i", "pipe:0", "-frames:v", "1", "-vf", `scale=${DHASH_WIDTH}:${DHASH_HEIGHT}:flags=area,format=gray`, "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
-      { stdio: ["pipe", "pipe", "ignore"] }
-    );
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(null);
-    }, Math.max(500, timeoutMs));
-    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
-    child.on("error", () => finish(null));
-    child.on("close", (code) => finish(code === 0 ? dHash(new Uint8Array(Buffer.concat(chunks))) : null));
-    child.stdin.on("error", () => {});
-    child.stdin.end(image);
-  });
-}
-
-// A picture's bytes from its address (a data: URL is read as it is), within `timeoutMs`; null when it cannot be read
-async function pictureBytes(source: string, timeoutMs: number, maxBytes: number): Promise<Buffer | null> {
-  const inline = source.match(/^data:image\/[a-z0-9.+-]+;base64,(.+)$/i);
-  if (inline) return Buffer.from(inline[1], "base64");
-  try {
-    const resp = await safeFetch(source, { signal: AbortSignal.timeout(timeoutMs), maxBytes });
-    if (resp.status !== 200) {
-      await resp.body?.cancel().catch(() => {});
-      return null;
-    }
-    return Buffer.from(await resp.arrayBuffer());
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Which of Lens's matches are the post's own picture: each match's thumbnail from SerpAPI is
- * compared with the picture searched by dHash (see SAME_IMAGE_MAX_DISTANCE), for at most
- * SAME_IMAGE_MAX_CHECKS matches (see matchesToCheck), fetched in parallel with
- * SAME_IMAGE_FETCH_TIMEOUT_MS each, within the request's time. Sets `same_image` and `distance`
- * on each one checked; a thumbnail that cannot be fetched or read is not the same image.
- */
-async function checkSameImage(matches: LensMatch[], imageUrl: string, outletDomains: string[], deadlineAt: number): Promise<number> {
-  const onCheckedSite = (page: string) => ["fact-checker", "news"].includes(classifySourceType(page)) || onOutletSite(page, outletDomains);
-  const toCheck = matchesToCheck(matches, onCheckedSite);
-  if (toCheck.length === 0) return 0;
-  const waitMs = () => Math.min(SAME_IMAGE_FETCH_TIMEOUT_MS, deadlineAt - Date.now());
-  const poster = waitMs() > 0 ? await pictureBytes(imageUrl, waitMs(), 10 * 1024 * 1024) : null;
-  const posterHash = poster ? await pictureHash(poster, SAME_IMAGE_FETCH_TIMEOUT_MS) : null;
-  await Promise.all(
-    toCheck.map(async (m) => {
-      const wait = waitMs();
-      const bytes = posterHash && wait > 0 ? await pictureBytes(m.thumbnail as string, wait, 2 * 1024 * 1024) : null;
-      const hash = bytes ? await pictureHash(bytes, SAME_IMAGE_FETCH_TIMEOUT_MS) : null;
-      m.distance = posterHash && hash ? hammingDistance(posterHash, hash) : null;
-      m.same_image = isSameImage(m.distance);
-    })
-  );
-  if (!posterHash) console.log(`[Lens] Same-image check: the searched picture could not be read, so none of ${toCheck.length} match(es) counts as the same image.`);
-  for (const m of toCheck) {
-    const page = unwrapRedirect(m.link);
-    console.log(
-      `[Lens] Same-image check: ${m.distance === null ? "not measured" : `distance ${m.distance} of 64`} (${m.same_image ? "same image" : "not the same image"}, cut-off ${SAME_IMAGE_MAX_DISTANCE}) | ` +
-        `"${m.source ?? "no label"}" | ${page ? siteOf(page) : "behind a redirect link"} | ${m.date ? `dated ${m.date}` : "no date"} | "${clipText(m.title ?? "", 70)}"`
-    );
-  }
-  return toCheck.length;
-}
-
 async function reverseImageSearchLive(imageUrl: string, deadlineAt: number, outletDomains: string[]): Promise<ReverseImageResult> {
   if (!isXPostImageUrl(imageUrl) && !isXVideoPosterUrl(imageUrl) && !isYouTubeThumbnailUrl(imageUrl)) {
     return reverseImageResult("skipped", "Only an X post's own image, an X video's poster image or a YouTube video's thumbnail is searched.", imageUrl);
@@ -1524,31 +1433,19 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number, outl
       return reverseImageResult("failed", `${why}.`, imageUrl);
     }
     const count = lensMonth.add();
-    const { matches } = readLensMatches(body);
+    const { matches, earliest } = readLensMatches(body);
     // Before the list is cut, so a resolved match on a checked site is kept (see lensPagesToKeep)
     await resolveLensRedirects(matches, outletDomains);
-    // Only a match checked to be the post's own picture is the earliest dated match or counts for a rule
-    const checked = await checkSameImage(matches, imageUrl, outletDomains, deadlineAt);
-    const same = matches.filter((m) => m.same_image === true);
-    const found = earliestDated(same);
-    const earliest = found ? { title: found.title, link: found.link, source: found.source, date_text: found.date_text, date: found.date, approximate: found.approximate, same_image: true, distance: found.distance ?? null } : null;
     const result: ReverseImageResult = {
       ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
       matches: matches.length,
       earliest,
-      same_image_checked: checked,
-      same_image_found: same.length,
       // The site checks run on every match before the list is cut (see lensPagesToKeep)
-      pages: lensPagesToKeep(matches, (page) => ["fact-checker", "news"].includes(classifySourceType(page))).map((m) => ({
-        link: m.link,
-        source: m.source,
-        title: m.title,
-        ...(m.same_image !== undefined ? { same_image: m.same_image, distance: m.distance ?? null } : {}),
-      })),
+      pages: lensPagesToKeep(matches, (page) => ["fact-checker", "news"].includes(classifySourceType(page))).map((m) => ({ link: m.link, source: m.source, title: m.title })),
     };
     searchCache.set(cacheKey, result);
     console.log(
-      `[Lens] ${matches.length} similar image(s) in ${secondsSince(startedAt)}s; ${same.length} of ${checked} checked are the same image; earliest dated same image: ` +
+      `[Lens] ${matches.length} similar image(s) in ${secondsSince(startedAt)}s; earliest dated: ` +
         `${earliest ? `${earliest.date}${earliest.approximate ? " (approximate)" : ""} "${earliest.date_text}" at ${unwrapRedirect(earliest.link) ? siteOf(unwrapRedirect(earliest.link)) : `${earliest.source ?? "a site"} (behind a redirect link)`}` : "none"}. ` +
         `This month's Lens searches: ${count.count} of ${LENS_MONTHLY_LIMIT}.`
     );
@@ -8137,16 +8034,14 @@ async function verifyClaimCascade(
   // sameClipTie: it names the post, or Lens matched the post's picture to a page on its site)
   // The pages Lens matched, redirect links unwrapped (see unwrapRedirect); one whose target cannot
   // be read is left out of every site check
-  // Only a match checked to be the post's own picture counts (see checkSameImage)
-  const lensSamePages = (reverseImage?.pages ?? []).filter((p) => p.same_image === true);
+  const lensSamePages = reverseImage?.pages ?? [];
   const lensMatchLinks = lensSamePages.map((p) => unwrapRedirect(p.link)).filter((link): link is string => link !== null);
   if (reverseImage?.pages && reverseImage.pages.length > 0) {
     console.log(
-      `[Lens] ${lensMatchLinks.length} of ${reverseImage.pages.length} kept match(es) are checked to be the same image and have a readable page address for the site checks: ${[...new Set(lensMatchLinks.map((l) => siteOf(l)))].join(", ") || "none"}.`
+      `[Lens] ${lensMatchLinks.length} of ${reverseImage.pages.length} kept match(es) have a readable page address for the site checks: ${[...new Set(lensMatchLinks.map((l) => siteOf(l)))].join(", ") || "none"}.`
     );
   }
-  // A fact-checker's page Lens found the post's own picture on (checked by dHash, see
-  // checkSameImage) that no search returned: one search of that fact-checker's site with the
+  // A fact-checker's page Lens matched the post's picture on that no search returned: one search of that fact-checker's site with the
   // match's title, at most LENS_FACT_CHECK_LOOKUPS_MAX. The page that comes back is added as a
   // source with no title check of the event (the same picture is the tie, see sameClipTie); one
   // that does not is listed under "Other fact-checks", not read.
@@ -8166,7 +8061,7 @@ async function verifyClaimCascade(
       mediaFactCheckAdded.push(entry);
       addedSources.push(entry);
       liveSources.push(entry);
-      console.log(`[Search] Fact-checker's page ${page.link} added as a source: Google Lens found the post's picture on it (same image, distance ${page.distance ?? "?"} of 64), and a search of ${site} returned it.`);
+      console.log(`[Search] Fact-checker's page ${page.link} added as a source: Google Lens found the post's picture on it, and a search of ${site} returned it.`);
       continue;
     }
     otherMediaFactChecks.push({
@@ -8183,7 +8078,7 @@ async function verifyClaimCascade(
       found_by: "reverse_image_search",
       note: LENS_FACT_CHECK_NOT_READ,
     });
-    console.log(`[Search] Fact-checker's page ${page.link} (same image as the post's picture) listed under "Other fact-checks", not read: ${query ? `a search of ${site} did not return it` : "Lens gave it no title to search for"}.`);
+    console.log(`[Search] Fact-checker's page ${page.link} (Lens matched the post's picture on it) listed under "Other fact-checks", not read: ${query ? `a search of ${site} did not return it` : "Lens gave it no title to search for"}.`);
   }
 
   // The held pages (about another event, or dated well before the post): one Lens matched the
