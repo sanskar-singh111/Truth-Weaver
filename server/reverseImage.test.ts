@@ -2,7 +2,24 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isXPostImageUrl, isXVideoPosterUrl, parseMatchDate, readLensMatches, reverseImageResult, unwrapRedirect, lensPagesToKeep, LENS_PAGES_KEPT } from "./reverseImage";
+import {
+  isGoogleGotoLink,
+  isXPostImageUrl,
+  isXVideoPosterUrl,
+  namesSite,
+  parseMatchDate,
+  readLensMatches,
+  redirectTarget,
+  redirectsToResolve,
+  reverseImageResult,
+  siteName,
+  unwrapRedirect,
+  lensPagesToKeep,
+  LENS_PAGES_KEPT,
+  LENS_REDIRECTS_RESOLVED_MAX,
+  LENS_REDIRECT_TIMEOUT_MS,
+} from "./reverseImage";
+import { lensMatchedPage } from "./mediaFactCheck";
 
 const NOW = Date.UTC(2026, 9, 22);
 
@@ -91,4 +108,76 @@ test("matches on a checked site are kept past the first ones, by their address o
   assert.equal(kept[kept.length - 1].link, late[0].link);
   assert.ok(!kept.includes(late[1]));
   assert.ok(!kept.includes(late[2]));
+});
+
+const GOTO = (n: number) => `https://www.google.com/goto?url=CAESaAHEIkXX${n}encoded&gsessionid=abc`;
+
+test("a site's name is read from its domain, and a label or title names it with or without spaces", () => {
+  assert.equal(siteName("fullfact.com"), "fullfact");
+  assert.equal(siteName("www.bbc.co.uk"), "bbc");
+  assert.equal(siteName("factcheck.afp.com"), "afp");
+  assert.equal(siteName("factcheck.pib.gov.in"), "pib");
+  assert.ok(namesSite("Full Fact", "fullfact.com"));
+  assert.ok(namesSite("Fact Check: A Claim Is NOT True | Full Fact", "fullfact.com"));
+  assert.ok(namesSite("AFP Fact Check", "factcheck.afp.com"));
+  assert.ok(namesSite("BBC News", "bbc.co.uk"));
+  // A short name must be a word of its own
+  assert.ok(!namesSite("Bbcoder blog", "bbc.co.uk"));
+  assert.ok(!namesSite("Yahoo", "fullfact.com"));
+  assert.ok(!namesSite(null, "fullfact.com"));
+});
+
+test("only encoded Google redirect links whose label or title names a listed site are resolved, at most three, labels first", () => {
+  assert.ok(isGoogleGotoLink(GOTO(1)));
+  assert.ok(!isGoogleGotoLink("https://www.google.com/url?q=https://example.com/a"));
+  assert.ok(!isGoogleGotoLink("https://example.com/goto?url=x"));
+  const domains = ["fullfact.com", "snopes.com", "examplenews.com"];
+  const matches = [
+    { link: GOTO(1), source: "Instagram", title: "A reel" },
+    // Readable already: not resolved
+    { link: "https://www.google.com/url?q=https://snopes.com/fact-check/x", source: "Snopes", title: null },
+    { link: "https://fullfact.com/online/a.html", source: "Full Fact", title: null },
+    { link: GOTO(2), source: "Yahoo", title: "Fact Check: Something Is NOT Real | Full Fact" },
+    { link: GOTO(3), source: "Full Fact", title: "Fact Check: Something Is NOT Real" },
+    { link: GOTO(4), source: "Example News", title: "A report" },
+    { link: GOTO(5), source: "Snopes", title: "A check" },
+  ];
+  const picked = redirectsToResolve(matches, domains);
+  assert.equal(LENS_REDIRECTS_RESOLVED_MAX, 3);
+  // The three labels first, in Lens's order; the title-only match would come after them
+  assert.deepEqual(picked.map((p) => [p.match.link, p.named]), [
+    [GOTO(3), "fullfact.com"],
+    [GOTO(4), "examplenews.com"],
+    [GOTO(5), "snopes.com"],
+  ]);
+  assert.deepEqual(redirectsToResolve(matches, domains, 5).map((p) => p.match.link), [GOTO(3), GOTO(4), GOTO(5), GOTO(2)]);
+  assert.deepEqual(redirectsToResolve(matches, ["unlisted.org"]), []);
+});
+
+test("a redirect answer is read from its status and Location header only", () => {
+  assert.equal(LENS_REDIRECT_TIMEOUT_MS, 3000);
+  assert.deepEqual(redirectTarget(302, "https://fullfact.com/online/a.html"), { url: "https://fullfact.com/online/a.html" });
+  assert.deepEqual(redirectTarget(301, "https://www.google.com/url?q=https://example.com/b"), { url: "https://example.com/b" });
+  for (const [status, location] of [[200, null], [302, null], [302, "https://consent.google.com/ml?continue=x"], [302, "/relative"], [302, "javascript:alert(1)"]] as const) {
+    assert.ok("why" in redirectTarget(status, location), `${status} ${location}`);
+  }
+});
+
+test("a resolved address goes through the same site checks as any other; the label never counts by itself", () => {
+  const fcPage = "https://fullfact.com/online/2026/01/fact-check-a-claim.html";
+  const filler = Array.from({ length: LENS_PAGES_KEPT }, (_v, i) => ({ link: GOTO(100 + i), source: "Instagram", title: null }));
+  const onChecked = (url: string) => url.includes("fullfact.com");
+  // Unresolved: past the first ones, it is not kept, and it ties nothing
+  const unresolved = [...filler, { link: GOTO(1), source: "Full Fact", title: null }];
+  const keptBefore = lensPagesToKeep(unresolved, onChecked);
+  assert.equal(keptBefore.length, LENS_PAGES_KEPT);
+  assert.ok(!lensMatchedPage(fcPage, keptBefore.map((p) => unwrapRedirect(p.link)).filter((l): l is string => l !== null)));
+  // Resolved in place: kept for its site, and matched to the fact-checker's page
+  const resolved = [...filler, { link: fcPage, source: "Full Fact", title: null }];
+  const keptAfter = lensPagesToKeep(resolved, onChecked);
+  assert.equal(keptAfter.length, LENS_PAGES_KEPT + 1);
+  assert.ok(lensMatchedPage(fcPage, keptAfter.map((p) => unwrapRedirect(p.link)).filter((l): l is string => l !== null)));
+  // A resolved address on another site does not count for the named one
+  const elsewhere = [...filler, { link: "https://news.example.com/copy-of-the-check", source: "Full Fact", title: null }];
+  assert.ok(!lensMatchedPage(fcPage, lensPagesToKeep(elsewhere, onChecked).map((p) => unwrapRedirect(p.link)).filter((l): l is string => l !== null)));
 });

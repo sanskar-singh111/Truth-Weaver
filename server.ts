@@ -152,7 +152,7 @@ import {
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
-import { isXPostImageUrl, isXVideoPosterUrl, lensPagesToKeep, readLensMatches, reverseImageResult, unwrapRedirect, type ReverseImageResult } from "./server/reverseImage";
+import { LENS_REDIRECT_TIMEOUT_MS, isXPostImageUrl, isXVideoPosterUrl, lensPagesToKeep, readLensMatches, redirectTarget, redirectsToResolve, reverseImageResult, unwrapRedirect, type LensMatch, type ReverseImageResult } from "./server/reverseImage";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -1338,15 +1338,49 @@ const LENS_MONTHLY_LIMIT = envMs("LENS_MONTHLY_LIMIT", 100);
  * earliest dated one. Only an X post's own image address is sent; never an uploaded file.
  * Never throws.
  */
-function reverseImageSearch(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
+function reverseImageSearch(imageUrl: string, deadlineAt: number, outletDomains: string[] = []): Promise<ReverseImageResult> {
   return taped(
     `lens|${imageUrl}`,
-    () => reverseImageSearchLive(imageUrl, deadlineAt),
+    () => reverseImageSearchLive(imageUrl, deadlineAt, outletDomains),
     () => reverseImageResult("failed", "not on the replay tape", imageUrl)
   );
 }
 
-async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Promise<ReverseImageResult> {
+/**
+ * A few of Lens's encoded redirect links resolved, in place (see redirectsToResolve): only a
+ * match whose source label or title names a fact-checker on our list or the post's own outlet,
+ * at most LENS_REDIRECTS_RESOLVED_MAX. Each gets one request to the Google link, with no cookies,
+ * a LENS_REDIRECT_TIMEOUT_MS wait and no redirect followed; only its Location header is read and
+ * the page itself is never fetched. The resolved address then goes through the same site checks
+ * as any other (the label never counts by itself). A link that cannot be resolved stays as it is.
+ */
+async function resolveLensRedirects(matches: LensMatch[], outletDomains: string[]): Promise<void> {
+  const picked = redirectsToResolve(matches, [...FACT_CHECK_DOMAINS, ...outletDomains]);
+  await Promise.all(
+    picked.map(async ({ match, named }) => {
+      const label = `"${match.source ?? "no label"}"${match.title ? ` ("${clipText(match.title, 80)}")` : ""}, naming ${named}`;
+      try {
+        const resp = await fetch(match.link, {
+          redirect: "manual",
+          headers: { "User-Agent": "Mozilla/5.0" },
+          signal: AbortSignal.timeout(LENS_REDIRECT_TIMEOUT_MS),
+        });
+        const target = redirectTarget(resp.status, resp.headers.get("location"));
+        await resp.body?.cancel().catch(() => {});
+        if ("url" in target) {
+          match.link = target.url;
+          console.log(`[Lens] Redirect resolved: ${label} -> ${siteOf(target.url)}.`);
+        } else {
+          console.log(`[Lens] Redirect not resolved: ${label}: ${target.why}.`);
+        }
+      } catch (err: any) {
+        console.log(`[Lens] Redirect not resolved: ${label}: ${describeLlmError(err, LENS_REDIRECT_TIMEOUT_MS)}.`);
+      }
+    })
+  );
+}
+
+async function reverseImageSearchLive(imageUrl: string, deadlineAt: number, outletDomains: string[]): Promise<ReverseImageResult> {
   if (!isXPostImageUrl(imageUrl) && !isXVideoPosterUrl(imageUrl) && !isYouTubeThumbnailUrl(imageUrl)) {
     return reverseImageResult("skipped", "Only an X post's own image, an X video's poster image or a YouTube video's thumbnail is searched.", imageUrl);
   }
@@ -1383,6 +1417,8 @@ async function reverseImageSearchLive(imageUrl: string, deadlineAt: number): Pro
     }
     const count = lensMonth.add();
     const { matches, earliest } = readLensMatches(body);
+    // Before the list is cut, so a resolved match on a checked site is kept (see lensPagesToKeep)
+    await resolveLensRedirects(matches, outletDomains);
     const result: ReverseImageResult = {
       ...reverseImageResult(matches.length === 0 ? "no_matches" : earliest ? "found" : "no_dated_match", null, imageUrl),
       matches: matches.length,
@@ -7070,7 +7106,7 @@ async function verifyClaimCascade(
       : null;
   if (lensImage?.searched === "video_poster") console.log(`[Lens] The X video's poster image is searched: ${lensImage.url}`);
   const reverseImageWork: Promise<ReverseImageResult | null> = lensImage
-    ? reverseImageSearch(lensImage.url, deadline).then((result) => ({ ...result, searched: lensImage.searched }))
+    ? reverseImageSearch(lensImage.url, deadline, isSocialPost && unfurled ? outletDomainsFor(unfurled.authorHandle, NEWS_DOMAINS) : []).then((result) => ({ ...result, searched: lensImage.searched }))
     : Promise.resolve(null);
   // The media's claims, when they are searched, have searches of their own (see runVideoSearches)
   const mediaClaimsSearched = Boolean(speechForQuery && speechForQuery.claims.length > 0 && searchConfigured && !opinionNotSearched);

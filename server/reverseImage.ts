@@ -126,6 +126,89 @@ export function unwrapRedirect(link: string | null | undefined): string | null {
   return null;
 }
 
+// ------------------------------------------------------------------------------
+// Resolving a few of Lens's encoded redirect links
+// ------------------------------------------------------------------------------
+
+// At most this many redirect links are resolved for one Lens answer, each with one request
+export const LENS_REDIRECTS_RESOLVED_MAX = 3;
+export const LENS_REDIRECT_TIMEOUT_MS = 3_000;
+
+/** True for a Google redirect link of the kind Lens gives (https://www.google.com/goto?url=...) */
+export function isGoogleGotoLink(link: string | null | undefined): boolean {
+  try {
+    const url = new URL(String(link ?? ""));
+    return url.protocol === "https:" && /(^|\.)google\.[a-z.]+$/.test(url.hostname.toLowerCase()) && url.pathname === "/goto";
+  } catch {
+    return false;
+  }
+}
+
+// Second-level labels under which a country's sites are registered (bbc.co.uk, pib.gov.in)
+const SECOND_LEVEL = ["co", "com", "gov", "org", "net", "ac", "nic", "edu"];
+
+/** The name part of a site's domain: "fullfact" for fullfact.org, "bbc" for bbc.co.uk, "afp" for factcheck.afp.com */
+export function siteName(domain: string): string {
+  const labels = domain.toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
+  if (labels.length < 2) return labels[0] ?? "";
+  const twoPart = labels.length >= 3 && labels[labels.length - 1].length === 2 && SECOND_LEVEL.includes(labels[labels.length - 2]);
+  return labels[labels.length - (twoPart ? 3 : 2)];
+}
+
+const compact = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "");
+const wordsOf = (text: string) => text.toLowerCase().normalize("NFKD").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/**
+ * Whether a match's source label or title names a site: its name (see siteName), written with
+ * or without spaces ("Full Fact" for fullfact.org). A name of fewer than 6 letters must be
+ * a word of its own ("AFP Fact Check", "BBC News"). It only picks which links are resolved: the
+ * site a match is on is read from its resolved address, never from the name.
+ */
+export function namesSite(text: string | null | undefined, domain: string): boolean {
+  const name = siteName(domain);
+  if (!text || name.length < 3) return false;
+  if (name.length >= 6) return compact(text).includes(name);
+  return wordsOf(text).includes(name);
+}
+
+/**
+ * The matches whose redirect link is worth resolving, at most `max`: an encoded Google redirect
+ * link (see isGoogleGotoLink) whose target cannot be read from the link itself, on a match whose
+ * source label names one of `domains` (see namesSite), in Lens's order, then those whose title
+ * does: a title such as "Fact check: ..." names a site less surely than the label Lens shows.
+ */
+export function redirectsToResolve<T extends { link: string; source: string | null; title: string | null }>(
+  matches: T[],
+  domains: string[],
+  max: number = LENS_REDIRECTS_RESOLVED_MAX
+): Array<{ match: T; named: string }> {
+  const encoded = matches.filter((m) => isGoogleGotoLink(m.link) && unwrapRedirect(m.link) === null);
+  const picked: Array<{ match: T; named: string }> = [];
+  for (const field of ["source", "title"] as const) {
+    for (const match of encoded) {
+      if (picked.length >= max) return picked;
+      if (picked.some((p) => p.match === match)) continue;
+      const named = domains.find((d) => namesSite(match[field], d));
+      if (named) picked.push({ match, named });
+    }
+  }
+  return picked;
+}
+
+/**
+ * The page a redirect answer points to, from its status and Location header only: a 3xx with an
+ * http(s) Location, itself unwrapped when it is another redirect link (see unwrapRedirect). A
+ * consent page or any other Google address is no answer. The page itself is never fetched.
+ */
+export function redirectTarget(status: number, location: string | null): { url: string } | { why: string } {
+  if (status < 300 || status > 399) return { why: `HTTP ${status}, not a redirect` };
+  if (!location) return { why: `HTTP ${status} without a Location header` };
+  const target = unwrapRedirect(location);
+  if (!target) return { why: "the Location header is not a readable page address" };
+  if (/(^|\.)google\.[a-z.]+$/.test(new URL(target).hostname.toLowerCase())) return { why: `it leads to Google itself (${new URL(target).hostname})` };
+  return { url: target };
+}
+
 const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 const UNIT_DAYS: Record<string, number> = { hour: 0, day: 1, week: 7, month: 30, year: 365 };
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
