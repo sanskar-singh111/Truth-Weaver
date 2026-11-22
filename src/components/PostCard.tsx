@@ -4,6 +4,15 @@ import { SocialContext } from "../types/verification";
 import { postedText } from "../lib/claimSummary";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
+// When the post or page was published, and where that date was read
+function postedLine(social: SocialContext, platform: string): string {
+  if (!social.posted_at) return "Date posted not given";
+  const when = postedText(social.posted_at);
+  if (social.posted_at_from === "page") return `Published ${when}, as the page's metadata states`;
+  if (social.posted_at_from === "url") return `Published ${when}, from the date in the page's address`;
+  return `Posted ${when}, as ${platform} reports it`;
+}
+
 /**
  * The post the result is about: where it was posted, by whom, when, and a link to it. Only what
  * the post's platform reported is shown; what it did not report is said to be missing (an author
@@ -27,7 +36,7 @@ export const PostCard: React.FC<{ social: SocialContext }> = ({ social }) => {
           {!author.name && !author.handle && <span className="text-[#5C554E] dark:text-[#D6CEC3]">{AUTHOR_NOT_SHOWN}</span>}
         </p>
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400">
-          {social.posted_at ? `Posted ${postedText(social.posted_at)}, as ${platform} reports it` : "Date posted not given"}
+          {postedLine(social, platform)}
         </p>
       </div>
       <a

@@ -143,6 +143,8 @@ export interface SocialContext {
   // When the post was published, as the platform reported it ("2026-10-16 03:59 UTC"); null or
   // absent when it was not read
   posted_at?: string | null;
+  // Where posted_at was read: the platform, the page's metadata, or the date in its address
+  posted_at_from?: "platform" | "page" | "url" | null;
   original_post_content?: string;
   // Set when original_post_content is the words in the URL and not text read from the page
   content_note?: string;

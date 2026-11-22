@@ -12,6 +12,7 @@
 import { containsWord, normalize } from "./relevance";
 import { carriesPostMedia } from "./outletPost";
 import { mentionsMedia, namesAccount } from "./evidenceRule";
+import { withDateTerm } from "./postDate";
 
 // Words of the event kept in the query
 export const MEDIA_FACT_CHECK_EVENT_WORDS = 8;
@@ -26,7 +27,7 @@ export const EARLIER_EVENT_DAYS = 7;
  * (see VisualNotes.oddities), "AI-generated" leads the rating words: they are a search clue
  * only, never a finding.
  */
-export function mediaFactCheckQuery(event: string, noun: "video" | "photo", oddities: string[] = []): string | null {
+export function mediaFactCheckQuery(event: string, noun: "video" | "photo", oddities: string[] = [], dateTerm: string | null = null): string | null {
   const words = event
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/[#@][\p{L}\p{N}_]+/gu, " ")
@@ -38,7 +39,10 @@ export function mediaFactCheckQuery(event: string, noun: "video" | "photo", oddi
     .slice(0, MEDIA_FACT_CHECK_EVENT_WORDS);
   if (words.length === 0) return null;
   const ratings = oddities.some((o) => o.trim()) ? "AI-generated fake OR old OR misleading" : "AI-generated OR fake OR old OR misleading";
-  return `${words.join(" ")} ${noun} ${ratings}`;
+  // The post's date (see server/postDate.ts) goes after the event, before the rating words, unless
+  // the event's words already name its year
+  const eventWords = withDateTerm(words.join(" "), dateTerm);
+  return `${eventWords} ${noun} ${ratings}`;
 }
 
 // The ratings a fact-checker gives media, most telling first, each with the words that say it

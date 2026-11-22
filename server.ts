@@ -75,6 +75,7 @@ import {
 } from "./server/webSearch";
 import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
+import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import {
   audioOutputFor,
   describeGroqLimits,
@@ -289,6 +290,9 @@ export interface UnfurledPost {
   videoResolution?: string;
   canonicalUrl: string;
   publishedDate?: string;
+  // Where publishedDate was read: the platform's API (or an X post's id), the page's own
+  // metadata, or the date in the page's address
+  publishedDateFrom?: "platform" | "page" | "url";
   extractedSearchQuery: string;
   tweetId?: string;
   videoEmbedUrl?: string;
@@ -504,6 +508,31 @@ async function fetchPageHtml(url: string): Promise<{ html: string | null; error:
   return { html: null, error: lastError };
 }
 
+// A web page's publication day, from its metadata or else its address (see server/postDate.ts),
+// as the fields of the unfurled page; empty when neither gives one
+function datedPage(html: string | null, url: string): Pick<UnfurledPost, "publishedDate" | "publishedDateFrom"> {
+  const found = pageDate(html, url);
+  console.log(`[Unfurl] Page date: ${found ? `${found.day} (from the ${found.from === "page" ? "page's metadata" : "date in its address"})` : "none found in the page's metadata or its address"}.`);
+  return found ? { publishedDate: found.day, publishedDateFrom: found.from } : {};
+}
+
+// A YouTube video's watch page, read once for its upload date; null when it cannot be read
+async function fetchYouTubeWatchPage(videoId: string): Promise<string | null> {
+  try {
+    const resp = await safeFetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      headers: BROWSER_PAGE_HEADERS,
+      signal: AbortSignal.timeout(YOUTUBE_WATCH_PAGE_TIMEOUT_MS),
+    });
+    if (resp.ok) return await resp.text();
+    console.warn(`[Unfurl] YouTube watch page answered HTTP ${resp.status}.`);
+    await resp.body?.cancel().catch(() => {});
+  } catch (e: any) {
+    console.warn(`[Unfurl] YouTube watch page failed: ${e?.name === "TimeoutError" ? `timed out after ${YOUTUBE_WATCH_PAGE_TIMEOUT_MS / 1000}s` : e?.message}`);
+  }
+  return null;
+}
+const YOUTUBE_WATCH_PAGE_TIMEOUT_MS = 5_000;
+
 async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
   if (!rawUrl) return null;
   const cleanUrl = rawUrl.trim();
@@ -640,6 +669,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 videoResolution: isVideo ? videoResolution : undefined,
                 canonicalUrl: tweet.url || cleanUrl,
                 publishedDate: dateText(postedAt(tweet.created_at)),
+                publishedDateFrom: postedAt(tweet.created_at) ? "platform" : undefined,
                 extractedSearchQuery: buildPostSearchQuery(tweet.text, postedAt(tweet.created_at)),
                 tweetId: id,
                 videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
@@ -684,6 +714,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             postImageUrl: hasDirectVid ? undefined : vxData.mediaDetails?.find((m: any) => m.type === "image" && m.url)?.url,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(vxData.date)),
+            publishedDateFrom: postedAt(vxData.date) ? "platform" : undefined,
             extractedSearchQuery: buildPostSearchQuery(vxData.text, postedAt(vxData.date)),
             tweetId: id,
             videoEmbedUrl: hasDirectVid ? twitterEmbedUrl : undefined,
@@ -747,6 +778,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoThumbnail,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(postedAt(synData.created_at)),
+            publishedDateFrom: postedAt(synData.created_at) ? "platform" : undefined,
             extractedSearchQuery: buildPostSearchQuery(synData.text, postedAt(synData.created_at)),
             tweetId: id,
             videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
@@ -779,6 +811,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoUrl: undefined,
             canonicalUrl: cleanUrl,
             publishedDate: dateText(idDate),
+            publishedDateFrom: idDate ? "platform" : undefined,
             extractedSearchQuery: buildPostSearchQuery(cleanText, idDate),
             tweetId: id,
             videoEmbedUrl: undefined,
@@ -814,6 +847,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       const ytId = ytIdMatch ? ytIdMatch[1] : null;
       const embedUrl = ytId ? `https://www.youtube.com/embed/${ytId}?autoplay=0` : undefined;
 
+      // oEmbed gives no date: the watch page, read at the same time, carries the upload date
+      const watchPage = ytId ? fetchYouTubeWatchPage(ytId) : Promise.resolve(null);
       const yResp = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(cleanUrl)}&format=json`, {
         signal: AbortSignal.timeout(5000),
       });
@@ -824,6 +859,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         const author = typeof yData.author_name === "string" && yData.author_name.trim() ? yData.author_name.trim() : undefined;
         if (content) {
           console.log(`[Unfurl] YouTube extracted: ${content}`);
+          const watchHtml = await watchPage;
+          const uploadDay = watchHtml ? youTubePublishedDay(watchHtml) : null;
+          console.log(`[Unfurl] YouTube upload date: ${uploadDay ?? (watchHtml ? "not found on the watch page" : "the watch page could not be read")}.`);
           return {
             isSocialOrWeb: true,
             platform: "YouTube",
@@ -836,6 +874,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoUrl: embedUrl || cleanUrl,
             videoThumbnail: yData.thumbnail_url || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
             canonicalUrl: cleanUrl,
+            publishedDate: uploadDay ?? undefined,
+            publishedDateFrom: uploadDay ? "platform" : undefined,
             extractedSearchQuery: `${String(yData.title).trim()} fact check`,
           };
         }
@@ -940,6 +980,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         verbatimContent: [title, desc].filter(Boolean).join(" - "),
         mediaUrls: image ? [image] : [],
         canonicalUrl: cleanUrl,
+        ...datedPage(page.html, cleanUrl),
         extractedSearchQuery: title.slice(0, 140),
       };
     }
@@ -960,6 +1001,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       urlOnlyReason,
       mediaUrls: image ? [image] : [],
       canonicalUrl: cleanUrl,
+      ...datedPage(page.html, cleanUrl),
       extractedSearchQuery: slug.slice(0, 140),
     };
   }
@@ -970,6 +1012,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       verbatimContent: desc,
       mediaUrls: image ? [image] : [],
       canonicalUrl: cleanUrl,
+      ...datedPage(page.html, cleanUrl),
       extractedSearchQuery: desc.slice(0, 140),
     };
   }
@@ -3684,12 +3727,15 @@ async function searchShownArticle(claim: VideoClaim, postDate: string | null, de
  * are not social media (see keepSearchResults), each tagged with every claim in the group. Sets
  * the search on each of them.
  */
-async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlineAt: number): Promise<any[]> {
+async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlineAt: number, dateTerm: string | null = null): Promise<any[]> {
   const startedAt = Date.now();
+  // The post's date, as every search built for it names it (see server/postDate.ts)
+  // (the claim's own Fact Check API lookup keeps its words)
+  const query = withDateTerm(lead.query, dateTerm);
   // "This fact-checker rated it", for a fact-checker on the list: its own site, for the rated claim
   const site = lead.kind === "fact_check" && lead.speaker ? factCheckerDomain(lead.speaker) : null;
   const timeoutMs = Math.min(SEARCH_TIMEOUT_MS + SEARCH_GRACE_MS, deadlineAt - Date.now());
-  const results = site ? await runTavilySiteSearch(lead.query, site, timeoutMs) : await runLiveWebSearch(lead.query, DEFAULT_EVIDENCE_LIMITS.maxSources, timeoutMs);
+  const results = site ? await runTavilySiteSearch(query, site, timeoutMs) : await runLiveWebSearch(query, DEFAULT_EVIDENCE_LIMITS.maxSources, timeoutMs);
   // Fact-checkers, official sites and news first, and both sides when some headlines deny
   const kept = keepSearchResults(
     results.filter((r) => classifySourceType(r.url) !== "social media"),
@@ -3697,9 +3743,9 @@ async function searchVideoGroup(lead: VideoClaim, members: VideoClaim[], deadlin
     (r) => classifySourceType(r.url),
     (r) => String(r.title ?? "")
   );
-  for (const claim of members) claim.search = { status: "ran", query: lead.query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim", ...(site ? { site } : {}) };
+  for (const claim of members) claim.search = { status: "ran", query, reason: null, results: results.length, added: kept.length, lead: lead.id, for: "claim", ...(site ? { site } : {}) };
   console.log(
-    `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(lead.query, 100)}"${site ? ` on ${site}` : ""} returned ${results.length} result(s); ` +
+    `[Speech] Search for group ${lead.group} ("${clipText(lead.topic, 40)}": ${members.map((c) => c.id).join(", ")}) in ${secondsSince(startedAt)}s: "${clipText(query, 100)}"${site ? ` on ${site}` : ""} returned ${results.length} result(s); ` +
       `${kept.length} kept: ${kept.map((r) => siteOf(r.url)).join(", ") || "none"}.`
   );
   return kept.map((r) => ({ ...r, id: `${r.id}-g${lead.group}`, video_claims: members.map((c) => c.id) }));
@@ -3749,7 +3795,7 @@ async function lookupVideoClaimFactChecks(claims: VideoClaim[], deadlineAt: numb
  * with the reason on each claim, when this month's Tavily searches have reached their limit.
  * Each claim's own Fact Check API lookup runs alongside (see lookupVideoClaimFactChecks).
  */
-async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
+async function runVideoSearches(speech: VideoSpeech, postDate: string | null, deadlineAt: number, dateTerm: string | null = null): Promise<{ sources: any[]; factChecks: Array<PublishedFactCheck & { video_claims: string[] }> }> {
   const refused = videoSearchesRefused(mediaNoun(speech.from));
   if (refused) console.warn(`[Speech] ${refused}`);
   // The claims picked past the limit (see claimsToPick) say so, each and together
@@ -3798,7 +3844,7 @@ async function runVideoSearches(speech: VideoSpeech, postDate: string | null, de
     const members = speech.claims.filter((c) => c.group === g.group);
     const lead = members.find((c) => c.id === g.lead) as VideoClaim;
     if (g.for === "claim") {
-      work.push(searchVideoGroup(lead, members, deadlineAt));
+      work.push(searchVideoGroup(lead, members, deadlineAt, dateTerm));
       continue;
     }
     // The group's one search looks for the article shown at its top claim
@@ -4993,6 +5039,9 @@ function formatVerificationResponse(
       handle: unfurled.authorHandle,
       // When the post was published, as the platform reported it ("2026-10-16 03:59 UTC"); null when not read
       posted_at: unfurled.publishedDate ?? null,
+      // Where that date was read: "platform" (its API, or an X post's id), "page" (the page's
+      // metadata) or "url" (the date in the page's address); null without a date
+      posted_at_from: unfurled.publishedDate ? unfurled.publishedDateFrom ?? null : null,
       original_post_content: unfurled.verbatimContent,
       // Set when that text is the words in the URL, not text read from the page
       content_note: unfurled.urlOnlyReason
@@ -6690,6 +6739,8 @@ export async function writeSearchQuery(input: {
   authorBio?: string;
   authorLocation?: string;
   postedMonth?: string | null;
+  // What every query for this post names of its date (see dateQueryTerm): added when the model left it out
+  dateTerm?: string | null;
   // Notes on what the post's image or video frames show (see writeVisualNotes)
   visualNotes?: VisualNotes | null;
   // The claims the video's speaker makes, picked from a machine transcript (see pickVideoClaims)
@@ -6761,8 +6812,8 @@ export async function writeSearchQuery(input: {
     return null;
   }
   if (failures.length > 0) console.warn(`[Search] Query writer fell back: ${failures.join("; ")}.`);
-  // The month and year of the post, when the model left them out
-  if (input.postedMonth && !query.includes(input.postedMonth.slice(-4))) query = `${query} ${input.postedMonth}`;
+  // The post's date (its month and year, or its year when it is old), when the model left it out
+  query = withDateTerm(query, input.dateTerm ?? null);
 
   // The author's name and handle stay out of every query and anchor, unless the model says the
   // claim is about the author or the text, the video's claims or the notes' names name them
@@ -6797,7 +6848,7 @@ export async function writeSearchQuery(input: {
   const hindi = cleanHindiKeywords(parsed.hindi_keywords);
   let secondQuery: string | null = cleanWrittenText(parsed.second_query);
   if (secondQuery.length < 4 || isMostlyDevanagari(secondQuery) || secondQuery.toLowerCase() === query.toLowerCase()) secondQuery = null;
-  else if (input.postedMonth && !secondQuery.includes(input.postedMonth.slice(-4))) secondQuery = `${secondQuery} ${input.postedMonth}`;
+  else secondQuery = withDateTerm(secondQuery, input.dateTerm ?? null);
   const neutral = cleanNeutralQuery(parsed.neutral_query, false);
   const neutralHindi = cleanNeutralQuery(parsed.neutral_query_hi, true);
   const written: WrittenQuery = {
@@ -6885,6 +6936,13 @@ async function verifyClaimCascade(
   // model writes (see writeSearchQuery). When that call fails, the built query is used.
   const isSocialPost = postHasText && Boolean(unfurled && SOCIAL_POST_PLATFORMS.has(unfurled.platform));
   const willWriteQuery = runSearch && (isSocialPost || (!postHasText && isLongOrNoisyClaim(userText)));
+  // A post or page with a publication date: every web search built for it names that date (its
+  // month and year when recent, else its year; see server/postDate.ts), so a headline is not
+  // matched with this year's reports of a different event. The news searches are limited to the
+  // days around the post instead, and the Fact Check API is sent the claim's own words.
+  const postDateTerm = postHasText ? dateQueryTerm(unfurled?.publishedDate) : null;
+  const dated = (query: string) => withDateTerm(query, postDateTerm);
+  if (postDateTerm) console.log(`[Search] The ${isSocialPost ? "post" : "page"} was published ${unfurled?.publishedDate}; its searches name "${postDateTerm}".`);
 
   // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata.
   // The checks start here and run alongside the search: the query writer may first be given
@@ -7079,6 +7137,7 @@ async function verifyClaimCascade(
                 authorBio: unfurled.authorBio,
                 authorLocation: unfurled.authorLocation,
                 postedMonth: postedMonthYear(unfurled.publishedDate),
+                dateTerm: postDateTerm,
                 visualNotes,
                 videoClaims: speechForQuery?.claims.map((c) => c.claim) ?? [],
               }
@@ -7088,7 +7147,7 @@ async function verifyClaimCascade(
   if (visualNotes) visualNotes.query_writer = writtenQuery?.who ?? null;
   const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
   // A claim in Devanagari is searched in Hindi first, any other claim in English
-  const evidenceQuery = !writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query;
+  const evidenceQuery = dated(!writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query);
 
   // A social post whose text is only an opinion, with no claims in its video to check, is not
   // searched: there is nothing to look up. The Fact Check API is still asked (it is free), and
@@ -7149,7 +7208,8 @@ async function verifyClaimCascade(
   let englishQuery: string | null = null;
   const searchInEnglish = async (): Promise<any[]> => {
     if (!hindiClaim || !searchNow) return [];
-    const english = writtenQuery?.query ?? (await translateClaimToEnglish(evidenceQuery));
+    const translated = writtenQuery?.query ?? (await translateClaimToEnglish(evidenceQuery));
+    const english = translated ? dated(translated) : null;
     englishQuery = english;
     if (!english) {
       console.log("[Search] No English search: there is no English rendering of the claim to search with.");
@@ -7161,7 +7221,7 @@ async function verifyClaimCascade(
   };
   // A name the query writer could not pin down (see writeSearchQuery) is searched under its
   // other reading too, at the same time, and the two result lists are merged
-  const secondReadingQuery = searchNow ? writtenQuery?.secondQuery ?? null : null;
+  const secondReadingQuery = searchNow && writtenQuery?.secondQuery ? dated(writtenQuery.secondQuery) : null;
   if (secondReadingQuery) searchQueries.push(secondReadingQuery);
   // A social post with an image or video is also looked up by its own words (see
   // server/captionQuery.ts): a fact-check of a viral clip quotes its caption, which a query
@@ -7171,7 +7231,7 @@ async function verifyClaimCascade(
   // the mainstream fallback's are: they never take a slot from another search.
   const captionText =
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
-  const captionQuery = captionText && searchNow && tavilyPool.hasKeys() ? `${captionText} fact check` : null;
+  const captionQuery = captionText && searchNow && tavilyPool.hasKeys() ? dated(`${captionText} fact check`) : null;
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
   // A claim that rests on media (a social post's video or image, or an upload sent with a claim)
   // is also looked up on the fact-checkers' sites by the event and the words fact-checkers rate
@@ -7182,14 +7242,14 @@ async function verifyClaimCascade(
   const mediaFactCheckEvent = writtenQuery?.neutralQuery ?? writtenQuery?.query ?? (hindiClaim ? null : evidenceQuery);
   const mediaFactCheckSearch =
     claimRestsOnMedia && searchNow && tavilyPool.hasKeys() && writtenQuery?.opinionOnly !== true && mediaFactCheckEvent && !isMostlyDevanagari(mediaFactCheckEvent)
-      ? mediaFactCheckQuery(mediaFactCheckEvent.replace(/\s+fact check$/i, ""), mediaFactCheckNoun, visualNotes?.oddities ?? [])
+      ? mediaFactCheckQuery(mediaFactCheckEvent.replace(/\s+fact check$/i, ""), mediaFactCheckNoun, visualNotes?.oddities ?? [], postDateTerm)
       : null;
   if (mediaFactCheckSearch) searchQueries.push(`${mediaFactCheckSearch} [fact-checker sites, media]`);
   // The searches the video's claims add run next to the main ones (see runVideoSearches)
   const postDay = isoDay(unfurled?.publishedDate);
   const noVideoSearch = { sources: [] as any[], factChecks: [] as Array<PublishedFactCheck & { video_claims: string[] }> };
   const videoSearchWork =
-    speechForQuery && searchConfigured && !opinionNotSearched ? runVideoSearches(speechForQuery, postDay, deadline).catch((err) => {
+    speechForQuery && searchConfigured && !opinionNotSearched ? runVideoSearches(speechForQuery, postDay, deadline, postDateTerm).catch((err) => {
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
       return noVideoSearch;
     }) : Promise.resolve(noVideoSearch);
@@ -7231,7 +7291,7 @@ async function verifyClaimCascade(
   const outletDomains = isSocialPost && unfurled ? outletDomainsFor(unfurled.authorHandle, NEWS_DOMAINS) : [];
   const outletSiteQuery =
     outletDomains.length > 0 && searchNow && tavilyPool.hasKeys()
-      ? (unfurled?.postTitle ?? captionText ?? unfurled?.verbatimContent ?? "").replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, OUTLET_SITE_QUERY_WORDS).join(" ")
+      ? dated((unfurled?.postTitle ?? captionText ?? unfurled?.verbatimContent ?? "").replace(/https?:\/\/\S+/g, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, OUTLET_SITE_QUERY_WORDS).join(" "))
       : "";
 
   const isNotSocial = (r: any) => classifySourceType(r.url) !== "social media";
@@ -7332,7 +7392,7 @@ async function verifyClaimCascade(
     if (usable < SEARCH_MIN_NON_SOCIAL && !extraGate.run) skippedExtra('second search (Hindi or "fact check")');
     if (usable < SEARCH_MIN_NON_SOCIAL && extraGate.run) {
       const hindiQuery = writtenQuery?.neutralQueryHindi ?? writtenQuery?.hindiKeywords ?? null;
-      const secondQuery = writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`;
+      const secondQuery = dated(writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`);
       console.log(
         runNewsSearch
           ? `[Search] With the news search there are still ${usable} source(s) that count. Searching once more for: "${secondQuery}"`
@@ -7367,7 +7427,7 @@ async function verifyClaimCascade(
     const newsQuery = writtenQuery?.neutralQuery ?? (hindiClaim ? englishQuery : evidenceQuery);
     const claimText = isSocialPost && unfurled ? unfurled.verbatimContent : userText;
     const window: NewsWindow =
-      (isSocialPost && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null) ?? newsWindowForClaimDate(claimText) ?? { timeRange: "year" };
+      (postHasText && unfurled ? newsWindowAroundPost(unfurled.publishedDate) : null) ?? newsWindowForClaimDate(claimText) ?? { timeRange: "year" };
     if (newsQuery && deadline - Date.now() > 0) {
       console.log(
         `[Search] No kept source is a fact-checker, official or news (${searchResults.length} kept). ` +
@@ -7948,7 +8008,7 @@ async function verifyClaimCascade(
         `- Platform: ${unfurled.platform}\n` +
         `- URL: ${unfurled.canonicalUrl}\n` +
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
-        (unfurled.publishedDate ? `- Date posted: ${unfurled.publishedDate}\n` : "") +
+        (unfurled.publishedDate ? publishedPromptLines(unfurled.publishedDate) : "") +
         (unfurled.urlOnlyReason
           ? `- Page text: NOT READ. ${unfurled.urlOnlyReason}\n` +
             `- Claim, taken from the words in the URL: "${unfurled.verbatimContent}"\n`
