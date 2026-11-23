@@ -291,11 +291,13 @@ export default function PrivacyPolicy() {
         <ul className="list-disc pl-5 space-y-1.5">
           <li>
             <span className={strong}>Log:</span> the server writes a log while it works. It holds the links you submit,
-            the addresses of the sources found, the search queries (which can include names taken from your claim or
-            post), a linked post&apos;s author, which services answered, and errors. It does not hold the text read
-            from an image, the notes on what a picture shows, a post&apos;s text, or the claims picked from a recording
-            or an image: for those it logs only counts and lengths. API keys are removed, and IP addresses are not
-            written. Our host keeps the log for 7 days and then deletes it.
+            the addresses of the sources found, the search queries, a linked post&apos;s author, which services
+            answered, and errors. Search queries are built from what you submit, so a logged query can include words
+            from your claim, from a post&apos;s text, from text read in an image, or from speech in a video or audio
+            file. Apart from those queries, the log does not hold the text read from an image, the notes on what a
+            picture shows, a post&apos;s text, or the claims picked from a recording or an image: for those it logs
+            only counts and lengths. API keys are removed, and IP addresses are not written. Our host keeps the log
+            for 7 days and then deletes it.
           </li>
           <li>
             <span className={strong}>Results:</span> each result is sent back to your browser. The server saves none,
