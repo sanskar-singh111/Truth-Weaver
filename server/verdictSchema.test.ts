@@ -16,6 +16,7 @@ test("the schema requires every top-level field the prompt's schema has, in its 
     "scores",
     "key_points",
     "what_could_change",
+    "know_more",
     "context_limitations_significance",
     "atomic_claims",
     "text_audit",
@@ -26,4 +27,8 @@ test("the schema requires every top-level field the prompt's schema has, in its 
     "speaker_attribution",
     "sources",
   ]);
+});
+
+test("know_more has no item limit, which made Gemini refuse the whole schema as too complex", () => {
+  assert.deepEqual((VERDICT_JSON_SCHEMA.properties as any).know_more, { type: "array", items: { type: "string" } });
 });

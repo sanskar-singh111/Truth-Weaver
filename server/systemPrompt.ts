@@ -208,3 +208,26 @@ export function compactVideoSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT
 }
 
 export const COMPACT_VIDEO_SYSTEM_PROMPT = compactVideoSystemPrompt();
+
+// The Gemini answer's extra field: a few points of background on the claim, each citing the
+// numbered sources it comes from (see server/knowMore.ts, which drops a point that cites none or
+// a number that does not exist). Only Gemini is asked for it: the backup tiers' output budget is
+// tight, so their prompt stays the full one above.
+const KNOW_MORE_SCHEMA_LINE = `  "know_more": ["<3 to 5 short background points on the claim's context, each one sentence that ends with its source numbers like [2]>"],`;
+const KNOW_MORE_NOTE = `"know_more": 3 to 5 short points of background for a reader new to the story: who is involved, when and where it happened, and what led to it. Each point is one sentence and ends with the numbers of the sources that state it, like [2] or [1][4]. Write only background a numbered source states, never from memory. The background is not evidence for the verdict: do not repeat the verdict or the findings here. When the sources give less background, write fewer points.`;
+
+/** The Gemini system prompt: the full prompt with "know_more" in its schema and a longer output limit */
+export function geminiSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT): string {
+  const swap = (text: string, from: string, to: string) => {
+    if (!text.includes(from)) throw new Error(`System prompt marker not found: ${from}`);
+    return text.replace(from, to);
+  };
+  const couldChange = full.split("\n").find((line) => line.startsWith('  "what_could_change": ['));
+  if (!couldChange) throw new Error('System prompt marker not found: "what_could_change" in the schema');
+  let prompt = swap(full, couldChange, `${couldChange}\n${KNOW_MORE_SCHEMA_LINE}`);
+  // Room for the 3 to 5 points
+  prompt = swap(prompt, "Your whole answer must stay under 650 tokens (about 2,400 characters).", "Your whole answer must stay under 800 tokens (about 3,000 characters).");
+  return `${prompt}\n\n${KNOW_MORE_NOTE}`;
+}
+
+export const GEMINI_SYSTEM_PROMPT = geminiSystemPrompt();

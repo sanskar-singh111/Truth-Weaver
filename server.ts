@@ -13,7 +13,8 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, SIGNAL_MEDIUM, visualSignalStatus } from "./src/lib/sensorLabels";
 import { createCooldowns } from "./server/cooldowns";
-import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
+import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT, GEMINI_SYSTEM_PROMPT } from "./server/systemPrompt";
+import { knowMorePoints } from "./server/knowMore";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
 import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
@@ -4943,6 +4944,19 @@ function formatVerificationResponse(
     .map((line: string) => clipText(line.trim(), 240))
     .slice(0, 4);
   data.what_could_change = extras.answeredBy && !mediaCheckOnly && couldChange.length >= 2 ? couldChange : null;
+  // Background on the claim: Gemini's points that end with the numbers of sources it was given
+  // (see server/knowMore.ts). Only Gemini is asked for them, so a backup tier's answer has none,
+  // nor does a media check. null hides the section.
+  if (extras.answeredBy?.startsWith("Gemini") && !mediaCheckOnly) {
+    const known = new Set<number>((extras.evidenceGiven?.citations ?? []).map((c) => c.number));
+    const offered = Array.isArray(data.know_more) ? data.know_more.length : 0;
+    const kept = knowMorePoints(data.know_more, known);
+    data.know_more = kept.points;
+    const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
+    console.log(`[Answer] Know more: ${kept.points?.length ?? 0} of ${offered} point(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
+  } else {
+    data.know_more = null;
+  }
   if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
@@ -8532,7 +8546,7 @@ async function verifyClaimCascade(
     const geminiPrompt = buildUserPrompt(geminiMediaInput);
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 1 Gemini (user part, ${geminiPrompt.length} chars): ${geminiPrompt.replace(/\s+/g, " ")}`);
     console.info(
-      `[Tier 1: Gemini] Prompt size: ${FACT_CHECK_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(FACT_CHECK_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
+      `[Tier 1: Gemini] Prompt size: ${GEMINI_SYSTEM_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(GEMINI_SYSTEM_PROMPT + geminiPrompt)} tokens, system + user)`
     );
     // Gemini may use at most half of the total budget, so the later tiers always get a turn.
     // A media-only request has no later text tier to save time for, so Gemini may use all of
@@ -8596,7 +8610,8 @@ async function verifyClaimCascade(
             model,
             contents: userContents,
             config: {
-              systemInstruction: FACT_CHECK_SYSTEM_PROMPT,
+              // The full prompt with "know_more", which only Gemini is asked for
+              systemInstruction: GEMINI_SYSTEM_PROMPT,
               temperature: 0.1,
               responseMimeType: "application/json",
               ...(withSchema ? { responseJsonSchema: VERDICT_JSON_SCHEMA } : {}),

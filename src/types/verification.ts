@@ -529,6 +529,9 @@ export interface VerificationResult {
     // 2 to 4 lines from the model on the missing evidence that would change the verdict; null
     // when it gave fewer, absent in older results
     what_could_change?: string[] | null;
+    // Up to 5 points of background (who, when, where, what led to it), each ending with the source
+    // numbers it comes from; only a Gemini answer has them. null or absent: the section is hidden
+    know_more?: string[] | null;
     chronological_milestones?: ChronologicalMilestone[] | string[];
     atomic_claims?: AtomicClaim[];
     image_forensics?: ImageForensics;

@@ -1,6 +1,6 @@
 // The answering model's JSON as a JSON Schema, for Gemini's structured output
-// (`responseJsonSchema`). It follows the JSON SCHEMA section of FACT_CHECK_SYSTEM_PROMPT in
-// server.ts: change both together. With it, Gemini can only write JSON of this shape, so an
+// (`responseJsonSchema`). It follows the JSON SCHEMA section of GEMINI_SYSTEM_PROMPT in
+// server/systemPrompt.ts (the full prompt with "know_more"): change both together. With it, Gemini can only write JSON of this shape, so an
 // answer cannot be cut into two objects or carry a label outside the six.
 //
 // It is sent only to the models GEMINI_JSON_SCHEMA_MODELS names (see geminiSchemaModels), since
@@ -32,6 +32,9 @@ export const VERDICT_JSON_SCHEMA = object({
   }),
   key_points: { type: "array", items: text, maxItems: 3 },
   what_could_change: { type: "array", items: text, minItems: 2, maxItems: 4 },
+  // No maxItems: with one, Gemini refused the whole schema (HTTP 400, "too many states for
+  // serving"). The server keeps at most five points (see server/knowMore.ts).
+  know_more: { type: "array", items: text },
   context_limitations_significance: object({ context: text, limitations: text, significance: text }),
   atomic_claims: {
     type: "array",

@@ -76,6 +76,7 @@ const NOT_PROVIDED = "Not provided by the model.";
 
 // The report's detail sections, by element id
 const SECTION_IDS = {
+  knowMore: "details-know-more",
   media: "details-media",
   claims: "details-claims",
   findings: "details-findings",
@@ -737,11 +738,14 @@ Takeaway: ${ov.takeaway}`;
     ) : null;
 
   // The details below the quick answer, each in a section that starts closed
+  // Background points: only a Gemini answer has them (the server drops them for any other tier)
+  const knowMore = !isFallback && !mediaCheck && /gemini/i.test(result.engine_used) ? (result.data.know_more ?? []).filter((p) => typeof p === "string" && p.trim()) : [];
   const hasMediaSection = Boolean(social || isMediaClaim || result.media_preview);
   const hasClaimsSection = Boolean(result.video_speech || atomicClaims.length > 0 || (submittedText && !fromMediaClaims));
   const hasSourcesSection =
     sources.length > 0 || Boolean(factCheckLookup) || result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached";
   const sectionIds = [
+    knowMore.length > 0 && SECTION_IDS.knowMore,
     hasMediaSection && SECTION_IDS.media,
     hasClaimsSection && SECTION_IDS.claims,
     !visionUnavailable && SECTION_IDS.findings,
@@ -1016,6 +1020,32 @@ Takeaway: ${ov.takeaway}`;
 
       {/* Everything else, in sections that stay closed until opened */}
       <DetailsControl allOpen={sectionState.allOpen} onToggleAll={() => sectionState.setAll(!sectionState.allOpen)} count={sectionIds.length} />
+
+      {knowMore.length > 0 && (
+        <DetailsSection
+          id={SECTION_IDS.knowMore}
+          title="Know more"
+          summary="Background on the claim from the sources: who, when, where and what led to it"
+          icon={<Info className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+          {...sectionProps(SECTION_IDS.knowMore)}
+        >
+          <div className="p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-3">
+            <ul className="space-y-2.5 text-xs sm:text-sm">
+              {knowMore.map((point, idx) => (
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
+                  <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                    <CitedText text={point} citations={citations} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
+              Written by the answering model from the numbered sources; each point ends with the sources it comes from. Background, not evidence for the verdict.
+            </p>
+          </div>
+        </DetailsSection>
+      )}
 
       {hasMediaSection && (
         <DetailsSection
