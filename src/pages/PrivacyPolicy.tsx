@@ -273,11 +273,24 @@ export default function PrivacyPolicy() {
             this server, so your browser loads nothing from the publisher to show it.
           </li>
           <li>
-            Other images and previews in a result load from the sites that host them. A result for an X post or a
-            YouTube video can show that platform&apos;s own player, which loads from X or YouTube and may set their
-            cookies. When this server&apos;s media relay is on, X videos played in the page are relayed through this
-            server; when it is off, the page shows the video&apos;s thumbnail, a link to the post and a &ldquo;Play from
-            X&rdquo; button.
+            Each source&apos;s and fact-check&apos;s site icon loads in your browser directly from that site (its
+            favicon), so each of those sites receives your IP address and browser details when the result is shown. No
+            referrer is sent with these requests.
+          </li>
+          <li>
+            A YouTube video in a result, the post&apos;s own or a source&apos;s, first shows its thumbnail, which your
+            browser loads directly from YouTube&apos;s image host (i.ytimg.com). YouTube&apos;s player loads, from
+            youtube-nocookie.com, only when you press Play, and may then set YouTube&apos;s cookies.
+          </li>
+          <li>
+            Other images and previews in a result load from the sites that host them. A result for an X post can show
+            X&apos;s own player, which loads from X and may set its cookies. When this server&apos;s media relay is on,
+            X videos played in the page are relayed through this server; when it is off, the page shows the
+            video&apos;s thumbnail, a link to the post and a &ldquo;Play from X&rdquo; button.
+          </li>
+          <li>
+            An audio or video file you upload plays from your browser&apos;s own copy of it; nothing is loaded from
+            elsewhere to play it.
           </li>
           <li>
             Pressing &ldquo;Play from X&rdquo; loads the video from X&apos;s servers (video.twimg.com), not through this

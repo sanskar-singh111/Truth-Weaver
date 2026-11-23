@@ -52,7 +52,7 @@ export function useSeekTarget(canSeek: boolean, seek: (seconds: number) => void)
  * Seeks `video` to `seconds` and plays it, at once when its length is known and otherwise as
  * soon as it is (a video switched to or loaded just now), then brings it into view.
  */
-export function seekVideoElement(video: HTMLVideoElement | null, seconds: number): void {
+export function seekVideoElement(video: HTMLMediaElement | null, seconds: number): void {
   if (!video) return;
   const go = () => {
     video.currentTime = Math.max(0, seconds);

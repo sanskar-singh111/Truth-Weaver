@@ -17,7 +17,7 @@ import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT, GEMINI_SYSTEM_PR
 import { knowMorePoints } from "./server/knowMore";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
-import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, VIDEO_RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
+import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import {
@@ -2085,17 +2085,16 @@ function resolveBinary(name: string, envVar: string): string | null {
 const FFMPEG_BIN = resolveBinary("ffmpeg", "FFMPEG_PATH");
 
 /**
- * Logs a response's size, and for a response with a video takes data URLs out of it while it is
- * over VIDEO_RESPONSE_MAX_BYTES (see capResponseMedia), saying what was taken out.
+ * Logs a response's size, and takes data URLs out of any response while it is over
+ * RESPONSE_MAX_BYTES (see capResponseMedia), saying what was taken out.
  */
 function guardResponseSize<T extends Record<string, any>>(result: T): T {
   const bytes = responseBytes(result);
-  const isVideo = Boolean(result?.is_video);
-  if (isVideo && bytes > VIDEO_RESPONSE_MAX_BYTES) {
+  if (bytes > RESPONSE_MAX_BYTES) {
     const removed = capResponseMedia(result);
-    console.warn(`[Response] ${bytes} bytes, over the ${VIDEO_RESPONSE_MAX_BYTES} limit for a video; taken out: ${removed.join(", ") || "nothing"}; now ${responseBytes(result)} bytes.`);
+    console.warn(`[Response] ${bytes} bytes, over the ${RESPONSE_MAX_BYTES} limit; taken out: ${removed.join(", ") || "nothing"}; now ${responseBytes(result)} bytes.`);
   } else {
-    console.log(`[Response] ${bytes} bytes${isVideo ? ` (video; limit ${VIDEO_RESPONSE_MAX_BYTES})` : ""}.`);
+    console.log(`[Response] ${bytes} bytes (limit ${RESPONSE_MAX_BYTES}).`);
   }
   return result;
 }

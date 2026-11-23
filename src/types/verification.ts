@@ -517,6 +517,8 @@ export interface VerificationResult {
   media_preview_is_thumbnail?: boolean;
   // That copy, as a blob: link in this browser only (never saved with the history)
   media_full_url?: string;
+  // An uploaded audio file, played from this browser's own copy (a blob: link, never saved)
+  audio_url?: string;
   engine_used: string;
   duration_seconds: number;
   data: {

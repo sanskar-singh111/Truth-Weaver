@@ -57,6 +57,7 @@ export default function App() {
         ...r,
         video_url: r.video_url?.startsWith("blob:") ? undefined : r.video_url,
         media_full_url: r.media_full_url?.startsWith("blob:") ? undefined : r.media_full_url,
+        audio_url: r.audio_url?.startsWith("blob:") ? undefined : r.audio_url,
       }));
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(saved));
     } catch {
@@ -112,6 +113,10 @@ export default function App() {
       // The server does not send an uploaded video back: it is played from the file itself
       if (file && file.type.startsWith("video/") && result.is_video && !result.video_url) {
         result.video_url = URL.createObjectURL(file);
+      }
+      // Nor an audio file: it plays above its transcript from the file itself
+      if (file && file.type.startsWith("audio/") && result.is_audio && !result.audio_url) {
+        result.audio_url = URL.createObjectURL(file);
       }
       // An uploaded image came back as a thumbnail: it is shown from the file itself
       if (file && file.type.startsWith("image/") && result.media_preview_is_thumbnail) {

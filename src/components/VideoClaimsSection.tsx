@@ -256,6 +256,9 @@ const TranscriptLines: React.FC<{ speech: VideoSpeech; citations: SourceCitation
   const segments = speech.transcript?.segments ?? [];
   const byLine = falseClaimsByLine<VideoClaim>(speech.claims);
   const [activeId, setActiveId] = useState<string | null>(null);
+  // A line of speech plays from its time when the report's player can seek (not a line read in an image)
+  const { canSeek, seek } = useVideoSeek();
+  const seekable = canSeek && speech.from !== "image";
   return (
     <ol className="space-y-1">
       {segments.map((seg, i) => {
@@ -265,9 +268,25 @@ const TranscriptLines: React.FC<{ speech: VideoSpeech; citations: SourceCitation
         const sources = claim ? citations.filter((c) => (claim.relevant_sources ?? []).includes(c.number)) : [];
         return (
           <li key={i} className={`grid ${speech.from === "image" ? "grid-cols-[6.5rem_1fr]" : "grid-cols-[3rem_1fr]"} gap-2`}>
-            <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5 break-words">{speech.from === "image" ? imageLineRole(seg.role) : clock(seg.start)}</span>
+            {seekable ? (
+              <button
+                type="button"
+                onClick={() => seek(seg.start)}
+                aria-label={`Play from ${clock(seg.start)}`}
+                className="self-start font-mono text-[10px] font-semibold text-left text-[#3E664C] dark:text-emerald-400 hover:underline pt-0.5 cursor-pointer focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400"
+              >
+                {clock(seg.start)}
+              </button>
+            ) : (
+              <span className="font-mono text-[10px] text-[#7D756D] dark:text-neutral-400 pt-0.5 break-words">{speech.from === "image" ? imageLineRole(seg.role) : clock(seg.start)}</span>
+            )}
             <div className="min-w-0">
-              <span className="text-[#2D2A26] dark:text-[#EDE8E1] break-words">
+              <span
+                // Pressing the line plays from it too, except on a highlighted claim, which opens its verdict
+                onClick={seekable ? (e) => !(e.target as Element).closest("mark") && seek(seg.start) : undefined}
+                title={seekable ? `Play from ${clock(seg.start)}` : undefined}
+                className={`text-[#2D2A26] dark:text-[#EDE8E1] break-words ${seekable ? "cursor-pointer hover:bg-[#F4F1EC] dark:hover:bg-[#282420] rounded-xs" : ""}`}
+              >
                 {claim
                   ? highlightLine(seg.text, claim).map((piece, j) =>
                       piece.claimId ? (
@@ -364,7 +383,9 @@ export const VideoClaimsSection: React.FC<{
   speech: VideoSpeech;
   citations: SourceCitation[];
   speakerAttribution?: { speaker: string; tied_by: number | null; tied: boolean; note: string } | null;
-}> = ({ speech, citations, speakerAttribution }) => {
+  // The uploaded file's player, shown just above the transcript
+  player?: React.ReactNode;
+}> = ({ speech, citations, speakerAttribution, player }) => {
   const transcript = speech.transcript;
   const limits = speech.groq_limits;
   // Checked: rated, with at least one numbered source that speaks to the claim
@@ -424,6 +445,8 @@ export const VideoClaimsSection: React.FC<{
           ))}
         </div>
       )}
+
+      {player && transcript && transcript.segments.length > 0 && <div className="pt-1">{player}</div>}
 
       {transcript && transcript.segments.length > 0 && (
         <details className="group text-xs rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110]">

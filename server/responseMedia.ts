@@ -5,8 +5,8 @@
 
 import { spawn } from "child_process";
 
-// Largest response for one verification with a video, in bytes
-export const VIDEO_RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
+// Largest response for one verification, in bytes, for any kind of request (see capResponseMedia)
+export const RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 // Width of a frame thumbnail, in pixels, and its JPEG quality (ffmpeg's -q:v: 2 is best, 31 worst)
 export const THUMBNAIL_WIDTH = 320;
 // Width of the thumbnail of a frame cut at a video claim, shown small on the claim's card. Measured
@@ -90,11 +90,11 @@ export function responseBytes(response: unknown): number {
 const MEDIA_FIELDS = new Set(["video_url", "media_preview", "media_preview_url", "video_thumbnail", "frame_url", "image_url", "frame_thumbnail", "preview_image"]);
 
 /**
- * The last guard for a response with a video: when it is over VIDEO_RESPONSE_MAX_BYTES, every
+ * The last guard for any response: when it is over RESPONSE_MAX_BYTES, every
  * data URL in a media field is taken out, largest first, until it fits. Returns what was taken
  * out (as "path (bytes)"), empty when nothing was. Links (http, https, blob, a proxy path) stay.
  */
-export function capResponseMedia(response: Record<string, any>, maxBytes: number = VIDEO_RESPONSE_MAX_BYTES): string[] {
+export function capResponseMedia(response: Record<string, any>, maxBytes: number = RESPONSE_MAX_BYTES): string[] {
   const removed: string[] = [];
   if (responseBytes(response) <= maxBytes) return removed;
   const found: Array<{ holder: any; key: string; path: string; bytes: number }> = [];

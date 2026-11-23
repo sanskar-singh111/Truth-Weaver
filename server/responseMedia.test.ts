@@ -8,7 +8,7 @@ import {
   withThumbnailPreview,
   CLAIM_FRAME_THUMBNAIL_WIDTH,
   THUMBNAIL_WIDTH,
-  VIDEO_RESPONSE_MAX_BYTES,
+  RESPONSE_MAX_BYTES,
   capResponseMedia,
   jpegDataUrl,
   makeThumbnail,
@@ -93,7 +93,7 @@ test("a video response with a 6 MB upload, thumbnails, claim frames, source imag
   const claimFrame = jpegDataUrl((await makeThumbnail(FFMPEG, bigFrame(), [], CLAIM_FRAME_THUMBNAIL_WIDTH)) as Buffer);
   const preview = uploadedMediaPreview({ isVideo: true, buffer: Buffer.alloc(6 * 1024 * 1024, 7), mime: "video/mp4", videoThumbnail: thumbnail });
   const response = videoResponse(preview, thumbnail, claimFrame);
-  assert.ok(responseBytes(response) < VIDEO_RESPONSE_MAX_BYTES, `${responseBytes(response)} bytes`);
+  assert.ok(responseBytes(response) < RESPONSE_MAX_BYTES, `${responseBytes(response)} bytes`);
   // Nothing for the last guard to take out
   assert.deepEqual(capResponseMedia(response), []);
   assert.ok(!JSON.stringify(response).includes("data:video"));
@@ -103,9 +103,9 @@ test("the last guard takes data URLs out of an oversized video response until it
   const fullFrame = jpegDataUrl(Buffer.alloc(400 * 1024, 3));
   const response = videoResponse(`data:video/mp4;base64,${Buffer.alloc(3 * 1024 * 1024, 7).toString("base64")}`, fullFrame);
   (response as any).social_context = { video_url: "https://video.example.org/clip.mp4" };
-  assert.ok(responseBytes(response) > VIDEO_RESPONSE_MAX_BYTES);
+  assert.ok(responseBytes(response) > RESPONSE_MAX_BYTES);
   const removed = capResponseMedia(response);
-  assert.ok(responseBytes(response) <= VIDEO_RESPONSE_MAX_BYTES, `${responseBytes(response)} bytes`);
+  assert.ok(responseBytes(response) <= RESPONSE_MAX_BYTES, `${responseBytes(response)} bytes`);
   // The video goes first, being the largest
   assert.match(removed[0], /^media_preview /);
   assert.equal(response.media_preview, null);

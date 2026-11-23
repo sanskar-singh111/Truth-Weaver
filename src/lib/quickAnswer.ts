@@ -78,6 +78,8 @@ export interface QuickClaim {
   // The verdict as the result gives it; null when the claim was not rated
   verdict: string | null;
   numbers: number[];
+  // A video claim's frame where it is said (a small thumbnail the result carries), and its time
+  frame: { src: string; seconds: number } | null;
 }
 
 export interface QuickLists {
@@ -98,6 +100,8 @@ interface VideoClaimInput {
   verdict: string | null;
   reasoning?: string | null;
   relevant_sources?: number[];
+  frame_thumbnail?: string | null;
+  frame_seconds?: number | null;
 }
 
 interface AtomicClaimInput {
@@ -124,10 +128,11 @@ export function quickLists(input: { videoClaims?: VideoClaimInput[] | null; atom
           text: c.claim,
           verdict: c.verdict,
           numbers: keep((c.relevant_sources?.length ?? 0) > 0 ? c.relevant_sources! : citedNumbers(c.reasoning)),
+          frame: c.frame_thumbnail && typeof c.frame_seconds === "number" ? { src: c.frame_thumbnail, seconds: c.frame_seconds } : null,
         }))
       : (input.atomicClaims ?? [])
           .filter((c) => c.claim_text?.trim())
-          .map((c) => ({ videoId: null, text: c.claim_text.trim(), verdict: c.verdict?.trim() || null, numbers: keep(citedNumbers(c.reasoning)) }));
+          .map((c) => ({ videoId: null, text: c.claim_text.trim(), verdict: c.verdict?.trim() || null, numbers: keep(citedNumbers(c.reasoning)), frame: null }));
   if (claims.length === 0) return null;
   const truths = claims.filter((c) => c.verdict === "Supported");
   const falseOrUnproven = claims.filter((c) => c.verdict !== "Supported" && c.verdict !== "Opinion");

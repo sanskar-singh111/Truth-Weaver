@@ -70,13 +70,14 @@ test("atomic claims are sorted into true and false-or-unproven; an opinion goes 
 test("a video's claims are used before atomic claims, with the sources the model tied to each", () => {
   const lists = quickLists({
     videoClaims: [
-      { id: "V1", claim: "The dam was opened", verdict: "Supported", reasoning: "Confirmed [4].", relevant_sources: [2, 4] },
+      { id: "V1", claim: "The dam was opened", verdict: "Supported", reasoning: "Confirmed [4].", relevant_sources: [2, 4], frame_thumbnail: "data:image/jpeg;base64,AA", frame_seconds: 12 },
       { id: "V2", claim: "Water reached the market", verdict: null, reasoning: null },
       { id: "V3", claim: "The gates failed", verdict: "Misleading", reasoning: "They were opened on purpose [5]." },
     ],
     atomicClaims: [{ claim_text: "c1", verdict: "Supported" }],
   });
-  assert.deepEqual(lists?.truths.map((c) => [c.videoId, c.numbers]), [["V1", [2, 4]]]);
+  assert.deepEqual(lists?.truths.map((c) => [c.videoId, c.numbers, c.frame]), [["V1", [2, 4], { src: "data:image/jpeg;base64,AA", seconds: 12 }]]);
+  assert.equal(lists?.falseOrUnproven[0].frame, null);
   assert.deepEqual(lists?.falseOrUnproven.map((c) => [c.videoId, c.verdict, c.numbers]), [
     ["V2", null, []],
     ["V3", "Misleading", [5]],

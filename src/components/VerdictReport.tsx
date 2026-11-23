@@ -66,10 +66,25 @@ import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
 import { QuickAnswer } from "./QuickAnswer";
+import { YouTubePlayer } from "./YouTubePlayer";
+import { UploadedMediaPlayer } from "./UploadedMediaPlayer";
+import { SiteIcon } from "./SiteIcon";
+import { DateTimeline } from "./DateTimeline";
+import { timelineItems } from "../lib/dateTimeline";
+import { youTubeVideoId } from "../lib/youTube";
 import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
 import { quickLists, quickWhy } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
+
+// The host name of a link, without "www."; null when it is not a link
+function hostOf(url?: string | null): string | null {
+  try {
+    return url ? new URL(url).hostname.replace(/^www\./, "") : null;
+  } catch {
+    return null;
+  }
+}
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
@@ -204,6 +219,10 @@ const IngestedMediaVideoPlayer: React.FC<IngestedMediaVideoPlayerProps> = ({
       videoRef.current.play().catch(() => {});
     }
   };
+
+  // A YouTube video: its thumbnail first, and the privacy-enhanced player only on Play
+  const youTubeId = isYouTubeEmbed ? youTubeVideoId(actualVideoUrl) : null;
+  if (youTubeId) return <YouTubePlayer videoId={youTubeId} title={social?.original_post_content} className="w-full text-left" />;
 
   if (isYouTubeEmbed) {
     return (
@@ -604,7 +623,10 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
           </div>
           {fc.note && <p className="text-[10px] text-amber-700 dark:text-amber-400">{fc.note}</p>}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
-            <span>Publisher: {fc.publisher || fc.publisher_site || "not stated"}</span>
+            <span className="inline-flex items-center gap-1">
+              <SiteIcon host={fc.publisher_site || hostOf(fc.url)} />
+              Publisher: {fc.publisher || fc.publisher_site || "not stated"}
+            </span>
             {fc.review_date && <span>Reviewed: {fc.review_date.slice(0, 10)}</span>}
             {fc.claimant && <span>Claimant: {fc.claimant}</span>}
             {fc.claim_date && <span>Claim date: {fc.claim_date.slice(0, 10)}</span>}
@@ -737,6 +759,17 @@ Takeaway: ${ov.takeaway}`;
       </div>
     ) : null;
 
+  // An uploaded video or audio file whose speech was transcribed plays above its transcript, from
+  // this browser's own copy of the file (gone after a reload, which the player then says)
+  const uploadPlayer =
+    !social && (result.is_video || result.is_audio) && (result.video_speech?.from ?? "video") !== "image" && (result.video_speech?.transcript?.segments.length ?? 0) > 0 ? (
+      <UploadedMediaPlayer
+        kind={result.is_audio ? "audio" : "video"}
+        src={result.is_audio ? result.audio_url : result.video_url?.startsWith("blob:") ? result.video_url : null}
+        poster={result.is_video ? result.media_preview : null}
+      />
+    ) : null;
+
   // The details below the quick answer, each in a section that starts closed
   // Background points: only a Gemini answer has them (the server drops them for any other tier)
   const knowMore = !isFallback && !mediaCheck && /gemini/i.test(result.engine_used) ? (result.data.know_more ?? []).filter((p) => typeof p === "string" && p.trim()) : [];
@@ -769,12 +802,18 @@ Takeaway: ${ov.takeaway}`;
       : result.video_speech
       ? `What was read from the ${claimMediaNoun(result.video_speech.from)}`
       : "The submitted text with the statements the model flagged";
+  // The timeline: the post's date, the sources' dates and the fact-checks' dates, when real
+  const timeline = timelineItems({
+    post: social ? { postedAt: social.posted_at, platform: social.platform, url: social.post_url } : null,
+    sources: sources.map((src) => ({ date: src.date, title: src.title, publisher: src.publisher || src.domain, url: src.url, number: citationNumberByUrl.get(src.url) ?? null })),
+    factChecks: factChecks.map((fc) => ({ reviewDate: fc.review_date, title: fc.title, publisher: fc.publisher || fc.publisher_site, url: fc.url, rating: fc.textual_rating, aboutThisClaim: fc.addresses_claim === true })),
+  });
   const sourcesSectionSummary =
-    sources.length > 0
+    (sources.length > 0
       ? `${sources.length} source${sources.length === 1 ? "" : "s"}${factChecks.length > 0 ? ` and ${factChecks.length} published fact-check${factChecks.length === 1 ? "" : "s"}` : ""}`
       : factChecks.length > 0
       ? `${factChecks.length} published fact-check${factChecks.length === 1 ? "" : "s"}`
-      : "Why no source is listed";
+      : "Why no source is listed") + (timeline.length > 0 ? `, with a timeline of ${timeline.length} dated items` : "");
   const howCheckedListed =
     howCheckedParts.length > 1 ? `${howCheckedParts.slice(0, -1).join(", ")} and ${howCheckedParts[howCheckedParts.length - 1]}` : howCheckedParts[0];
 
@@ -1086,6 +1125,25 @@ Takeaway: ${ov.takeaway}`;
                   // X videos arrive already as signed media-proxy links made by the server
                   const resolvedVideoSrc = actualVideoUrl;
 
+                  // An uploaded file with a transcript plays above its transcript instead (see uploadPlayer)
+                  if (uploadPlayer && result.is_video) {
+                    return (
+                      <div className="space-y-2 w-full">
+                        {result.media_preview && (
+                          <img
+                            src={result.media_preview}
+                            alt="A frame of the uploaded video"
+                            loading="lazy"
+                            className="w-full max-h-48 rounded-lg object-contain bg-neutral-900 border border-[#E6E1DA] dark:border-neutral-800"
+                          />
+                        )}
+                        <p className="text-left text-[11px] leading-relaxed text-[#5C554E] dark:text-neutral-300">
+                          {result.media_preview ? "A frame of the uploaded video. " : ""}The video plays above its transcript, under Claims in detail.
+                        </p>
+                      </div>
+                    );
+                  }
+
                   if (actualVideoUrl) {
                     return (
                       <IngestedMediaVideoPlayer
@@ -1171,7 +1229,7 @@ Takeaway: ${ov.takeaway}`;
                   return (
                     <div className="w-full h-32 rounded-lg bg-[#F4F1EC] dark:bg-neutral-800 flex flex-col items-center justify-center text-[#5C554E] dark:text-neutral-300 text-xs gap-2">
                       {result.is_audio ? <Mic className="w-6 h-6 text-violet-500" /> : <ImageIcon className="w-6 h-6 text-[#3E664C] dark:text-emerald-400" />}
-                      <span className="font-mono text-[11px]">{result.is_audio ? "Audio file: the server does not send it back" : "No preview available"}</span>
+                      <span className="font-mono text-[11px]">{result.is_audio ? (uploadPlayer ? "Audio file: it plays above its transcript, under Claims in detail" : "Audio file: the server does not send it back") : "No preview available"}</span>
                     </div>
                   );
                 })()}
@@ -1327,7 +1385,9 @@ Takeaway: ${ov.takeaway}`;
         >
           {/* What the video says and what was on screen while it said it */}
           {/* Shown in a media check too: it says which step stopped and why no claim was checked */}
-          {result.video_speech && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
+          {result.video_speech && (
+            <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} player={uploadPlayer} />
+          )}
 
           {/* The atomic claims: in the claims' place when the video made none, else after its claims */}
           {(videoClaims.length === 0 || !atomicRepeatsCards) && atomicClaimsSection}
@@ -1564,6 +1624,9 @@ Takeaway: ${ov.takeaway}`;
             </Section>
           )}
 
+          {/* The dates the result holds, oldest first (skipped with fewer than two) */}
+          <DateTimeline items={timeline} />
+
           {sources.length > 0 && (
             <div id="section-sources">
               <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
@@ -1581,14 +1644,19 @@ Takeaway: ${ov.takeaway}`;
                     const heading = src.title || src.publisher || src.domain || "Untitled source";
                     const snippet = cleanSnippet(src.snippet);
                     const publisher = src.publisher || src.domain;
+                    // A YouTube video gets its thumbnail and a player that loads only on Play
+                    const youTubeId = youTubeVideoId(src.url);
+                    const host = src.domain || hostOf(src.url);
                     return (
                       <div key={i} className="p-4 space-y-2 text-xs">
                         <div className="flex items-start gap-3">
-                          {src.preview_image && (
+                          {src.preview_image && !youTubeId && (
                             <figure className="shrink-0 w-20 sm:w-32 space-y-0.5">
                               <img
                                 src={src.preview_image}
                                 alt={`Preview image of the article on ${publisher || "its site"}`}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-full max-h-28 object-cover rounded-sm border border-[#E6E1DA] dark:border-[#2C2824] bg-[#F4F1EC] dark:bg-neutral-800"
                               />
                               <figcaption className="text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400 break-words">
@@ -1614,11 +1682,13 @@ Takeaway: ${ov.takeaway}`;
                             ) : (
                               <span className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#2D2A26] dark:text-[#EDE8E1] break-words">{heading}</span>
                             )}
-                            <p className="text-[11px] text-[#5C554E] dark:text-[#D6CEC3]">
-                              {publisher || "Publisher not given"}
-                              {" · "}
-                              {src.date ? (/^\d{4}-\d{2}-\d{2}/.test(src.date) ? src.date.slice(0, 10) : src.date) : "Date not given"}
+                            <p className="text-[11px] text-[#5C554E] dark:text-[#D6CEC3] flex flex-wrap items-center gap-x-1.5">
+                              <SiteIcon host={host} />
+                              <span>{publisher || "Publisher not given"}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{src.date ? (/^\d{4}-\d{2}-\d{2}/.test(src.date) ? src.date.slice(0, 10) : src.date) : "Date not given"}</span>
                             </p>
+                            {youTubeId && <YouTubePlayer videoId={youTubeId} title={src.title} className="max-w-sm pt-1" />}
                             <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${

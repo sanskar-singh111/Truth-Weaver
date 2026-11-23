@@ -160,6 +160,7 @@ export function claimsBasisNote(from: "video" | "audio" | "image" | null | undef
 // Shown where an uploaded video's player was: it plays from this browser's own copy of the file,
 // which the server does not send back and a reload or a saved result does not keep
 export const UPLOADED_VIDEO_NOT_KEPT = "The uploaded video is not kept: it plays only until the page is reloaded. To play it again, upload the file again.";
+export const UPLOADED_AUDIO_NOT_KEPT = "The uploaded audio file is not kept: it plays only until the page is reloaded. To play it again, upload the file again.";
 
 /**
  * The end of the sentence on an uploaded image's notes, after "Notes by <model> from the

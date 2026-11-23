@@ -2,6 +2,7 @@ import React from "react";
 import { SourceCitation } from "../types/verification";
 import { QuickClaim, QuickLists, QuickWhy } from "../lib/quickAnswer";
 import { CitedText } from "./CitedText";
+import { clock } from "../lib/claimTimeline";
 import { NOT_RATED_MARKER, VERDICT_MARKER, VERDICT_TEXT, openVideoClaimCard } from "./ClaimTimeline";
 
 const NOT_RATED = "Not rated";
@@ -21,28 +22,43 @@ const numbersText = (numbers: number[]) => (numbers.length > 0 ? `[${numbers.joi
 
 const ClaimLine: React.FC<{ claim: QuickClaim; citations: SourceCitation[] }> = ({ claim, citations }) => {
   return (
-    <li className="py-2 flex flex-col gap-1 text-xs">
-      <VerdictMark verdict={claim.verdict} />
-      <span className="min-w-0 text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed break-words">
-        {claim.videoId && (
-          <button
-            type="button"
-            onClick={() => openVideoClaimCard(claim.videoId as string)}
-            className="font-mono text-[11px] text-[#3E664C] dark:text-emerald-400 hover:underline cursor-pointer mr-1.5"
-            aria-label={`Open claim ${claim.videoId}'s card`}
-          >
-            {claim.videoId}
-          </button>
-        )}
-        {claim.text}
-        {claim.numbers.length > 0 ? (
-          <span className="ml-1">
-            <CitedText text={numbersText(claim.numbers)} citations={citations} />
-          </span>
-        ) : (
-          <span className="ml-1.5 text-[10px] text-[#7D756D] dark:text-neutral-400">(no source cited)</span>
-        )}
-      </span>
+    <li className="py-2 flex items-start gap-3 text-xs">
+      {/* A video claim's own frame, where it is said */}
+      {claim.frame && (
+        <figure className="shrink-0 w-12 space-y-0.5">
+          <img
+            src={claim.frame.src}
+            alt={`Frame of the video at ${clock(claim.frame.seconds)}, where ${claim.videoId ?? "the claim"} is said`}
+            loading="lazy"
+            decoding="async"
+            className="w-full max-h-20 object-contain rounded-xs bg-black border border-[#E6E1DA] dark:border-[#2C2824]"
+          />
+          <figcaption className="font-mono text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400">This video at {clock(claim.frame.seconds)}</figcaption>
+        </figure>
+      )}
+      <div className="min-w-0 flex flex-col gap-1">
+        <VerdictMark verdict={claim.verdict} />
+        <span className="min-w-0 text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed break-words">
+          {claim.videoId && (
+            <button
+              type="button"
+              onClick={() => openVideoClaimCard(claim.videoId as string)}
+              className="font-mono text-[11px] text-[#3E664C] dark:text-emerald-400 hover:underline cursor-pointer mr-1.5"
+              aria-label={`Open claim ${claim.videoId}'s card`}
+            >
+              {claim.videoId}
+            </button>
+          )}
+          {claim.text}
+          {claim.numbers.length > 0 ? (
+            <span className="ml-1">
+              <CitedText text={numbersText(claim.numbers)} citations={citations} />
+            </span>
+          ) : (
+            <span className="ml-1.5 text-[10px] text-[#7D756D] dark:text-neutral-400">(no source cited)</span>
+          )}
+        </span>
+      </div>
     </li>
   );
 };
