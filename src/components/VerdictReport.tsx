@@ -74,7 +74,7 @@ import { timelineItems } from "../lib/dateTimeline";
 import { youTubeVideoId } from "../lib/youTube";
 import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
-import { quickLists, quickWhy } from "../lib/quickAnswer";
+import { quickLists, quickWhy, ruleWhy } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The host name of a link, without "www."; null when it is not a link
@@ -551,8 +551,12 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   // is shown beside each source so the two can be matched.
   const citations = result.citations || [];
   const knownNumbers = new Set<number>(citations.map((c) => c.number));
-  const why = quickWhy(ov.takeaway, knownNumbers);
-  const lists = isFallback ? null : quickLists({ videoClaims, atomicClaims: result.data.atomic_claims, known: knownNumbers });
+  // When a server rule changed the verdict, the why line is the rule's reason, and the rule's
+  // line goes under false or unproven (see ruleWhy and ruleLine)
+  const why = adjustment && !mediaCheck ? ruleWhy(adjustment) : quickWhy(ov.takeaway, knownNumbers);
+  const lists = isFallback
+    ? null
+    : quickLists({ videoClaims, atomicClaims: result.data.atomic_claims, known: knownNumbers, rule: mediaCheck ? null : adjustment, verdict: ov.verdict_label });
   const citationNumberByUrl = new Map<string, number>();
   for (const c of citations) citationNumberByUrl.set(c.url, c.number);
   // Source type, assigned by the server from the domain. Social media is marked out because
@@ -988,13 +992,7 @@ Takeaway: ${ov.takeaway}`;
       {quickShown && (
         <QuickAnswer
           why={why}
-          whyLabel={
-            isFallback
-              ? "Why there is no result"
-              : adjustment
-              ? `Why, as the model wrote it for its original verdict (${adjustment.original_verdict})`
-              : "Why"
-          }
+          whyLabel={isFallback ? "Why there is no result" : "Why"}
           lists={lists}
           citations={citations}
           thumbnail={summaryThumbnail}

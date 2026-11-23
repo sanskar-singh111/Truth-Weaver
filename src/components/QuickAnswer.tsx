@@ -50,14 +50,16 @@ const ClaimLine: React.FC<{ claim: QuickClaim; citations: SourceCitation[] }> = 
             </button>
           )}
           {claim.text}
+          {claim.reason && `: ${claim.reason}`}
           {claim.numbers.length > 0 ? (
             <span className="ml-1">
               <CitedText text={numbersText(claim.numbers)} citations={citations} />
             </span>
-          ) : (
+          ) : claim.fromRule ? null : (
             <span className="ml-1.5 text-[10px] text-[#7D756D] dark:text-neutral-400">(no source cited)</span>
           )}
         </span>
+        {claim.fromRule && <span className="text-[10px] text-[#7D756D] dark:text-neutral-400">Set by the server&apos;s checks, not by the model.</span>}
       </div>
     </li>
   );

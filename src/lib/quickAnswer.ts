@@ -71,6 +71,23 @@ export function quickWhy(takeaway: string | null | undefined, known?: Set<number
   return { text: `${clipped}…`, numbers, cut: true };
 }
 
+// A server rule that changed the model's verdict (the result's verdict_adjustment)
+export interface QuickRule {
+  original_verdict: string;
+  reason: string;
+  // The part of the claim the rule found no source showing, when the rule names one
+  unshown?: { claim: string; why: string } | null;
+}
+
+/**
+ * The why line when a server rule changed the verdict: the rule's own reason, whole (the same
+ * text as its notice), since the model's takeaway argues for the verdict the rule set aside
+ */
+export function ruleWhy(rule: QuickRule | null | undefined): QuickWhy | null {
+  const reason = rule?.reason?.trim();
+  return reason ? { text: reason, numbers: [], cut: false } : null;
+}
+
 export interface QuickClaim {
   // The video claim's ID ("V1"), or null for an atomic claim
   videoId: string | null;
@@ -78,6 +95,10 @@ export interface QuickClaim {
   // The verdict as the result gives it; null when the claim was not rated
   verdict: string | null;
   numbers: number[];
+  // Why a rule left it unproven: the rule's reason, or a video claim's own note; null when none
+  reason: string | null;
+  // The line a server rule added for what it found unshown (it cites nothing of its own)
+  fromRule: boolean;
   // A video claim's frame where it is said (a small thumbnail the result carries), and its time
   frame: { src: string; seconds: number } | null;
 }
@@ -102,6 +123,7 @@ interface VideoClaimInput {
   relevant_sources?: number[];
   frame_thumbnail?: string | null;
   frame_seconds?: number | null;
+  verdict_note?: string | null;
 }
 
 interface AtomicClaimInput {
@@ -113,12 +135,39 @@ interface AtomicClaimInput {
 const unique = (numbers: number[]) => [...new Set(numbers)].sort((a, b) => a - b);
 
 /**
+ * The line for what a server rule found unshown, under false or unproven with the verdict it set:
+ * the part it names ("This video is from that event", "not shown by any source"), else the
+ * model's original verdict with the rule's reason. null when no rule lowered the verdict.
+ */
+export function ruleLine(rule: QuickRule | null | undefined, verdict: string): QuickClaim | null {
+  if (!rule?.reason?.trim() || verdict === "Supported") return null;
+  const unshown = rule.unshown?.claim?.trim() && rule.unshown.why?.trim() ? rule.unshown : null;
+  return {
+    videoId: null,
+    text: unshown ? unshown.claim.trim() : `The model's "${rule.original_verdict}" verdict`,
+    verdict,
+    numbers: [],
+    reason: unshown ? unshown.why.trim() : rule.reason.trim(),
+    fromRule: true,
+    frame: null,
+  };
+}
+
+/**
  * The claims in two lists: "Supported" in the first; Contradicted, Misleading, Mixed, Unverified
  * and not rated in the second. The video's claims when it made any (most important first, as the
  * server ranks them), else the model's atomic claims in its order. A claim's numbers are the
  * sources the model said speak to it, else those its reasoning cites, kept only when in `known`.
  */
-export function quickLists(input: { videoClaims?: VideoClaimInput[] | null; atomicClaims?: AtomicClaimInput[] | null; known?: Set<number> }): QuickLists | null {
+export function quickLists(input: {
+  videoClaims?: VideoClaimInput[] | null;
+  atomicClaims?: AtomicClaimInput[] | null;
+  known?: Set<number>;
+  // A server rule that changed the verdict, and the verdict it set: when it lowered the verdict,
+  // its line goes first under false or unproven, so "What's true" never stands alone
+  rule?: QuickRule | null;
+  verdict?: string;
+}): QuickLists | null {
   const keep = (numbers: number[]) => unique(input.known ? numbers.filter((n) => input.known!.has(n)) : numbers);
   const video = input.videoClaims ?? [];
   const claims: QuickClaim[] =
@@ -128,14 +177,17 @@ export function quickLists(input: { videoClaims?: VideoClaimInput[] | null; atom
           text: c.claim,
           verdict: c.verdict,
           numbers: keep((c.relevant_sources?.length ?? 0) > 0 ? c.relevant_sources! : citedNumbers(c.reasoning)),
+          reason: c.verdict !== "Supported" && c.verdict_note?.trim() ? c.verdict_note.trim() : null,
+          fromRule: false,
           frame: c.frame_thumbnail && typeof c.frame_seconds === "number" ? { src: c.frame_thumbnail, seconds: c.frame_seconds } : null,
         }))
       : (input.atomicClaims ?? [])
           .filter((c) => c.claim_text?.trim())
-          .map((c) => ({ videoId: null, text: c.claim_text.trim(), verdict: c.verdict?.trim() || null, numbers: keep(citedNumbers(c.reasoning)), frame: null }));
-  if (claims.length === 0) return null;
+          .map((c) => ({ videoId: null, text: c.claim_text.trim(), verdict: c.verdict?.trim() || null, numbers: keep(citedNumbers(c.reasoning)), reason: null, fromRule: false, frame: null }));
+  const byRule = ruleLine(input.rule, input.verdict ?? "");
+  if (claims.length === 0 && !byRule) return null;
   const truths = claims.filter((c) => c.verdict === "Supported");
-  const falseOrUnproven = claims.filter((c) => c.verdict !== "Supported" && c.verdict !== "Opinion");
+  const falseOrUnproven = [...(byRule ? [byRule] : []), ...claims.filter((c) => c.verdict !== "Supported" && c.verdict !== "Opinion")];
   return {
     truths: truths.slice(0, QUICK_LIST_MAX),
     falseOrUnproven: falseOrUnproven.slice(0, QUICK_LIST_MAX),

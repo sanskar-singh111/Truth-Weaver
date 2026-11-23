@@ -467,7 +467,8 @@ export interface VerificationResult {
   post_unavailable?: { platform: string; url: string; reason: string } | null;
   // Set when the server changed the model's verdict to Unverified because the answer cited
   // no source other than social media
-  verdict_adjustment?: { original_verdict: string; reason: string } | null;
+  // `unshown`: the part of the claim the rule found no source showing (the media rule sets it)
+  verdict_adjustment?: { original_verdict: string; reason: string; unshown?: { claim: string; why: string } | null } | null;
   // Fact-checkers rated media matching this post's, and none names this post
   // (server/mediaFactCheck.ts); null or absent otherwise. A link's `note` says how it was found
   // ("Matched by Google Lens; Lens matches can be loose.")

@@ -4533,7 +4533,7 @@ function formatVerificationResponse(
   // With every search provider's quota used up, nothing was searched, so no verdict is
   // decisive: a decisive answer (resting on a published fact-check alone, say) is shown as
   // Unverified, and the response says why
-  let verdictAdjustment: { original_verdict: string; reason: string } | null = null;
+  let verdictAdjustment: { original_verdict: string; reason: string; unshown?: { claim: string; why: string } } | null = null;
   const underLimit = verdictUnderSearchLimit(reportedVerdict.verdict_label, extras.searchStatus);
   if (underLimit) {
     verdictAdjustment = { original_verdict: reportedVerdict.verdict_label, reason: underLimit.reason };
@@ -4836,11 +4836,16 @@ function formatVerificationResponse(
   if (mediaBreach) {
     const original = reportedVerdict.verdict_label;
     const named = mediaBreach.named === null ? "" : ` (the model named [${mediaBreach.named}], which is not about this post or its media)`;
+    const hindi = isMostlyDevanagari(extras.claimText ?? "");
     verdictAdjustment = {
       original_verdict: original,
-      reason: isMostlyDevanagari(extras.claimText ?? "")
+      reason: hindi
         ? "स्रोत घटना की पुष्टि करते हैं, पर कोई यह नहीं दिखाता कि यह तस्वीर या वीडियो उसी घटना का है।"
         : "Sources confirm the event, but none shows that this media is from it.",
+      // The part of the claim no source showed, for the report's list of what is unproven
+      unshown: hindi
+        ? { claim: extras.mediaIsVideo ? "यह वीडियो उसी घटना का है" : "यह तस्वीर उसी घटना की है", why: "किसी स्रोत ने यह नहीं दिखाया" }
+        : { claim: `This ${extras.mediaIsVideo ? "video" : "image"} is from that event`, why: "not shown by any source" },
     };
     reportedVerdict.verdict_label = "Unverified";
     console.warn(`[Evidence] Verdict downgraded from ${original} to Unverified: no source ties the post's media to the event${named}.`);

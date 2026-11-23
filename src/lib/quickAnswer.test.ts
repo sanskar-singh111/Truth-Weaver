@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUICK_LIST_MAX, citedNumbers, firstSentence, quickLists, quickWhy, withoutCitations } from "./quickAnswer";
+import { QUICK_LIST_MAX, citedNumbers, firstSentence, quickLists, quickWhy, ruleLine, ruleWhy, withoutCitations } from "./quickAnswer";
 
 test("cited numbers are read from single and grouped brackets, each once", () => {
   assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
@@ -94,4 +94,58 @@ test("each list stops at its limit and counts the rest", () => {
 
 test("with no claims there are no lists", () => {
   assert.equal(quickLists({ videoClaims: [], atomicClaims: [] }), null);
+});
+
+test("when a server rule changed the verdict, the why line is the rule's reason, whole", () => {
+  const reason = "Sources confirm the event, but none shows that this media is from it, and this sentence runs well past twenty-five words to show it is never cut short here.";
+  assert.deepEqual(ruleWhy({ original_verdict: "Supported", reason }), { text: reason, numbers: [], cut: false });
+  assert.equal(ruleWhy(null), null);
+  assert.equal(ruleWhy({ original_verdict: "Supported", reason: "  " }), null);
+});
+
+test("a rule that names the unshown part puts it under false or unproven with its reason", () => {
+  const rule = { original_verdict: "Supported", reason: "No source ties the media to the event.", unshown: { claim: "This video is from that event", why: "not shown by any source" } };
+  const lists = quickLists({
+    atomicClaims: [
+      { claim_text: "A march took place in the square", verdict: "Supported", reasoning: "Reported [1]." },
+      { claim_text: "It was held on Sunday", verdict: "Supported", reasoning: "Reported [2]." },
+    ],
+    known: new Set([1, 2]),
+    rule,
+    verdict: "Unverified",
+  });
+  assert.equal(lists?.truths.length, 2);
+  assert.deepEqual(
+    lists?.falseOrUnproven.map((c) => [c.text, c.verdict, c.reason, c.fromRule, c.numbers]),
+    [["This video is from that event", "Unverified", "not shown by any source", true, []]]
+  );
+});
+
+test("a rule that names no part gives the model's original verdict and the rule's reason", () => {
+  const line = ruleLine({ original_verdict: "Supported", reason: "A verdict needs a cited source that is not social media." }, "Unverified");
+  assert.deepEqual([line?.text, line?.reason, line?.verdict], ['The model\'s "Supported" verdict', "A verdict needs a cited source that is not social media.", "Unverified"]);
+});
+
+test("whatever the rule, What's true never stands alone when a rule lowered the verdict", () => {
+  for (const verdict of ["Unverified", "Mixed"]) {
+    const lists = quickLists({ atomicClaims: [{ claim_text: "c1", verdict: "Supported" }], rule: { original_verdict: "Supported", reason: "A rule's reason." }, verdict });
+    assert.ok((lists?.falseOrUnproven.length ?? 0) > 0, verdict);
+  }
+});
+
+test("a rule that raised the verdict to Supported adds no line, and no rule adds none", () => {
+  assert.equal(ruleLine({ original_verdict: "Unverified", reason: "The verdict follows the video's claims." }, "Supported"), null);
+  const lists = quickLists({ atomicClaims: [{ claim_text: "c1", verdict: "Supported" }], verdict: "Supported" });
+  assert.deepEqual(lists?.falseOrUnproven, []);
+});
+
+test("a video claim a rule left unproven shows the rule's note as its reason", () => {
+  const lists = quickLists({
+    videoClaims: [
+      { id: "V1", claim: "The crowd was at the bridge", verdict: "Unverified", reasoning: "Reports say so [1].", verdict_note: "No source ties this footage to the bridge." },
+      { id: "V2", claim: "The bridge opened in May", verdict: "Supported", reasoning: "Reported [2].", verdict_note: null },
+    ],
+  });
+  assert.equal(lists?.falseOrUnproven[0].reason, "No source ties this footage to the bridge.");
+  assert.equal(lists?.truths[0].reason, null);
 });
