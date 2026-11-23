@@ -160,6 +160,7 @@ import {
   withSightengineFinding,
   type MediaFactCheck,
 } from "./server/mediaFactCheck";
+import { describeClaimText, describeNotesContent, describeTextLines, LOG_USER_TEXT, quotedOrLength } from "./server/logContent";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import {
   LENS_REDIRECT_TIMEOUT_MS,
@@ -656,7 +657,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
 
               const { authorName: author, authorHandle: handle } = xAuthor(tweet.author?.name, tweet.author?.screen_name);
               const profileText = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "") || undefined;
-              console.log(`[Unfurl] FxTwitter extracted tweet from ${author ?? handle ?? "an author it did not give"}: "${tweet.text.slice(0, 60)}..." (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
+              console.log(`[Unfurl] FxTwitter extracted tweet from ${author ?? handle ?? "an author it did not give"}: ${quotedOrLength(String(tweet.text ?? ""), 60)} (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
 
               return {
                 isSocialOrWeb: true,
@@ -3473,13 +3474,13 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       console.warn(
         `[Speech] ${claim.id}: the picked claim's number(s) ${claim.number_check.picked.join(", ")} were not said in its line, which says ` +
           `${claim.number_check.said.join(", ") || "no matching number"}; ` +
-          (claim.number_check.status === "fixed" ? `the claim now uses the spoken number: "${clipText(claim.claim, 160)}".` : "the claim is now the transcript line itself.")
+          (claim.number_check.status === "fixed" ? `the claim now uses the spoken number: ${quotedOrLength(claim.claim, 160)}.` : "the claim is now the transcript line itself.")
       );
     }
     console.log(
       `${tag} Claims picked by ${answer.who} in ${secondsSince(startedAt)}s${answer.detail ? ` (${answer.detail})` : ""}: ` +
         (result.claims
-          .map((c) => `${c.id} (group ${c.group} "${c.topic}"${c.kind !== "fact" ? `, ${c.kind}` : ""}) ${from === "image" ? `in ${imageLinePlace(segments[c.segment], c.segment)}` : `at ${c.start.toFixed(1)}s`} "${clipText(c.claim, 90)}" -> query "${c.query}"`)
+          .map((c) => `${c.id} (group ${c.group}${LOG_USER_TEXT ? ` "${c.topic}"` : ""}${c.kind !== "fact" ? `, ${c.kind}` : ""}) ${from === "image" ? `in ${imageLinePlace(segments[c.segment], c.segment)}` : `at ${c.start.toFixed(1)}s`} ${describeClaimText(c.claim)} -> query "${c.query}"`)
           .join(" | ") || "none")
     );
     return;
@@ -3548,7 +3549,7 @@ async function claimsInImageText(notes: VisualNotes | null): Promise<VideoSpeech
   if (relabelled.length > 0) console.log(`[Image] A fact-check card was found in the text; roles set in code: ${relabelled.join(", ")}.`);
   notes.text_lines = labelled;
   result.transcript = { model: `${notes.provider} ${notes.model}`, language: null, segments: notes.text_lines, dropped_segments: 0, seconds: notes.seconds ?? 0 };
-  console.log(`[Image] ${notes.text_lines.length} line(s) of text read in the image: ${notes.text_lines.map((l, i) => `[${i}] ${l.role} "${clipText(l.text, 60)}"`).join(" | ")}`);
+  console.log(`[Image] ${notes.text_lines.length} line(s) of text read in the image: ${describeTextLines(notes.text_lines)}`);
   const stage: SpeechStage = { signal: new AbortController().signal, deadlineAt: startedAt + IMAGE_CLAIMS_BUDGET_MS, step: "picking the claims", result };
   try {
     await pickVideoClaims(stage, { text: "", postedMonth: null }, "image");
@@ -6709,17 +6710,8 @@ function describeVisualNotes(notes: VisualNotes): string {
   const tokens = notes.tokens
     ? `${notes.tokens.prompt ?? "?"} prompt + ${notes.tokens.output ?? "?"} output${notes.tokens.thinking !== null ? ` + ${notes.tokens.thinking} thinking` : ""} tokens`
     : "no token count reported";
-  const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
-  return (
-    `subject: ${notes.subject ? `"${notes.subject}"` : "none"} | names: ${quoted(notes.names)} | dates: ${quoted(notes.dates)} | ` +
-    `place: ${notes.place ? `"${notes.place}"` : "none"} | other text: ${quoted(notes.other_text)} | objects: ${notes.objects.join(", ") || "none"} | oddities: ${(notes.oddities ?? []).join(", ") || "none"} ` +
-    (notes.claim_frames.length > 0
-      ? `| claim frames: ${notes.claim_frames
-          .map((f) => `${f.id}: headline ${f.headline ? `"${f.headline}"` : "none"}, outlet ${f.outlet ? `"${f.outlet}"` : "none"}, date ${f.date ? `"${f.date}"` : "none"}, slide ${f.slide_text ? `"${clipText(f.slide_text, 80)}"` : "none"}`)
-          .join("; ")} `
-      : "") +
-    `(${notes.seconds ?? "?"}s, ${tokens})`
-  );
+  // The notes' words in local development only; counts in production (see server/logContent.ts)
+  return `${describeNotesContent(notes)} (${notes.seconds ?? "?"}s, ${tokens})`;
 }
 
 /**
