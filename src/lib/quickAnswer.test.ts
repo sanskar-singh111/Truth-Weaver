@@ -1,0 +1,96 @@
+// Tests for the report's quick answer. Run with: npm test
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { QUICK_LIST_MAX, citedNumbers, firstSentence, quickLists, quickWhy, withoutCitations } from "./quickAnswer";
+
+test("cited numbers are read from single and grouped brackets, each once", () => {
+  assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
+  assert.deepEqual(citedNumbers("No numbers here."), []);
+  assert.deepEqual(citedNumbers(null), []);
+});
+
+test("citations come out of the text without leaving spaces before punctuation", () => {
+  assert.equal(withoutCitations("The bridge opened in May [3]. It is open [1][2] ."), "The bridge opened in May. It is open.");
+});
+
+test("the first sentence keeps the citations after its full stop and does not end at a decimal", () => {
+  assert.equal(firstSentence("Growth was 2.5 percent in the quarter. [2] Later it fell [3]."), "Growth was 2.5 percent in the quarter. [2]");
+  assert.equal(firstSentence("No full stop at all [1]"), "No full stop at all [1]");
+});
+
+test("the why sentence is the takeaway's first sentence, plain, with its own numbers", () => {
+  const why = quickWhy("The council approved the plan on Monday [2][5]. A second vote is due [3].", new Set([2, 3, 5]));
+  assert.deepEqual(why, { text: "The council approved the plan on Monday.", numbers: [2, 5], cut: false });
+});
+
+test("when the first sentence cites nothing, the takeaway's numbers are used, and unknown numbers are dropped", () => {
+  const why = quickWhy("No source confirms the figure. The report gives another one [4][9].", new Set([4]));
+  assert.deepEqual(why?.numbers, [4]);
+  assert.equal(why?.text, "No source confirms the figure.");
+});
+
+test("a long first sentence is cut to 25 words and marked as cut", () => {
+  const words = Array.from({ length: 40 }, (_, i) => `w${i + 1}`).join(" ");
+  const why = quickWhy(`${words}, and more [1].`);
+  assert.equal(why?.cut, true);
+  assert.equal(why?.text.split(" ").length, 25);
+  assert.ok(why?.text.endsWith("w25…"));
+  assert.deepEqual(why?.numbers, [1]);
+});
+
+test("there is no why sentence without a takeaway", () => {
+  assert.equal(quickWhy("  "), null);
+  assert.equal(quickWhy(undefined), null);
+});
+
+test("atomic claims are sorted into true and false-or-unproven; an opinion goes in neither", () => {
+  const lists = quickLists({
+    atomicClaims: [
+      { claim_text: "The station opened", verdict: "Supported", reasoning: "Reports say so [1][3]." },
+      { claim_text: "It cost twice the budget", verdict: "Contradicted", reasoning: "The audit gives another figure [2]." },
+      { claim_text: "It was the city's best decision", verdict: "Opinion", reasoning: "A view." },
+      { claim_text: "Ten people were hired", verdict: "Unverified", reasoning: "No source gives a number [7]." },
+      { claim_text: "  ", verdict: "Supported", reasoning: "" },
+    ],
+    known: new Set([1, 2, 3]),
+  });
+  assert.deepEqual(lists?.truths.map((c) => [c.text, c.verdict, c.numbers]), [["The station opened", "Supported", [1, 3]]]);
+  assert.deepEqual(
+    lists?.falseOrUnproven.map((c) => [c.text, c.verdict, c.numbers]),
+    [
+      ["It cost twice the budget", "Contradicted", [2]],
+      ["Ten people were hired", "Unverified", []],
+    ]
+  );
+  assert.equal(lists?.views, 1);
+  assert.equal(lists?.total, 4);
+});
+
+test("a video's claims are used before atomic claims, with the sources the model tied to each", () => {
+  const lists = quickLists({
+    videoClaims: [
+      { id: "V1", claim: "The dam was opened", verdict: "Supported", reasoning: "Confirmed [4].", relevant_sources: [2, 4] },
+      { id: "V2", claim: "Water reached the market", verdict: null, reasoning: null },
+      { id: "V3", claim: "The gates failed", verdict: "Misleading", reasoning: "They were opened on purpose [5]." },
+    ],
+    atomicClaims: [{ claim_text: "c1", verdict: "Supported" }],
+  });
+  assert.deepEqual(lists?.truths.map((c) => [c.videoId, c.numbers]), [["V1", [2, 4]]]);
+  assert.deepEqual(lists?.falseOrUnproven.map((c) => [c.videoId, c.verdict, c.numbers]), [
+    ["V2", null, []],
+    ["V3", "Misleading", [5]],
+  ]);
+});
+
+test("each list stops at its limit and counts the rest", () => {
+  const atomicClaims = Array.from({ length: QUICK_LIST_MAX + 2 }, (_, i) => ({ claim_text: `claim ${i}`, verdict: "Unverified" }));
+  const lists = quickLists({ atomicClaims });
+  assert.equal(lists?.falseOrUnproven.length, QUICK_LIST_MAX);
+  assert.equal(lists?.moreFalse, 2);
+  assert.equal(lists?.moreTruths, 0);
+});
+
+test("with no claims there are no lists", () => {
+  assert.equal(quickLists({ videoClaims: [], atomicClaims: [] }), null);
+});

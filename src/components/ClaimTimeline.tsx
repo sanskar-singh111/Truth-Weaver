@@ -2,6 +2,7 @@ import React from "react";
 import { VideoClaim } from "../types/verification";
 import { clock, timelineRows, timelineSeconds } from "../lib/claimTimeline";
 import { useVideoSeek } from "./VideoSeek";
+import { openAround } from "./ReportDetails";
 
 // A claim's marker and label, by verdict. The verdict is always written beside the marker, so
 // the colour is never the only sign of it; a claim not rated has a hollow marker.
@@ -32,6 +33,8 @@ export function videoClaimCardId(claimId: string): string {
 export function openVideoClaimCard(claimId: string): void {
   const card = document.getElementById(videoClaimCardId(claimId));
   if (!card) return;
+  // The card may sit in a closed section of the report's details
+  openAround(card);
   card.scrollIntoView({ block: "start" });
   card.focus({ preventScroll: true });
 }

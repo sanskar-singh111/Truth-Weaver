@@ -65,13 +65,23 @@ import { lensSummary } from "../lib/lensSummary";
 import { ExpiredVideoPreview } from "./ExpiredVideoPreview";
 import { VideoSeekProvider, seekVideoElement, useSeekTarget } from "./VideoSeek";
 import { ClaimTimeline } from "./ClaimTimeline";
-import { ReportSummary } from "./ReportSummary";
+import { QuickAnswer } from "./QuickAnswer";
+import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
-import { summaryClaims } from "../lib/claimSummary";
+import { quickLists, quickWhy } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The server's marker for a verdict field the model left empty
 const NOT_PROVIDED = "Not provided by the model.";
+
+// The report's detail sections, by element id
+const SECTION_IDS = {
+  media: "details-media",
+  claims: "details-claims",
+  findings: "details-findings",
+  sources: "details-sources",
+  how: "how-this-was-checked",
+};
 
 interface VerdictReportProps {
   result: VerificationResult;
@@ -420,7 +430,6 @@ function parseEditorialContent(raw: unknown): Array<{ label: string; text: strin
 }
 
 const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
-  const [mediaExpanded, setMediaExpanded] = useState(true);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
@@ -463,8 +472,6 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
 
   // The claims made in the video, shown on its timeline and as cards (not for a media check)
   const videoClaims = !mediaCheck ? result.video_speech?.claims ?? [] : [];
-  // The summary under the verdict banner (not for a media check, whose banner holds the facts)
-  const summarySet = summaryClaims({ videoClaims, atomicClaims: result.data.atomic_claims });
   const previewSrc = [result.media_full_url, result.media_preview, social?.media_preview_url].find(
     (u): u is string => Boolean(u) && !u!.startsWith("data:video") && !u!.includes("/stream-proxy") && !/\.(mp4|webm|mov|m3u8)(\?.*)?$/i.test(u!)
   );
@@ -480,7 +487,8 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
       ? { src: previewSrc, caption: "A frame of the uploaded video", alt: "A frame of the uploaded video" }
       : { src: previewSrc, caption: "The uploaded image", alt: "The uploaded image" }
     : null;
-  const summaryShown = !mediaCheck && Boolean(summarySet || summaryThumbnail);
+  // The quick answer under the verdict banner (not for a media check, whose banner holds the facts)
+  const quickShown = !mediaCheck;
   // Why the claim timeline cannot play the video from a claim, when the player cannot seek
   const playableVideoUrl = result.video_url || social?.video_url;
   const whyNoSeek =
@@ -522,6 +530,9 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   // The numbered sources the model was shown. Its text cites them as [n]; the same number
   // is shown beside each source so the two can be matched.
   const citations = result.citations || [];
+  const knownNumbers = new Set<number>(citations.map((c) => c.number));
+  const why = quickWhy(ov.takeaway, knownNumbers);
+  const lists = isFallback ? null : quickLists({ videoClaims, atomicClaims: result.data.atomic_claims, known: knownNumbers });
   const citationNumberByUrl = new Map<string, number>();
   for (const c of citations) citationNumberByUrl.set(c.url, c.number);
   // Source type, assigned by the server from the domain. Social media is marked out because
@@ -701,7 +712,69 @@ Takeaway: ${ov.takeaway}`;
     ...(!mediaCheck && !isOpinion ? ["the answering model's own scores"] : []),
     ...(isMediaClaim && !mediaCheck ? ["the file facts and sensor readings"] : []),
   ];
-  // The atomic claims: in the claims' place when the video made none, else after the model's write-up
+  // The server changed the model's verdict: what it was and why, kept beside the verdict
+  const adjustmentNotice =
+    adjustment && !mediaCheck ? (
+      <div
+        id="verdict-adjustment"
+        className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3"
+      >
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+        <div className="space-y-1">
+          <span className="font-bold uppercase tracking-wider text-[11px] block">
+            Verdict changed from {adjustment.original_verdict} to {ov.verdict_label}
+          </span>
+          <p id="verdict-adjustment-original" className="leading-relaxed">
+            Model&apos;s original answer: <strong>{adjustment.original_verdict}</strong>
+            {hasConfidence ? `, with ${confidence}% confidence (the model's own estimate)` : ", with no confidence score reported"}.
+          </p>
+          <p className="leading-relaxed">{adjustment.reason}</p>
+          <p className="leading-relaxed">
+            The model&apos;s own text and scores in the details are unchanged and should be read with that in mind.
+          </p>
+        </div>
+      </div>
+    ) : null;
+
+  // The details below the quick answer, each in a section that starts closed
+  const hasMediaSection = Boolean(social || isMediaClaim || result.media_preview);
+  const hasClaimsSection = Boolean(result.video_speech || atomicClaims.length > 0 || (submittedText && !fromMediaClaims));
+  const hasSourcesSection =
+    sources.length > 0 || Boolean(factCheckLookup) || result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached";
+  const sectionIds = [
+    hasMediaSection && SECTION_IDS.media,
+    hasClaimsSection && SECTION_IDS.claims,
+    !visionUnavailable && SECTION_IDS.findings,
+    hasSourcesSection && SECTION_IDS.sources,
+    SECTION_IDS.how,
+  ].filter((id): id is string => Boolean(id));
+  const sectionState = useReportSections(sectionIds);
+  const sectionProps = (id: string) => ({ open: Boolean(sectionState.open[id]), onToggle: (value: boolean) => sectionState.setOpen(id, value) });
+  useOpenSectionsForPrint();
+  const claimCount = videoClaims.length > 0 ? videoClaims.length : atomicClaims.length;
+  const mediaSectionSummary = social
+    ? [author.handle || author.name, result.is_video ? "its video" : social.media_preview_url ? "its image" : null, visualNotes ? "what a model read in it" : null, result.reverse_image ? "the reverse image search" : null]
+        .filter(Boolean)
+        .join(", ") || "Where the post comes from"
+    : mediaCheck
+    ? "The file facts and sensor readings, and the file itself"
+    : `The ${uploadKindNoun(result)} and what was read from it`;
+  const claimsSectionSummary =
+    claimCount > 0
+      ? `${claimCount} claim${claimCount === 1 ? "" : "s"}, each with its verdict, reasoning and sources${(result.video_speech?.transcript?.segments.length ?? 0) > 0 ? `, and the ${result.video_speech.from === "image" ? "text read in the image" : "transcript"}` : ""}`
+      : result.video_speech
+      ? `What was read from the ${claimMediaNoun(result.video_speech.from)}`
+      : "The submitted text with the statements the model flagged";
+  const sourcesSectionSummary =
+    sources.length > 0
+      ? `${sources.length} source${sources.length === 1 ? "" : "s"}${factChecks.length > 0 ? ` and ${factChecks.length} published fact-check${factChecks.length === 1 ? "" : "s"}` : ""}`
+      : factChecks.length > 0
+      ? `${factChecks.length} published fact-check${factChecks.length === 1 ? "" : "s"}`
+      : "Why no source is listed";
+  const howCheckedListed =
+    howCheckedParts.length > 1 ? `${howCheckedParts.slice(0, -1).join(", ")} and ${howCheckedParts[howCheckedParts.length - 1]}` : howCheckedParts[0];
+
+  // The atomic claims: in the claims' place when the video made none, else after the video's claims
   const atomicClaimsSection =
     atomicClaims.length > 0 ? (
       <Section
@@ -758,13 +831,13 @@ Takeaway: ${ov.takeaway}`;
 
   return (
     <div id="verdict-dossier" className="w-full max-w-5xl mx-auto space-y-6">
-      
+
       {/* 1. Full-Width Verdict Hero Banner (Matching Reference Image) */}
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
-        className={`w-full ${summaryShown ? "rounded-t-2xl !mb-0" : "rounded-2xl"} border ${heroTheme.bannerBorder} ${heroTheme.bannerBg} text-white p-6 sm:p-7 shadow-[0_8px_30px_rgba(0,0,0,0.08)] flex flex-col md:flex-row items-start md:items-center justify-between gap-6`}
+        className={`w-full ${quickShown ? "rounded-t-2xl !mb-0" : "rounded-2xl"} border ${heroTheme.bannerBorder} ${heroTheme.bannerBg} text-white p-6 sm:p-7 shadow-[0_8px_30px_rgba(0,0,0,0.08)] flex flex-col md:flex-row items-start md:items-center justify-between gap-6`}
       >
         <div className="flex items-start gap-4">
           <div className="w-12 h-12 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0 mt-0.5">
@@ -868,9 +941,23 @@ Takeaway: ${ov.takeaway}`;
         </div>
       </motion.div>
 
-      {/* The summary, joined to the banner: the media, the top claims and the count of verdicts */}
-      {summaryShown && (
-        <ReportSummary claimSet={summarySet} verdictFromVideo={result.verdict_basis === "video_claims"} mediaNoun={claimMediaNoun(result.video_speech?.from)} thumbnail={summaryThumbnail} />
+      {/* The quick answer, joined to the banner: why, then what is true and what is false or unproven */}
+      {quickShown && (
+        <QuickAnswer
+          why={why}
+          whyLabel={
+            isFallback
+              ? "Why there is no result"
+              : adjustment
+              ? `Why, as the model wrote it for its original verdict (${adjustment.original_verdict})`
+              : "Why"
+          }
+          lists={lists}
+          citations={citations}
+          thumbnail={summaryThumbnail}
+          notice={adjustmentNotice}
+          onShowClaims={() => openSection(SECTION_IDS.claims)}
+        />
       )}
 
       {/* A result kept from an earlier check of the same file and text (server/resultCache.ts) */}
@@ -887,9 +974,6 @@ Takeaway: ${ov.takeaway}`;
       {/* The post the result is about: who posted it, when, and a link to it */}
       {social?.post_url && <PostCard social={social} />}
 
-      {/* Media check: the file facts and sensor readings come first, since they are the result */}
-      {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}
-
       {/* In place of a model answer when no vision model responded */}
       {visionUnavailable && (
         <div
@@ -901,29 +985,6 @@ Takeaway: ${ov.takeaway}`;
             <span className="font-semibold block">{ov.what_is_confirmed}</span>
             <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">
               {ov.what_is_disputed_or_needs_context} The Sightengine results and file metadata above do not depend on it.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* The server changed the model's verdict: say what it was and why */}
-      {adjustment && !mediaCheck && (
-        <div
-          id="verdict-adjustment"
-          className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-3"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <div className="space-y-1">
-            <span className="font-bold uppercase tracking-wider text-[11px] block">
-              Verdict changed from {adjustment.original_verdict} to {ov.verdict_label}
-            </span>
-            <p id="verdict-adjustment-original" className="leading-relaxed">
-              Model&apos;s original answer: <strong>{adjustment.original_verdict}</strong>
-              {hasConfidence ? `, with ${confidence}% confidence (the model's own estimate)` : ", with no confidence score reported"}.
-            </p>
-            <p className="leading-relaxed">{adjustment.reason}</p>
-            <p className="leading-relaxed">
-              The model&apos;s own text and scores below are unchanged and should be read with that in mind.
             </p>
           </div>
         </div>
@@ -953,22 +1014,21 @@ Takeaway: ${ov.takeaway}`;
         </div>
       )}
 
-      {/* Ingested Media & Social / Source Context Card */}
-      {(social || isMediaClaim || result.media_preview) && (
-        <div className="rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] overflow-hidden shadow-xs">
-          <button
-            type="button"
-            onClick={() => setMediaExpanded(!mediaExpanded)}
-            className="print-keep w-full px-5 py-3.5 flex items-center justify-between bg-[#FDFBF7] dark:bg-[#121110] border-b border-[#E6E1DA] dark:border-[#2C2824] text-xs font-semibold uppercase tracking-wider text-[#7D756D] dark:text-[#9E9589] hover:text-[#2D2A26] dark:hover:text-[#EDE8E1] transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-2">
-              <Share2 className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />
-              {social ? `${social.platform || "Social Media"} Ingested Context` : "Ingested Media & Source Evidence"}
-            </span>
-            {mediaExpanded ? <ChevronUp className="no-print w-4 h-4" /> : <ChevronDown className="no-print w-4 h-4" />}
-          </button>
+      {/* Everything else, in sections that stay closed until opened */}
+      <DetailsControl allOpen={sectionState.allOpen} onToggleAll={() => sectionState.setAll(!sectionState.allOpen)} count={sectionIds.length} />
 
-          {mediaExpanded && (
+      {hasMediaSection && (
+        <DetailsSection
+          id={SECTION_IDS.media}
+          title={social ? `The ${social.platform || "social media"} post and its media` : `The uploaded ${uploadKindNoun(result)}`}
+          summary={mediaSectionSummary}
+          icon={<Share2 className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+          {...sectionProps(SECTION_IDS.media)}
+        >
+          {/* Media check: the file facts and sensor readings come first, since they are the result */}
+          {mediaCheck && isMediaClaim && <ForensicMediaVisualizer result={result} />}
+          {(social || isMediaClaim || result.media_preview) && (
+            <div className="rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] overflow-hidden shadow-xs">
             <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
               <div className="md:col-span-5 rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] p-4 flex flex-col items-center justify-center min-h-[160px] text-center overflow-hidden">
                 {(() => {
@@ -1222,383 +1282,417 @@ Takeaway: ${ov.takeaway}`;
                 </div>
               )}
             </div>
-          )}
-        </div>
-      )}
-
-      {/* What the video says and what was on screen while it said it */}
-      {/* Shown in a media check too: it says which step stopped and why no claim was checked */}
-      {result.video_speech && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
-
-      {/* 9. Atomic Claims Decomposition, as the claims when the video made none */}
-      {videoClaims.length === 0 && atomicClaimsSection}
-
-      {/* 11. Sources: each one labelled as found by search in this request or added by the model */}
-      {/* Why no web search ran, when it was skipped on purpose or the month's limit is used up */}
-      {sources.length === 0 && (result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached") && (
-        <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
-          <p className="text-xs leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">
-            {result.grounding.status === "skipped_opinion"
-              ? "No web search ran: the post's text is only an opinion, and it has no video claims to check, so there was nothing to look up."
-              : "Search limit is used up this month, so no web search ran."}
-          </p>
-        </Section>
-      )}
-
-      {sources.length > 0 && (
-        <div id="section-sources">
-          <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
-            <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-              {retrievedCount} found by search.{" "}
-              {modelAddedCount === 0
-                ? "The model added no sources of its own."
-                : `The model added ${modelAddedCount} source${modelAddedCount === 1 ? "" : "s"} of its own; ${
-                    modelAddedCount === 1 ? "its link was" : "their links were"
-                  } not opened or checked.`}
-            </p>
-            <div className="print-flow divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
-              {sources.map((src, i) => {
-                const isRetrieved = src.origin === "retrieved";
-                const heading = src.title || src.publisher || src.domain || "Untitled source";
-                const snippet = cleanSnippet(src.snippet);
-                const publisher = src.publisher || src.domain;
-                return (
-                  <div key={i} className="p-4 space-y-2 text-xs">
-                    <div className="flex items-start gap-3">
-                      {src.preview_image && (
-                        <figure className="shrink-0 w-20 sm:w-32 space-y-0.5">
-                          <img
-                            src={src.preview_image}
-                            alt={`Preview image of the article on ${publisher || "its site"}`}
-                            className="w-full max-h-28 object-cover rounded-sm border border-[#E6E1DA] dark:border-[#2C2824] bg-[#F4F1EC] dark:bg-neutral-800"
-                          />
-                          <figcaption className="text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400 break-words">
-                            Image from {publisher || "the article's page"}
-                          </figcaption>
-                        </figure>
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {citationBadge(src.url)}
-                          {sourceTypeChip(src.source_type)}
-                        </div>
-                        {src.url ? (
-                          <a
-                            href={src.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#3E664C] dark:text-emerald-400 hover:underline break-words"
-                          >
-                            {heading}
-                            <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
-                          </a>
-                        ) : (
-                          <span className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#2D2A26] dark:text-[#EDE8E1] break-words">{heading}</span>
-                        )}
-                        <p className="text-[11px] text-[#5C554E] dark:text-[#D6CEC3]">
-                          {publisher || "Publisher not given"}
-                          {" · "}
-                          {src.date ? (/^\d{4}-\d{2}-\d{2}/.test(src.date) ? src.date.slice(0, 10) : src.date) : "Date not given"}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
-                              isRetrieved
-                                ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
-                                : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                            }`}
-                            title={
-                              isRetrieved
-                                ? "Returned by a search or fact-check API for this request"
-                                : "Named by the model, not found by search. The link was not opened or checked."
-                            }
-                          >
-                            {isRetrieved
-                              ? `found by ${src.retrieved_via ? retrievedViaLabel[src.retrieved_via] || src.retrieved_via : "search"}`
-                              : "added by the model, link not checked"}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
-                          {src.role && <span>Role (model): {src.role}</span>}
-                          {src.relevance !== undefined && src.relevance !== null && src.relevance !== "" && (
-                            <span>Relevance (model): {String(src.relevance)}</span>
-                          )}
-                          {src.stance && <span>Stance (model): {src.stance}</span>}
-                          {!src.url && <span>No link given</span>}
-                        </div>
-                      </div>
-                    </div>
-                    {snippet && <SourceSnippet key={snippet} text={snippet} claimTexts={[submittedText, ov.scope]} />}
-                  </div>
-                );
-              })}
             </div>
-          </Section>
-        </div>
+          )}
+        </DetailsSection>
       )}
 
-      {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
-          as the API returned them. Those the answering model judged to review this claim come
-          first; keyword matches about other claims are listed separately. */}
-      {factCheckLookup && (
-        <div id="section-fact-checks" className="space-y-6">
-          <Section
-            title="Published fact-checks"
-            flow
-            icon={<BadgeCheck className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
-          >
-            {matchingFactChecks.length > 0 ? (
-              <>
-                <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-                  {matchingFactChecks.length} published fact-check{matchingFactChecks.length === 1 ? "" : "s"} returned
-                  by Google&apos;s Fact Check Tools API for this request that the answering model judged to review
-                  this claim.
-                </p>
-                {renderFactCheckList(matchingFactChecks)}
-              </>
-            ) : (
-              <p className="text-xs text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed">
-                {factCheckLookup.status === "found" || factCheckLookup.status === "none_found"
-                  ? "No published fact-check found for this claim"
-                  : factCheckLookup.status === "not_configured"
-                  ? "Fact Check API not configured"
-                  : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
-                  ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}, shown with each claim.`
-                  : factCheckLookup.status === "skipped_no_claim_text" && unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
-                  ? unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
-                  : factCheckLookup.status === "skipped_no_claim_text"
-                  ? "Not searched: this request had no claim text or post text to look up."
-                  : factCheckLookup.status === "error"
-                  ? `The Fact Check API request failed, so it is not known whether a published fact-check exists${
-                      factCheckLookup.error ? ` (${factCheckLookup.error})` : ""
-                    }.`
-                  : "The fact-check lookup did not run for this request."}
-              </p>
-            )}
-          </Section>
+      {hasClaimsSection && (
+        <DetailsSection
+          id={SECTION_IDS.claims}
+          title="Claims in detail"
+          summary={claimsSectionSummary}
+          icon={<Layers className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+          {...sectionProps(SECTION_IDS.claims)}
+        >
+          {/* What the video says and what was on screen while it said it */}
+          {/* Shown in a media check too: it says which step stopped and why no claim was checked */}
+          {result.video_speech && <VideoClaimsSection speech={result.video_speech} citations={citations} speakerAttribution={result.speaker_attribution} />}
 
-          {otherFactChecks.length > 0 && (
-            <Section
-              title="Other fact-checks found (may be about a different claim)"
-              flow
-              icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
-            >
-              {otherFactChecksLines(otherFactChecks, factChecksWereJudged).map((line, i) => (
-                <p key={i} className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
-                  {line}
-                </p>
-              ))}
-              {renderFactCheckList(otherFactChecks)}
+          {/* The atomic claims: in the claims' place when the video made none, else after its claims */}
+          {(videoClaims.length === 0 || !atomicRepeatsCards) && atomicClaimsSection}
+
+          {/* The submitted text with the statements the model flagged. Shown here only: the context
+              card below holds the media and the post's origin, and whether the model saw the media
+              is said once, in the media panel. */}
+          {submittedText && !fromMediaClaims && (
+            <PostTextHighlighter
+              postText={submittedText}
+              result={result}
+              title={social ? `${social.platform || "Social Media"} Post Text Factual Audit` : "Ingested Claim Factual Audit"}
+            />
+          )}
+        </DetailsSection>
+      )}
+
+      {!visionUnavailable && (
+        <DetailsSection
+          id={SECTION_IDS.findings}
+          title="Findings"
+          summary={isFallback ? "Why no model answered, as the server wrote it" : "The answering model's full write-up: takeaway, findings, context and what could change the verdict"}
+          icon={<ClipboardList className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+          {...sectionProps(SECTION_IDS.findings)}
+        >
+          {/* 13. Takeaway */}
+          {!visionUnavailable && (
+          <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
+            <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-1.5">
+              <span className="font-semibold text-[#3E664C] dark:text-emerald-400 uppercase tracking-wider text-[11px] block">
+                {isFallback ? "WHY THERE IS NO RESULT" : "TAKEAWAY"}
+              </span>
+              <p className="text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed font-normal">
+                <CitedText text={ov.takeaway} citations={citations} />
+              </p>
+            </div>
+          </div>
+          )}
+
+          {/* INVESTIGATIVE FINDINGS BREAKDOWN */}
+          {(() => {
+            if (visionUnavailable) return null;
+            const findings =
+              result.data?.investigative_findings_breakdown ||
+              ov.investigative_findings_breakdown || {
+                independently_confirmed: ov.what_is_confirmed || NOT_PROVIDED,
+                disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
+                remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
+              };
+            return (
+              <div
+                id="investigative-findings-breakdown"
+                className="rounded-xl bg-white dark:bg-[#1E1B18] border-2 border-[#E6E1DA] dark:border-[#2C2824] p-5 sm:p-6 shadow-xs space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#3E664C] dark:bg-emerald-400" />
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-[#2D2A26] dark:text-[#EDE8E1]">
+                      INVESTIGATIVE FINDINGS BREAKDOWN
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#7D756D] dark:text-[#9E9589]">
+                    {isFallback ? "No model answered" : "As written by the answering model"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* a. Independently Confirmed */}
+                  <div className="p-4 rounded-xl bg-[#F4F8F5] dark:bg-[#142318] border border-[#D1E5D8] dark:border-[#1F4129] space-y-2 flex flex-col">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#2D5A3A] dark:text-emerald-300 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-[#2D5A3A] dark:text-emerald-400 shrink-0" />
+                      a. Independently Confirmed:
+                    </span>
+                    <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
+                      <CitedText text={findings.independently_confirmed} citations={citations} />
+                    </p>
+                  </div>
+
+                  {/* b. Disputed / Context */}
+                  <div className="p-4 rounded-xl bg-[#FFFBF0] dark:bg-[#261E10] border border-[#F2E0B6] dark:border-[#4D3A1B] space-y-2 flex flex-col">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#8C6415] dark:text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-[#8C6415] dark:text-amber-400 shrink-0" />
+                      b. Disputed / Context:
+                    </span>
+                    <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
+                      <CitedText text={findings.disputed_or_context} citations={citations} />
+                    </p>
+                  </div>
+
+                  {/* c: Remains Unknown */}
+                  <div className="p-4 rounded-xl bg-[#F6F8FB] dark:bg-[#141A24] border border-[#D5E1F2] dark:border-[#22334D] space-y-2 flex flex-col">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#2B5480] dark:text-sky-300 flex items-center gap-1.5">
+                      <HelpCircle className="w-4 h-4 text-[#2B5480] dark:text-sky-400 shrink-0" />
+                      c: Remains Unknown:
+                    </span>
+                    <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
+                      <CitedText text={findings.remains_unknown} citations={citations} />
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 5. Key Investigative Findings */}
+          {keyPoints.length > 0 && !visionUnavailable && (
+            <Section title="Key Investigative Findings" icon={<Key className="w-4 h-4 text-amber-500" />}>
+              <ul className="space-y-2 text-xs">
+                {keyPoints.map((pt, idx) => (
+                  <li key={idx} className="flex items-start gap-2.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2D2A26] dark:bg-[#EDE8E1] mt-1.5 shrink-0" />
+                    <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] font-medium">
+                      <CitedText text={pt} citations={citations} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </Section>
           )}
-        </div>
-      )}
 
-      {/* 13. Takeaway */}
-      {!visionUnavailable && (
-      <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
-        <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
-        <div className="space-y-1.5">
-          <span className="font-semibold text-[#3E664C] dark:text-emerald-400 uppercase tracking-wider text-[11px] block">
-            {isFallback ? "WHY THERE IS NO RESULT" : "TAKEAWAY"}
-          </span>
-          <p className="text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed font-normal">
-            <CitedText text={ov.takeaway} citations={citations} />
-          </p>
-        </div>
-      </div>
-      )}
-
-      {/* INVESTIGATIVE FINDINGS BREAKDOWN */}
-      {(() => {
-        if (visionUnavailable) return null;
-        const findings =
-          result.data?.investigative_findings_breakdown ||
-          ov.investigative_findings_breakdown || {
-            independently_confirmed: ov.what_is_confirmed || NOT_PROVIDED,
-            disputed_or_context: ov.what_is_disputed_or_needs_context || NOT_PROVIDED,
-            remains_unknown: ov.what_remains_unknown || NOT_PROVIDED,
-          };
-        return (
-          <div
-            id="investigative-findings-breakdown"
-            className="rounded-xl bg-white dark:bg-[#1E1B18] border-2 border-[#E6E1DA] dark:border-[#2C2824] p-5 sm:p-6 shadow-xs space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#3E664C] dark:bg-emerald-400" />
-                <h3 className="text-sm font-bold uppercase tracking-wider text-[#2D2A26] dark:text-[#EDE8E1]">
-                  INVESTIGATIVE FINDINGS BREAKDOWN
-                </h3>
-              </div>
-              <span className="text-[11px] font-mono text-[#7D756D] dark:text-[#9E9589]">
-                {isFallback ? "No model answered" : "As written by the answering model"}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {/* a. Independently Confirmed */}
-              <div className="p-4 rounded-xl bg-[#F4F8F5] dark:bg-[#142318] border border-[#D1E5D8] dark:border-[#1F4129] space-y-2 flex flex-col">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#2D5A3A] dark:text-emerald-300 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-[#2D5A3A] dark:text-emerald-400 shrink-0" />
-                  a. Independently Confirmed:
-                </span>
-                <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  <CitedText text={findings.independently_confirmed} citations={citations} />
-                </p>
-              </div>
-
-              {/* b. Disputed / Context */}
-              <div className="p-4 rounded-xl bg-[#FFFBF0] dark:bg-[#261E10] border border-[#F2E0B6] dark:border-[#4D3A1B] space-y-2 flex flex-col">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#8C6415] dark:text-amber-300 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-[#8C6415] dark:text-amber-400 shrink-0" />
-                  b. Disputed / Context:
-                </span>
-                <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  <CitedText text={findings.disputed_or_context} citations={citations} />
-                </p>
-              </div>
-
-              {/* c: Remains Unknown */}
-              <div className="p-4 rounded-xl bg-[#F6F8FB] dark:bg-[#141A24] border border-[#D5E1F2] dark:border-[#22334D] space-y-2 flex flex-col">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#2B5480] dark:text-sky-300 flex items-center gap-1.5">
-                  <HelpCircle className="w-4 h-4 text-[#2B5480] dark:text-sky-400 shrink-0" />
-                  c: Remains Unknown:
-                </span>
-                <p className="text-xs text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed flex-1">
-                  <CitedText text={findings.remains_unknown} citations={citations} />
-                </p>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* The submitted text with the statements the model flagged. Shown here only: the context
-          card below holds the media and the post's origin, and whether the model saw the media
-          is said once, in the media panel. */}
-      {submittedText && !fromMediaClaims && (
-        <PostTextHighlighter
-          postText={submittedText}
-          result={result}
-          title={social ? `${social.platform || "Social Media"} Post Text Factual Audit` : "Ingested Claim Factual Audit"}
-        />
-      )}
-
-      {/* 5. Key Investigative Findings */}
-      {keyPoints.length > 0 && !visionUnavailable && (
-        <Section title="Key Investigative Findings" icon={<Key className="w-4 h-4 text-amber-500" />}>
-          <ul className="space-y-2 text-xs">
-            {keyPoints.map((pt, idx) => (
-              <li key={idx} className="flex items-start gap-2.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#2D2A26] dark:bg-[#EDE8E1] mt-1.5 shrink-0" />
-                <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1] font-medium">
-                  <CitedText text={pt} citations={citations} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {/* What is missing that would change the verdict, in the model's words */}
-      {!isFallback && !mediaCheck && result.data.what_could_change !== undefined && (
-        <Section title="What could change this verdict" icon={<HelpCircle className="w-4 h-4 text-violet-500" />}>
-          {result.data.what_could_change && result.data.what_could_change.length > 0 ? (
-            <ul className="space-y-2 text-xs">
-              {result.data.what_could_change.map((line, idx) => (
-                <li key={idx} className="flex items-start gap-2.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-violet-500 mt-1.5 shrink-0" />
-                  <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                    <CitedText text={line} citations={citations} />
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-xs text-[#7D756D] dark:text-neutral-400">Not given by the model.</p>
+          {/* What is missing that would change the verdict, in the model's words */}
+          {!isFallback && !mediaCheck && result.data.what_could_change !== undefined && (
+            <Section title="What could change this verdict" icon={<HelpCircle className="w-4 h-4 text-violet-500" />}>
+              {result.data.what_could_change && result.data.what_could_change.length > 0 ? (
+                <ul className="space-y-2 text-xs">
+                  {result.data.what_could_change.map((line, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-violet-500 mt-1.5 shrink-0" />
+                      <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                        <CitedText text={line} citations={citations} />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-[#7D756D] dark:text-neutral-400">Not given by the model.</p>
+              )}
+              <p className="mt-2 text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">Written by the answering model: evidence it did not find, not a finding.</p>
+            </Section>
           )}
-          <p className="mt-2 text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">Written by the answering model: evidence it did not find, not a finding.</p>
-        </Section>
+
+          {/* 6. What This Is About (Editorial Context) */}
+          {editorialItems.length > 0 && (
+            <Section title="What This Is About" icon={<Compass className="w-4 h-4 text-sky-500" />}>
+              <ul className="space-y-2.5 text-xs">
+                {editorialItems.map((item, idx) => (
+                  <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 mt-1.5 shrink-0" />
+                    <span>
+                      <strong className="text-[#2D2A26] dark:text-[#EDE8E1]">{item.label}:</strong>{" "}
+                      <span className="text-[#5C554E] dark:text-[#D6CEC3]">{item.text}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          {/* 7. Claim vs Verdict vs Evidence Matrix (a media check has no claim and no verdict) */}
+          {!mediaCheck && (
+          <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <Matrix title={fromMediaClaims ? "The Target Claim (the top claim)" : "The Target Claim"}>{matrixTarget}</Matrix>
+              <Matrix title={isFallback ? "The Verdict" : "The Model's Verdict"}>
+                <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
+                  {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
+                </strong>{" "}
+                <CitedText text={ov.takeaway} citations={citations} />
+              </Matrix>
+              <Matrix title="What Is Confirmed">
+                <CitedText text={ov.what_is_confirmed || NOT_PROVIDED} citations={citations} />
+              </Matrix>
+            </div>
+          </Section>
+          )}
+
+          {/* 8. Context, Limitations & Significance */}
+          {cls && (cls.context || cls.limitations || cls.significance) && (
+            <Section title="Context, Limitations &amp; Significance" icon={<Info className="w-4 h-4 text-amber-500" />}>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                {cls.context && (
+                  <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={<CitedText text={cls.context} citations={citations} />} />
+                )}
+                {cls.limitations && (
+                  <InfoBox label="Limitations" color="text-amber-600 dark:text-amber-400" value={<CitedText text={cls.limitations} citations={citations} />} />
+                )}
+                {cls.significance && (
+                  <InfoBox label="Significance" color="text-emerald-600 dark:text-emerald-400" value={<CitedText text={cls.significance} citations={citations} />} />
+                )}
+              </div>
+            </Section>
+          )}
+
+          {/* Per-source stance, rendered only when the model returned one */}
+          <SourceStanceMatrix result={result} />
+
+          {/* 12. Chronological Event Milestones (if the model returned any) */}
+          {milestones.length > 0 && (
+            <Section title="Chronological Event Milestones" icon={<Clock className="w-4 h-4 text-amber-500" />}>
+              <ul className="space-y-2 text-xs">
+                {milestones.map((m, idx) => (
+                  <li key={idx} className="flex items-start gap-2.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 mt-1.5 shrink-0" />
+                    <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                      {typeof m === "string" ? m : `${m.date}${m.status ? ` (${m.status})` : ""}: ${m.milestone}`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+        </DetailsSection>
       )}
 
-      {/* 6. What This Is About (Editorial Context) */}
-      {editorialItems.length > 0 && (
-        <Section title="What This Is About" icon={<Compass className="w-4 h-4 text-sky-500" />}>
-          <ul className="space-y-2.5 text-xs">
-            {editorialItems.map((item, idx) => (
-              <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 mt-1.5 shrink-0" />
-                <span>
-                  <strong className="text-[#2D2A26] dark:text-[#EDE8E1]">{item.label}:</strong>{" "}
-                  <span className="text-[#5C554E] dark:text-[#D6CEC3]">{item.text}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
+      {hasSourcesSection && (
+        <DetailsSection
+          id={SECTION_IDS.sources}
+          title="Sources and fact-checks"
+          summary={sourcesSectionSummary}
+          icon={<Link2 className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+          {...sectionProps(SECTION_IDS.sources)}
+        >
+          {/* 11. Sources: each one labelled as found by search in this request or added by the model */}
+          {/* Why no web search ran, when it was skipped on purpose or the month's limit is used up */}
+          {sources.length === 0 && (result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached") && (
+            <Section title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
+              <p className="text-xs leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">
+                {result.grounding.status === "skipped_opinion"
+                  ? "No web search ran: the post's text is only an opinion, and it has no video claims to check, so there was nothing to look up."
+                  : "Search limit is used up this month, so no web search ran."}
+              </p>
+            </Section>
+          )}
+
+          {sources.length > 0 && (
+            <div id="section-sources">
+              <Section flow title="Sources" icon={<Link2 className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}>
+                <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                  {retrievedCount} found by search.{" "}
+                  {modelAddedCount === 0
+                    ? "The model added no sources of its own."
+                    : `The model added ${modelAddedCount} source${modelAddedCount === 1 ? "" : "s"} of its own; ${
+                        modelAddedCount === 1 ? "its link was" : "their links were"
+                      } not opened or checked.`}
+                </p>
+                <div className="print-flow divide-y divide-[#E6E1DA] dark:divide-[#2C2824] border border-[#E6E1DA] dark:border-[#2C2824] rounded-xl bg-white dark:bg-[#1E1B18] overflow-hidden">
+                  {sources.map((src, i) => {
+                    const isRetrieved = src.origin === "retrieved";
+                    const heading = src.title || src.publisher || src.domain || "Untitled source";
+                    const snippet = cleanSnippet(src.snippet);
+                    const publisher = src.publisher || src.domain;
+                    return (
+                      <div key={i} className="p-4 space-y-2 text-xs">
+                        <div className="flex items-start gap-3">
+                          {src.preview_image && (
+                            <figure className="shrink-0 w-20 sm:w-32 space-y-0.5">
+                              <img
+                                src={src.preview_image}
+                                alt={`Preview image of the article on ${publisher || "its site"}`}
+                                className="w-full max-h-28 object-cover rounded-sm border border-[#E6E1DA] dark:border-[#2C2824] bg-[#F4F1EC] dark:bg-neutral-800"
+                              />
+                              <figcaption className="text-[9px] leading-tight text-[#7D756D] dark:text-neutral-400 break-words">
+                                Image from {publisher || "the article's page"}
+                              </figcaption>
+                            </figure>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {citationBadge(src.url)}
+                              {sourceTypeChip(src.source_type)}
+                            </div>
+                            {src.url ? (
+                              <a
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#3E664C] dark:text-emerald-400 hover:underline break-words"
+                              >
+                                {heading}
+                                <ExternalLink className="w-3 h-3 inline ml-1 align-[-1px]" />
+                              </a>
+                            ) : (
+                              <span className="block font-semibold text-[13px] sm:text-sm leading-snug text-[#2D2A26] dark:text-[#EDE8E1] break-words">{heading}</span>
+                            )}
+                            <p className="text-[11px] text-[#5C554E] dark:text-[#D6CEC3]">
+                              {publisher || "Publisher not given"}
+                              {" · "}
+                              {src.date ? (/^\d{4}-\d{2}-\d{2}/.test(src.date) ? src.date.slice(0, 10) : src.date) : "Date not given"}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                                  isRetrieved
+                                    ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+                                    : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                                }`}
+                                title={
+                                  isRetrieved
+                                    ? "Returned by a search or fact-check API for this request"
+                                    : "Named by the model, not found by search. The link was not opened or checked."
+                                }
+                              >
+                                {isRetrieved
+                                  ? `found by ${src.retrieved_via ? retrievedViaLabel[src.retrieved_via] || src.retrieved_via : "search"}`
+                                  : "added by the model, link not checked"}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#7D756D] font-mono">
+                              {src.role && <span>Role (model): {src.role}</span>}
+                              {src.relevance !== undefined && src.relevance !== null && src.relevance !== "" && (
+                                <span>Relevance (model): {String(src.relevance)}</span>
+                              )}
+                              {src.stance && <span>Stance (model): {src.stance}</span>}
+                              {!src.url && <span>No link given</span>}
+                            </div>
+                          </div>
+                        </div>
+                        {snippet && <SourceSnippet key={snippet} text={snippet} claimTexts={[submittedText, ov.scope]} />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Section>
+            </div>
+          )}
+
+          {/* 10. Published fact-checks from Google's Fact Check Tools API. Entries are listed exactly
+              as the API returned them. Those the answering model judged to review this claim come
+              first; keyword matches about other claims are listed separately. */}
+          {factCheckLookup && (
+            <div id="section-fact-checks" className="space-y-6">
+              <Section
+                title="Published fact-checks"
+                flow
+                icon={<BadgeCheck className="w-4 h-4 text-[#3E664C] dark:text-emerald-400" />}
+              >
+                {matchingFactChecks.length > 0 ? (
+                  <>
+                    <p className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                      {matchingFactChecks.length} published fact-check{matchingFactChecks.length === 1 ? "" : "s"} returned
+                      by Google&apos;s Fact Check Tools API for this request that the answering model judged to review
+                      this claim.
+                    </p>
+                    {renderFactCheckList(matchingFactChecks)}
+                  </>
+                ) : (
+                  <p className="text-xs text-[#5C554E] dark:text-[#D6CEC3] leading-relaxed">
+                    {factCheckLookup.status === "found" || factCheckLookup.status === "none_found"
+                      ? "No published fact-check found for this claim"
+                      : factCheckLookup.status === "not_configured"
+                      ? "Fact Check API not configured"
+                      : factCheckLookup.status === "skipped_no_claim_text" && claimLookups
+                      ? `No lookup for the post as a whole, which had no text; each of the ${claimMediaNoun(result.video_speech?.from)}'s claims was looked up on its own: ${describeClaimLookups(claimLookups, claimMediaNoun(result.video_speech?.from))}, shown with each claim.`
+                      : factCheckLookup.status === "skipped_no_claim_text" && unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
+                      ? unlookedClaimsText(result.video_speech?.claims, claimMediaNoun(result.video_speech?.from))
+                      : factCheckLookup.status === "skipped_no_claim_text"
+                      ? "Not searched: this request had no claim text or post text to look up."
+                      : factCheckLookup.status === "error"
+                      ? `The Fact Check API request failed, so it is not known whether a published fact-check exists${
+                          factCheckLookup.error ? ` (${factCheckLookup.error})` : ""
+                        }.`
+                      : "The fact-check lookup did not run for this request."}
+                  </p>
+                )}
+              </Section>
+
+              {otherFactChecks.length > 0 && (
+                <Section
+                  title="Other fact-checks found (may be about a different claim)"
+                  flow
+                  icon={<BadgeCheck className="w-4 h-4 text-[#7D756D]" />}
+                >
+                  {otherFactChecksLines(otherFactChecks, factChecksWereJudged).map((line, i) => (
+                    <p key={i} className="text-[11px] text-[#7D756D] dark:text-[#9E9589] leading-relaxed">
+                      {line}
+                    </p>
+                  ))}
+                  {renderFactCheckList(otherFactChecks)}
+                </Section>
+              )}
+            </div>
+          )}
+        </DetailsSection>
       )}
 
-      {/* 7. Claim vs Verdict vs Evidence Matrix (a media check has no claim and no verdict) */}
-      {!mediaCheck && (
-      <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <Matrix title={fromMediaClaims ? "The Target Claim (the top claim)" : "The Target Claim"}>{matrixTarget}</Matrix>
-          <Matrix title={isFallback ? "The Verdict" : "The Model's Verdict"}>
-            <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
-              {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
-            </strong>{" "}
-            <CitedText text={ov.takeaway} citations={citations} />
-          </Matrix>
-          <Matrix title="What Is Confirmed">
-            <CitedText text={ov.what_is_confirmed || NOT_PROVIDED} citations={citations} />
-          </Matrix>
-        </div>
-      </Section>
-      )}
-
-      {/* 8. Context, Limitations & Significance */}
-      {cls && (cls.context || cls.limitations || cls.significance) && (
-        <Section title="Context, Limitations &amp; Significance" icon={<Info className="w-4 h-4 text-amber-500" />}>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            {cls.context && (
-              <InfoBox label="Context" color="text-sky-600 dark:text-sky-400" value={<CitedText text={cls.context} citations={citations} />} />
-            )}
-            {cls.limitations && (
-              <InfoBox label="Limitations" color="text-amber-600 dark:text-amber-400" value={<CitedText text={cls.limitations} citations={citations} />} />
-            )}
-            {cls.significance && (
-              <InfoBox label="Significance" color="text-emerald-600 dark:text-emerald-400" value={<CitedText text={cls.significance} citations={citations} />} />
-            )}
-          </div>
-        </Section>
-      )}
-
-      {/* Per-source stance, rendered only when the model returned one */}
-      <SourceStanceMatrix result={result} />
-
-      {/* 9. Atomic Claims Decomposition, after the model's write-up when the video made claims */}
-      {videoClaims.length > 0 && !atomicRepeatsCards && atomicClaimsSection}
-
-      {/* 12. Chronological Event Milestones (if the model returned any) */}
-      {milestones.length > 0 && (
-        <Section title="Chronological Event Milestones" icon={<Clock className="w-4 h-4 text-amber-500" />}>
-          <ul className="space-y-2 text-xs">
-            {milestones.map((m, idx) => (
-              <li key={idx} className="flex items-start gap-2.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 mt-1.5 shrink-0" />
-                <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                  {typeof m === "string" ? m : `${m.date}${m.status ? ` (${m.status})` : ""}: ${m.milestone}`}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {/* "How this was checked", collapsed: the pipeline, the model's own scores, and the file
-          facts and sensor readings, after what a reader comes for */}
-      <HowChecked parts={howCheckedParts}>
+      {/* How this was checked: the pipeline, the model's own scores, and the file facts and sensor readings */}
+      <DetailsSection
+        id={SECTION_IDS.how}
+        title="How this was checked"
+        summary={`${howCheckedListed.charAt(0).toUpperCase()}${howCheckedListed.slice(1)}.`}
+        icon={<Compass className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
+        {...sectionProps(SECTION_IDS.how)}
+      >
         {/* 2. Pipeline overview card with the node graph */}
         <div className="rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] p-6 shadow-xs space-y-3">
           <div className="flex items-center justify-between border-b border-[#F4F1EC] dark:border-[#282420] pb-3">
@@ -1691,7 +1785,7 @@ Takeaway: ${ov.takeaway}`;
           <ForensicMediaVisualizer result={result} />
         )}
 
-      </HowChecked>
+      </DetailsSection>
 
       {/* 14. Footer: engine and request ID */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#7D756D] dark:text-[#9E9589] font-mono px-2 pt-2 pb-10 print:pb-0">
@@ -1723,48 +1817,10 @@ export const VerdictReport: React.FC<VerdictReportProps> = ({ result }) =>
     <PostUnavailable result={result} />
   ) : (
     <VideoSeekProvider>
-      <VerdictReportBody result={result} />
+      {/* Keyed by the result, so another result opens with its details closed */}
+      <VerdictReportBody key={result.fingerprint} result={result} />
     </VideoSeekProvider>
   );
-
-/**
- * "How this was checked": the parts of the report about the method rather than the claims,
- * collapsed so a reader reaches the claims and sources first. It opens while the page is
- * printed, so a printed report still holds all of it, and closes again after unless it was open.
- */
-function HowChecked({ parts, children }: { parts: string[]; children: React.ReactNode }) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    let wasOpen = false;
-    const before = () => {
-      if (!ref.current) return;
-      wasOpen = ref.current.open;
-      ref.current.open = true;
-    };
-    const after = () => {
-      if (ref.current) ref.current.open = wasOpen;
-    };
-    window.addEventListener("beforeprint", before);
-    window.addEventListener("afterprint", after);
-    return () => {
-      window.removeEventListener("beforeprint", before);
-      window.removeEventListener("afterprint", after);
-    };
-  }, []);
-  const listed = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
-  return (
-    <details ref={ref} id="how-this-was-checked" className="group rounded-xl border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#151311]">
-      <summary className="print-keep cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden px-5 py-4 flex items-center justify-between gap-3 rounded-xl hover:bg-[#F4F1EC] dark:hover:bg-[#1E1B18] focus:outline-2 focus:outline-offset-1 focus:outline-[#3E664C] dark:focus:outline-emerald-400">
-        <span className="min-w-0 space-y-0.5">
-          <span className="block text-xs font-semibold uppercase tracking-wider text-[#2D2A26] dark:text-[#EDE8E1]">How this was checked</span>
-          <span className="block text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">{listed.charAt(0).toUpperCase() + listed.slice(1)}.</span>
-        </span>
-        <ChevronDown className="no-print w-4 h-4 shrink-0 text-[#7D756D] transition-transform group-open:rotate-180" aria-hidden="true" />
-      </summary>
-      <div className="px-3 sm:px-5 pb-5 space-y-6">{children}</div>
-    </details>
-  );
-}
 
 // A section holding a long list sets flow, so in print it may run across pages
 function Section({

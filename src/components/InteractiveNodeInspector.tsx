@@ -1,4 +1,5 @@
 import React from "react";
+import { openSection } from "./ReportDetails";
 import { X, ArrowRight } from "lucide-react";
 import { VerificationResult } from "../types/verification";
 import { OPINION_NOTE, claimMediaNoun, hidesClaimConfidence, isOpinionResult } from "../lib/mediaFacts";
@@ -324,12 +325,8 @@ export const InteractiveNodeInspector: React.FC<NodeInspectorProps> = ({
   const activeInfo = pipelineNodeDetails(result)[selectedNode];
 
   const handleScrollToSection = () => {
-    if (activeInfo.targetSectionId) {
-      const el = document.getElementById(activeInfo.targetSectionId);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth" });
-      }
-    }
+    // The section may sit in a closed part of the report's details, which is opened first
+    if (activeInfo.targetSectionId) openSection(activeInfo.targetSectionId, "smooth");
   };
 
   return (
