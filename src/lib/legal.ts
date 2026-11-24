@@ -2,4 +2,4 @@
 export const CONTACT_EMAIL = "itruthweaver@gmail.com";
 
 // Date shown at the top of the privacy policy and the terms. Change it with their text.
-export const LEGAL_LAST_UPDATED = "23 November 2026";
+export const LEGAL_LAST_UPDATED = "24 November 2026";

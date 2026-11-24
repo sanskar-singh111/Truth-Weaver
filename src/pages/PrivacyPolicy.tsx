@@ -19,12 +19,13 @@ const PROVIDERS: Provider[] = [
     sent: [
       <>
         To rate the claim: your claim text, the text read from your link, the sources and fact-checks found for it,
-        the detector readings, and any file you upload. For a linked post, its first image (scaled down when it is
-        larger than 1536 pixels).
+        the detector readings, and any file you upload. For a linked post, up to its first three images (each scaled
+        down when it is larger than 1536 pixels).
       </>,
       <>
         To note what a picture shows, for the search (a headline, names, dates, the kind of place and other readable
-        text): a linked post&apos;s image, up to four frames from its video, or a YouTube video&apos;s public thumbnail;
+        text): up to three of a linked post&apos;s images (or, for an X post with none, the first image of the post
+        it quotes), up to four frames from its video, or a YouTube or TikTok video&apos;s public thumbnail;
         for a video whose speech is checked, up to five more frames, each cut where a claim is made and labelled with
         that line of the transcript; and an image you upload with no claim, whose lines of text it also reads (at most
         40). The model is told not to copy phone numbers, email addresses, street addresses, ID or account numbers or
@@ -150,8 +151,9 @@ const LINK_SERVICES: Provider[] = [
     sent: [
       <>
         A linked post&apos;s address, to FxTwitter, VxTwitter, X&apos;s syndication service and X&apos;s oEmbed
-        service, for its text and media; then its image or video, to read them. We could not find a published privacy
-        policy for FxTwitter or VxTwitter.
+        service, for its text and media; when the post is a reply, the address of the post it replies to, to
+        FxTwitter, for that post&apos;s text; then up to three of its images, or its video, to read them. We could
+        not find a published privacy policy for FxTwitter or VxTwitter.
       </>,
     ],
     policy: { label: "X Privacy Policy", href: "https://x.com/en/privacy" },
@@ -181,13 +183,13 @@ const LINK_SERVICES: Provider[] = [
   {
     name: "TikTok",
     role: "TikTok videos",
-    sent: [<>A linked video&apos;s address, to TikTok&apos;s oEmbed service for its title.</>],
+    sent: [<>A linked video&apos;s address, to TikTok&apos;s oEmbed service for its title; then its public thumbnail, to read it.</>],
     policy: { label: "TikTok Privacy Policy", href: "https://www.tiktok.com/legal/privacy-policy" },
   },
   {
     name: "Reddit",
     role: "Reddit posts",
-    sent: [<>A linked post&apos;s address, to Reddit&apos;s public JSON for the post.</>],
+    sent: [<>A linked post&apos;s address, to Reddit&apos;s public JSON for the post; then up to three of its images, or its video, to read them.</>],
     policy: { label: "Reddit Privacy Policy", href: "https://www.reddit.com/policies/privacy-policy" },
   },
 ];
@@ -252,7 +254,9 @@ export default function PrivacyPolicy() {
 
       <LegalSection title="Services and pages the server fetches from">
         <p>
-          When you submit a link, the server fetches that page itself. It may also fetch the pages of up to two of the
+          When you submit a link, the server fetches that page itself. When the link is to an X post or a Reddit link
+          post, it also opens the first link inside the post (not a link to the same platform or to a profile) to read
+          that page&apos;s headline and text. It may also fetch the pages of up to two of the
           sources a search found, to read what they say about the claim; for a video whose speech is checked, the page
           of each article shown on screen that a search finds; and the preview image a page names (JPEG, PNG or WebP,
           up to 2 MB), which it shrinks and sends inside the result. It downloads a linked video to cut frames and
