@@ -1,12 +1,13 @@
 // What else a social post carries besides its own text, read from the answers the platform
-// readers already get: an X post's quoted post, the post it replies to and its images' alt text
-// (FxTwitter). All of it is content being checked (see server/checkedContent.ts), never a source.
+// readers already get: an X post's quoted post, the post it replies to, its images' alt text and
+// the links in its text (FxTwitter), and a Reddit post's link. All of it is content being checked (see server/checkedContent.ts), never a source.
 //
 // FxTwitter's field names, confirmed on a live call to api.fxtwitter.com/status/<id> and its
 // published OpenAPI description: "quote" (a status of the same shape, absent when the post quotes
 // nothing), "replying_to" (the handle; on its v2 API an object with "screen_name", "status" and
-// "url") and "replying_to_status" (the parent's ID, null when the post is not a reply) and
-// "media.photos[].altText".
+// "url") and "replying_to_status" (the parent's ID, null when the post is not a reply),
+// "media.photos[].altText", and "raw_text.facets[]" with "type": "url" and the full address in
+// "replacement".
 
 export interface XQuotedPost {
   text: string;
@@ -48,4 +49,87 @@ export function xAltTexts(tweet: any): string[] {
   const photos = Array.isArray(tweet?.media?.photos) ? tweet.media.photos : [];
   const texts = photos.map((p: any) => str(p?.altText) ?? str(p?.alt_text)).filter((t: string | null): t is string => t !== null);
   return [...new Set<string>(texts)];
+}
+
+// Hosts of a platform's own pages, by the platform's name as the readers give it
+const PLATFORM_HOSTS: Record<string, string[]> = {
+  "X (Twitter)": ["x.com", "twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com", "fixupx.com", "pic.twitter.com", "pic.x.com"],
+  Reddit: ["reddit.com", "redd.it", "redditmedia.com"],
+};
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+const onHosts = (host: string, hosts: string[]) => hosts.some((h) => host === h || host.endsWith(`.${h}`));
+
+// Sites whose one-segment addresses ("instagram.com/name") are accounts, and the paths that are
+// accounts anywhere ("/@name", "/user/name", "/in/name", "/channel/...")
+const PROFILE_SITES = ["instagram.com", "facebook.com", "threads.net", "threads.com", "t.me", "linkedin.com", "youtube.com", "tiktok.com", "bsky.app", "x.com", "twitter.com"];
+const PROFILE_PATH = /^\/(@[^/]+|user\/[^/]+|u\/[^/]+|in\/[^/]+|channel\/[^/]+|c\/[^/]+|profile\/[^/]+)\/?$/i;
+
+/** Whether a link is an account's profile page rather than a post or an article */
+export function isProfileLink(link: string): boolean {
+  try {
+    const u = new URL(link);
+    const host = u.hostname.toLowerCase().replace(/^(www|m)\./, "");
+    if (PROFILE_PATH.test(u.pathname)) return true;
+    return onHosts(host, PROFILE_SITES) && /^\/[^/]+\/?$/.test(u.pathname) && !/^\/(watch|shorts|p|reel|status|video)\b/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a link in a post may be opened as the page it links to: an http(s) address that is not
+ * the post itself, a profile (see isProfileLink), or one of the same platform's own pages (an X link to x.com, a
+ * Reddit link to reddit.com). `postUrl` is the post's own address.
+ */
+export function isOpenableLink(link: string, platform: string, postUrl: string): boolean {
+  if (!/^https?:\/\//i.test(link)) return false;
+  const host = hostOf(link);
+  if (!host) return false;
+  if (onHosts(host, PLATFORM_HOSTS[platform] ?? []) || isProfileLink(link)) return false;
+  // A link to the post itself
+  const strip = (u: string) => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+  return strip(link) !== strip(postUrl);
+}
+
+/** The first link in an FxTwitter status that may be opened (see isOpenableLink), or null */
+export function xFirstLink(tweet: any, postUrl: string): string | null {
+  const facets = Array.isArray(tweet?.raw_text?.facets) ? tweet.raw_text.facets : [];
+  const fromFacets = facets
+    .filter((f: any) => f?.type === "url")
+    .map((f: any) => str(f.replacement) ?? str(f.original))
+    .filter((u: string | null): u is string => u !== null);
+  const fromText = [...String(tweet?.text ?? "").matchAll(/https?:\/\/[^\s"'<>]+/gi)].map((m) => m[0].replace(/[).,;!?]+$/, ""));
+  return [...fromFacets, ...fromText].find((link) => isOpenableLink(link, "X (Twitter)", postUrl)) ?? null;
+}
+
+// ------------------------------------------------------------------------------
+// Reddit
+// ------------------------------------------------------------------------------
+
+// A Reddit post's address is its media when it is an image or video file, or on Reddit's own
+// image and video hosts; anything else is a page it links to
+const MEDIA_FILE = /\.(jpe?g|png|webp|gif|gifv|mp4|webm|mov)(\?.*)?$/i;
+const MEDIA_HOSTS = ["i.redd.it", "v.redd.it", "i.imgur.com", "preview.redd.it"];
+
+/** Whether a Reddit post's "url" is its own media (and so may go to the media checks) */
+export function isRedditMediaUrl(url: unknown): boolean {
+  const value = str(url);
+  if (!value || !/^https?:\/\//i.test(value)) return false;
+  const host = hostOf(value);
+  return Boolean(host && (onHosts(host, MEDIA_HOSTS) || MEDIA_FILE.test(value)));
+}
+
+/** The page a Reddit link post links to, or null for a text, media or Reddit-internal post */
+export function redditLinkedPage(post: any, postUrl: string): string | null {
+  const url = str(post?.url_overridden_by_dest) ?? str(post?.url);
+  if (!url || isRedditMediaUrl(url) || post?.is_self === true || post?.is_gallery === true) return null;
+  return isOpenableLink(url, "Reddit", postUrl) ? url : null;
 }

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { xAltTexts, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
+import { isOpenableLink, isProfileLink, isRedditMediaUrl, redditLinkedPage, xAltTexts, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
 
 // FxTwitter's answer for a post, in the shape its API gives
 const tweet = (extra: Record<string, unknown> = {}) => ({
@@ -53,4 +53,47 @@ test("alt text is read from each photo, in order, without empty ones or repeats"
   const withAlt = tweet({ media: { photos: [{ url: "a", altText: "A bridge at dusk" }, { url: "b", altText: "" }, { url: "c" }, { url: "d", altText: "A bridge at dusk" }, { url: "e", alt_text: "The crowd" }] } });
   assert.deepEqual(xAltTexts(withAlt), ["A bridge at dusk", "The crowd"]);
   assert.deepEqual(xAltTexts(tweet()), []);
+});
+
+const POST_URL = "https://x.com/someone/status/1800000000000000001";
+
+test("an X post's first link is taken from its facets, else its text, skipping its own platform, profiles and itself", () => {
+  const facets = (...urls: string[]) => ({ raw_text: { text: "", facets: urls.map((u) => ({ type: "url", indices: [0, 1], original: "https://t.co/x", replacement: u })) } });
+  assert.equal(xFirstLink(tweet(facets("https://x.com/other/status/1", "https://news.example.test/story-about-the-bridge")), POST_URL), "https://news.example.test/story-about-the-bridge");
+  assert.equal(xFirstLink(tweet({ text: "Read: https://news.example.test/a-story." }), POST_URL), "https://news.example.test/a-story");
+  // Its own platform's pages, a short link to it, a profile elsewhere, or nothing at all
+  assert.equal(xFirstLink(tweet(facets("https://twitter.com/someone", "https://t.co/abc", "https://www.instagram.com/someone/")), POST_URL), null);
+  assert.equal(xFirstLink(tweet(), POST_URL), null);
+  // A mention facet is no link
+  assert.equal(xFirstLink(tweet({ raw_text: { facets: [{ type: "mention", replacement: "https://news.example.test/x" }] } }), POST_URL), null);
+});
+
+test("profiles are told from posts and articles", () => {
+  for (const profile of ["https://www.youtube.com/@channelname", "https://instagram.com/name/", "https://www.facebook.com/somepage", "https://t.me/somechannel", "https://www.linkedin.com/in/someone", "https://www.reddit.com/user/someone"]) {
+    assert.ok(isProfileLink(profile), profile);
+  }
+  for (const page of ["https://www.youtube.com/watch?v=abcdefghijk", "https://www.instagram.com/p/AbC123/", "https://news.example.test/2026/03/14/story", "https://example.test/about"]) {
+    assert.ok(!isProfileLink(page), page);
+  }
+  assert.ok(!isOpenableLink("mailto:a@b.test", "X (Twitter)", POST_URL));
+  assert.ok(!isOpenableLink(`${POST_URL}?s=20`, "Other", POST_URL));
+});
+
+const REDDIT_POST_URL = "https://www.reddit.com/r/news/comments/abc123/a_title/";
+
+test("a Reddit link post's article is a page it links to, never media; its image and video links are media", () => {
+  const linkPost = { url: "https://news.example.test/2026/03/14/story", is_self: false };
+  assert.equal(redditLinkedPage(linkPost, REDDIT_POST_URL), "https://news.example.test/2026/03/14/story");
+  assert.equal(isRedditMediaUrl(linkPost.url), false);
+  for (const media of ["https://i.redd.it/abc.jpg", "https://v.redd.it/xyz", "https://i.imgur.com/abc.png", "https://cdn.example.test/clip.mp4"]) {
+    assert.ok(isRedditMediaUrl(media), media);
+    assert.equal(redditLinkedPage({ url: media }, REDDIT_POST_URL), null);
+  }
+  // A text post, a gallery, a link to Reddit itself, or the post's own address
+  assert.equal(redditLinkedPage({ url: REDDIT_POST_URL, is_self: true }, REDDIT_POST_URL), null);
+  assert.equal(redditLinkedPage({ url: "https://www.reddit.com/gallery/abc123", is_gallery: true }, REDDIT_POST_URL), null);
+  assert.equal(redditLinkedPage({ url: "https://www.reddit.com/r/other/comments/zzz/x/" }, REDDIT_POST_URL), null);
+  // The destination Reddit gives for a crosspost-style link wins
+  assert.equal(redditLinkedPage({ url: "https://www.reddit.com/r/x/comments/1/", url_overridden_by_dest: "https://news.example.test/other" }, REDDIT_POST_URL), "https://news.example.test/other");
+  assert.equal(isRedditMediaUrl(undefined), false);
 });

@@ -80,7 +80,7 @@ import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./ser
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
 import { articleBody } from "./server/articleBody";
-import { xAltTexts, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
+import { isRedditMediaUrl, redditLinkedPage, xAltTexts, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -575,6 +575,25 @@ async function fetchYouTubeWatchPage(videoId: string): Promise<string | null> {
 }
 const YOUTUBE_WATCH_PAGE_TIMEOUT_MS = 5_000;
 
+// The page a post links to, read through the same page reader as a source's page (and the eval
+// tape): its headline, description and main text (see server/articleBody.ts), as content being
+// checked. null when it cannot be read or says nothing.
+const LINKED_PAGE_TIMEOUT_MS = 5_000;
+async function readLinkedPage(url: string): Promise<CheckedContentItem | null> {
+  const page = await readPageHtml(url, LINKED_PAGE_TIMEOUT_MS);
+  if ("error" in page) {
+    console.warn(`[Unfurl] The linked page ${url} could not be read: ${page.error}.`);
+    return null;
+  }
+  const meta = readMetaTags(page.html);
+  const headline = extractPageHeadline(page.html, meta);
+  const description = meta.get("og:description") || meta.get("description") || meta.get("twitter:description") || "";
+  const body = articleBody(page.html);
+  const parts = [headline, description && !body?.startsWith(description) ? description : null, body].filter((p): p is string => Boolean(p && p.trim()));
+  console.log(`[Unfurl] Linked page ${url}: headline ${headline ? "read" : "none"}, description ${description ? "read" : "none"}, body ${body ? `${body.length} chars` : "none"}.`);
+  return parts.length > 0 ? { kind: "linked_page", text: parts.join(" — "), url } : null;
+}
+
 // The post an X post replies to, read with one FxTwitter call; null when it cannot be read
 const X_REPLY_PARENT_TIMEOUT_MS = 5_000;
 async function readXReplyParent(id: string): Promise<{ text: string; author: string | null; url: string | null } | null> {
@@ -720,13 +739,17 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
               const quoted = xQuotedPost(tweet);
               if (quoted) checkedExtras.push({ kind: "quoted_post", text: quoted.text, author: quoted.author, url: quoted.url });
               const parentId = xReplyParentId(tweet);
-              const parent = parentId ? await readXReplyParent(parentId) : null;
+              // The first link in its text that is not the post, a profile or X itself, read as a page
+              const link = xFirstLink(tweet, tweet.url || cleanUrl);
+              const [parent, linked] = await Promise.all([parentId ? readXReplyParent(parentId) : Promise.resolve(null), link ? readLinkedPage(link) : Promise.resolve(null)]);
               if (parent) checkedExtras.push({ kind: "reply_parent", text: parent.text, author: parent.author, url: parent.url ?? `https://x.com/i/status/${parentId}` });
+              if (linked) checkedExtras.push(linked);
               const altTexts = xAltTexts(tweet);
               if (altTexts.length > 0) checkedExtras.push({ kind: "alt_text", text: altTexts.join(" | ") });
               console.log(
                 `[Unfurl] X post extras: quoted post ${quoted ? `by ${quoted.author ?? "an author not given"}` : "none"}; ` +
-                  `replies to ${parentId ? (parent ? `${parent.author ?? "a post"} (read)` : `post ${parentId} (not read)`) : "nothing"}; alt text on ${altTexts.length} image(s).`
+                  `replies to ${parentId ? (parent ? `${parent.author ?? "a post"} (read)` : `post ${parentId} (not read)`) : "nothing"}; alt text on ${altTexts.length} image(s); ` +
+                  `links to ${link ? `${link} (${linked ? "read" : "not read"})` : "no page"}.`
               );
               // The quoted post's first photo goes to the visual notes when this post has no media of its own
               const notesImage = mediaList.length === 0 && quoted?.imageUrl ? { url: quoted.imageUrl, label: "The image of the post it quotes (not this post's own media):", note: "the image of the post it quotes" } : undefined;
@@ -991,13 +1014,17 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           const content = selftext ? `${title} - ${selftext}` : title;
           const isRedditVid = Boolean(post.is_video || post.media?.reddit_video);
           const rVidUrl = post.media?.reddit_video?.fallback_url || (post.url?.match(/\.(mp4|webm)/i) ? post.url : undefined);
+          // A link post's page is read as content being checked; its address is never media
+          const linkUrl = redditLinkedPage(post, cleanUrl);
+          const linked = linkUrl ? await readLinkedPage(linkUrl) : null;
+          if (linkUrl) console.log(`[Unfurl] Reddit link post: links to ${linkUrl} (${linked ? "read" : "not read"}).`);
           return {
             isSocialOrWeb: true,
             platform: "Reddit",
             authorName: post.author ? `u/${post.author}` : "Reddit User",
             authorHandle: post.subreddit ? `r/${post.subreddit}` : undefined,
             verbatimContent: content.trim(),
-            mediaUrls: post.url && !post.url.includes("reddit.com") ? [post.url] : [],
+            mediaUrls: isRedditMediaUrl(post.url) ? [post.url] : [],
             postImageUrl:
               !isRedditVid && typeof post.url === "string" && /^https:\/\/i\.redd\.it\/[^?#]+\.(jpe?g|png|webp)$/i.test(post.url) ? post.url : undefined,
             isVideo: isRedditVid,
@@ -1005,6 +1032,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             videoThumbnail: post.thumbnail && post.thumbnail.startsWith("http") ? post.thumbnail : undefined,
             canonicalUrl: cleanUrl,
             extractedSearchQuery: `${title.slice(0, 140)}`,
+            checkedExtras: linked ? [linked] : undefined,
           };
         }
       } else {
