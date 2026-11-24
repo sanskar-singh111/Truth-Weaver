@@ -1,4 +1,4 @@
-// Tests for the backup tiers' part-by-part check of a Supported claim. Run with: npm test
+// Tests for the backup tiers' part-by-part check of a Supported, Contradicted or Misleading claim. Run with: npm test
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,9 @@ import {
   prepareCheck,
   quoteInSource,
   readVerifyAnswer,
-  supportedClaims,
+  checkedClaims,
+  backupNotice,
+  overallFailure,
   verifyInput,
   verifyModelOrder,
   type QuotedPart,
@@ -162,8 +164,8 @@ test("the verify input has the claims and the numbered sources, cut to fit its t
   assert.ok(small);
   assert.equal(small!.cutTo, null);
   assert.equal(small!.sources, 2);
-  assert.match(small!.input, /^CLAIMS:\n\[overall\] "The Dunmore council/);
-  assert.match(small!.input, /\[V1\] "A video claim"/);
+  assert.match(small!.input, /^CLAIMS:\n\[overall\] rated Supported: "The Dunmore council/);
+  assert.match(small!.input, /\[V1\] rated Supported: "A video claim"/);
   assert.match(small!.input, new RegExp(`\\[1\\] Example News: ${SOURCE_1.slice(0, 30)}`));
   assert.match(small!.input, new RegExp(`\\[2\\] ${SOURCE_2.slice(0, 30)}`));
   assert.doesNotMatch(small!.input, /Empty/);
@@ -186,6 +188,7 @@ test("the verify instruction asks for parts in the claim's language and exact qu
   assert.match(VERIFY_INSTRUCTION, /up to 3 quotes, each copied exactly from one numbered source, unchanged and in the source's language/);
   assert.match(VERIFY_INSTRUCTION, /at most 25/);
   assert.match(VERIFY_INSTRUCTION, /"states": "yes" \| "no"/);
+  assert.match(VERIFY_INSTRUCTION, /"shows": "states" \| "contradicts" \| "context"/);
 });
 
 test("the Supported claims of an answer are found, and the failed ones made Unverified with the notice", () => {
@@ -197,19 +200,19 @@ test("the Supported claims of an answer are found, and the failed ones made Unve
     ],
     video_claims: [{ claim_id: "v1", verdict: "Supported" }],
   };
-  const found = supportedClaims(parsed, CLAIM, (id) => (id === "V1" ? "A video claim" : null));
+  const found = checkedClaims(parsed, CLAIM, (id) => (id === "V1" ? "A video claim" : null));
   assert.deepEqual(found.map((c) => c.id), ["overall", "c1", "V1"]);
   applyToAnswer(parsed, { tier: "t", model: "m", verifier: null, allOk: false, claims: [
-    { id: "overall", text: CLAIM, parts: 0, ok: false, why: "x" },
-    { id: "c1", text: "", parts: 1, ok: false, why: "x" },
-    { id: "V1", text: "", parts: 0, ok: true, why: null },
+    { id: "overall", text: CLAIM, verdict: "Supported", parts: 0, ok: false, why: "x" },
+    { id: "c1", text: "", verdict: "Supported", parts: 1, ok: false, why: "x" },
+    { id: "V1", text: "", verdict: "Supported", parts: 0, ok: true, why: null },
   ] });
   assert.equal(parsed.atomic_claims[0].verdict, "Unverified");
   assert.equal(parsed.atomic_claims[0].reasoning, `${BACKUP_PARTS_NOTICE} Reported [1].`);
   assert.equal(parsed.atomic_claims[1].verdict, "Unverified");
   assert.equal(parsed.video_claims[0].verdict, "Supported");
-  // Nothing Supported: nothing to check
-  assert.deepEqual(supportedClaims({ overall_verdict: { verdict_label: "Contradicted" } }, CLAIM, () => null), []);
+  // Nothing Supported, Contradicted or Misleading: nothing to check
+  assert.deepEqual(checkedClaims({ overall_verdict: { verdict_label: "Unverified" } }, CLAIM, () => null), []);
 });
 
 test("a quote is checked on its first 25 words only", () => {
@@ -308,4 +311,146 @@ test("a part is written in the claim's language and its quote stays in the sourc
   assert.equal(check(claimHere, sayNo(parts, 0), answered, textsHere).allOk, false);
   // A part that does not carry the place name in the claim's language does not show it
   assert.equal(check(claimHere, [{ ...parts[0], part: "रिवरटन में बेडरूम में शव मिला" }], answered, textsHere).allOk, false);
+});
+
+// ------------------------------------------------------------------------------
+// Contradicted and Misleading
+// ------------------------------------------------------------------------------
+
+const C_CLAIM = "The Dunmore council approved the Kestrel Bridge for five years.";
+const C_SOURCE_1 = "The Dunmore council approved the Kestrel Bridge on Tuesday.";
+const C_SOURCE_2 = "The approval of the Kestrel Bridge runs for two years, not five years, the council said.";
+const cTexts: Record<number, string> = { 1: C_SOURCE_1, 2: C_SOURCE_2 };
+const cSourceTexts = (n: number) => (cTexts[n] ? [cTexts[n]] : []);
+const contradictedParts: QuotedPart[] = [
+  { claim: "overall", part: "The Dunmore council approved the Kestrel Bridge", source: 1, quote: "The Dunmore council approved the Kestrel Bridge", shows: "states", states: true },
+  { claim: "overall", part: "for five years", source: 2, quote: "runs for two years, not five years", shows: "contradicts", states: true },
+];
+
+test("a backup answer's Contradicted and Misleading claims are checked with their verdicts; video claims only when Supported", () => {
+  const parsed: any = {
+    overall_verdict: { verdict_label: "Misleading" },
+    atomic_claims: [
+      { claim_id: "c1", claim_text: "One thing", verdict: "Contradicted" },
+      { claim_id: "c2", claim_text: "Another thing", verdict: "Misleading" },
+      { claim_id: "c3", claim_text: "A third", verdict: "Unverified" },
+    ],
+    video_claims: [{ claim_id: "V1", verdict: "Contradicted" }, { claim_id: "V2", verdict: "Supported" }],
+  };
+  const found = checkedClaims(parsed, C_CLAIM, (id) => `video claim ${id}`);
+  assert.deepEqual(found.map((c) => `${c.id}:${c.verdict}`), ["overall:Misleading", "c1:Contradicted", "c2:Misleading", "V2:Supported"]);
+});
+
+test("the verify input names each claim's verdict", () => {
+  const built = verifyInput([{ id: "overall", text: C_CLAIM, verdict: "Contradicted" }, { id: "c1", text: "x y" }], [{ n: 1, label: null, text: C_SOURCE_1 }], (t) => Math.ceil(t.length / 4));
+  assert.match(built!.input, /\[overall\] rated Contradicted: "/);
+  assert.match(built!.input, /\[c1\] rated Supported: "/);
+});
+
+test("a Contradicted claim passes when its parts are quoted word for word and one of them is contradicted", () => {
+  const claimsHere = [{ id: "overall", text: C_CLAIM, verdict: "Contradicted" as const }];
+  const ok = finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), answered);
+  assert.equal(ok.allOk, true, ok.claims[0].why ?? "");
+  // Every part merely stated: nothing shows the contradiction
+  const noContradiction = finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts.map((p) => ({ ...p, shows: "states" as const })), cSourceTexts), answered);
+  assert.equal(noContradiction.allOk, false);
+  assert.match(noContradiction.claims[0].why ?? "", /contradict/);
+  // The contradicting quote is not in its source word for word
+  const changed = finishCheck("t", "m", prepareCheck(claimsHere, [contradictedParts[0], { ...contradictedParts[1], quote: "runs for only two years" }], cSourceTexts), answered);
+  assert.equal(changed.allOk, false);
+  // The verifier's no
+  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, sayNo(contradictedParts, 1), cSourceTexts), answered).allOk, false);
+  // An element of the claim no part carries (its number)
+  const uncovered = finishCheck("t", "m", prepareCheck(claimsHere, [contradictedParts[0], { ...contradictedParts[1], part: "for that long" }], cSourceTexts), answered);
+  assert.equal(uncovered.allOk, false);
+  assert.match(uncovered.claims[0].why ?? "", /number "5"/);
+  // A failed verify call
+  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), { kind: "failed", why: "timeout", who: null }).allOk, false);
+});
+
+test("a Misleading claim needs a part whose quotes give the context it leaves out", () => {
+  const claimsHere = [{ id: "overall", text: C_CLAIM, verdict: "Misleading" as const }];
+  const withContext = [contradictedParts[0], { ...contradictedParts[1], shows: "context" as const }];
+  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, withContext, cSourceTexts), answered).allOk, true);
+  // Quotes that only state it show no missing context
+  const stated = finishCheck("t", "m", prepareCheck(claimsHere, withContext.map((p) => ({ ...p, shows: "states" as const })), cSourceTexts), answered);
+  assert.equal(stated.allOk, false);
+  assert.match(stated.claims[0].why ?? "", /context/);
+  // A contradiction is not the kind of part a Misleading claim takes
+  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), answered).allOk, false);
+});
+
+test("a contradicting part never shows a Supported claim, and a Supported claim's parts only state", () => {
+  const claimsHere = [{ id: "overall", text: C_CLAIM }];
+  const result = finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), answered);
+  assert.equal(result.allOk, false);
+  // A contradicting part filed under another (Contradicted) claim does not cover a Supported claim's elements
+  const two = [
+    { id: "c1", text: "The Dunmore council approved the Kestrel Bridge", verdict: "Supported" as const },
+    { id: "c2", text: "for five years", verdict: "Contradicted" as const },
+  ];
+  const parts: QuotedPart[] = [{ ...contradictedParts[0], claim: "c1" }, { ...contradictedParts[1], claim: "c2" }];
+  const both = finishCheck("t", "m", prepareCheck(two, parts, cSourceTexts), answered);
+  assert.deepEqual(both.claims.map((c) => c.ok), [true, true]);
+});
+
+test("the verifier's shows is read, and anything it does not name is states", () => {
+  const parts = readVerifyAnswer(
+    JSON.stringify({ claims: [{ claim: "overall", parts: [
+      { part: "a", quotes: [], shows: "contradicts", states: "yes" },
+      { part: "b", quotes: [], shows: "Context", states: "yes" },
+      { part: "c", quotes: [], states: "yes" },
+      { part: "d", quotes: [], shows: "something", states: "no" },
+    ] }] })
+  )!;
+  assert.deepEqual(parts.map((p) => p.shows), ["contradicts", "context", "states", "states"]);
+});
+
+test("for an old post, a source quoted for the claim's verdict must be about the post's time", () => {
+  const claimsHere = [{ id: "overall", text: C_CLAIM, verdict: "Contradicted" as const }];
+  const prepared = prepareCheck(claimsHere, contradictedParts, cSourceTexts);
+  // Only source 2 holds the contradiction: it alone counts for the time
+  const sameAs2 = finishCheck("t", "m", prepared, answered, { postDay: "2025-01-01", sameTime: (n) => n === 2 });
+  assert.equal(sameAs2.allOk, true);
+  const sameAs1 = finishCheck("t", "m", prepared, answered, { postDay: "2025-01-01", sameTime: (n) => n === 1 });
+  assert.equal(sameAs1.allOk, false);
+  assert.match(sameAs1.claims[0].why ?? "", /about the post's time \(2025-01-01\)/);
+  // The same for Supported
+  const supported = finishCheck("t", "m", prepareCheck([{ id: "overall", text: CLAIM }], fullParts, sourceTexts), answered, { postDay: "2025-01-01", sameTime: () => false });
+  assert.equal(supported.allOk, false);
+});
+
+test("a failed claim is made Unverified with the notice for its own verdict, and the overall verdict falls with it", () => {
+  assert.equal(backupNotice("Misleading"), "The backup model's Misleading was not shown, part by part, by a quoted source.");
+  assert.equal(BACKUP_PARTS_NOTICE, backupNotice("Supported"));
+  const parsed: any = {
+    overall_verdict: { verdict_label: "Contradicted" },
+    atomic_claims: [
+      { claim_id: "c1", claim_text: "x", verdict: "Contradicted", reasoning: "Said [2]." },
+      { claim_id: "c2", claim_text: "y", verdict: "Supported" },
+    ],
+  };
+  const result = {
+    tier: "t", model: "m", verifier: "v", allOk: false,
+    claims: [
+      { id: "overall", text: "o", verdict: "Contradicted" as const, parts: 2, ok: true, why: null },
+      { id: "c1", text: "x", verdict: "Contradicted" as const, parts: 1, ok: false, why: "no part's quotes contradict it" },
+      { id: "c2", text: "y", verdict: "Supported" as const, parts: 1, ok: true, why: null },
+    ],
+  };
+  applyToAnswer(parsed, result);
+  assert.equal(parsed.atomic_claims[0].verdict, "Unverified");
+  assert.equal(parsed.atomic_claims[0].reasoning, `${backupNotice("Contradicted")} Said [2].`);
+  assert.equal(parsed.atomic_claims[1].verdict, "Supported");
+  // A Contradicted claim failed: the overall Contradicted falls, with that notice
+  const fall = overallFailure(result, "Contradicted");
+  assert.equal(fall?.notice, backupNotice("Contradicted"));
+  assert.deepEqual(fall?.failed.map((c) => c.id), ["c1"]);
+  // A failed claim of another verdict leaves the overall verdict standing
+  const otherVerdict = { ...result, claims: [result.claims[0], { ...result.claims[2], ok: false, why: "x" }] };
+  assert.equal(overallFailure(otherVerdict, "Contradicted"), null);
+  // The overall claim's own failure always fails it; nothing to check or a verdict not covered leaves it
+  assert.notEqual(overallFailure({ ...result, claims: [{ ...result.claims[0], ok: false, why: "x" }] }, "Contradicted"), null);
+  assert.equal(overallFailure(null, "Contradicted"), null);
+  assert.equal(overallFailure(result, "Unverified"), null);
 });

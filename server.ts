@@ -79,7 +79,7 @@ import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
-import { describeTimeMatch, timeMatchCheck, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
+import { describeTimeMatch, sameTimeAs, timeMatchCheck, timeMatchPostDay, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
 import {
   audioOutputFor,
   describeGroqLimits,
@@ -123,7 +123,6 @@ import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_P
 import { exifDateCheck } from "./server/dateGap";
 import { GROQ_RETRY_MAX_WAIT_MS, groqResetMs, groqRetryWait } from "./server/groqRetry";
 import {
-  BACKUP_PARTS_NOTICE,
   VERIFY_INPUT_MAX_TOKENS,
   VERIFY_INSTRUCTION,
   VERIFY_OUTPUT_MAX_TOKENS,
@@ -131,11 +130,13 @@ import {
   describeCheck,
   finishCheck,
   prepareCheck,
+  checkedClaims,
+  overallFailure,
   readVerifyAnswer,
-  supportedClaims,
   verifyInput,
   verifyModelOrder,
   type BackupCheckResult,
+  type BackupTimeCheck,
   type CheckedClaim,
   type QuotedPart,
   type VerifyOutcome,
@@ -4217,8 +4218,9 @@ interface ResponseExtras {
   // Fact-checkers' pages that search found about a different or earlier event: listed under
   // "Other fact-checks" only
   otherMediaFactChecks?: PublishedFactCheck[];
-  // For a backup tier's answer: whether its Supported claims were shown part by part by quoted
-  // sources (see server/backupCheck.ts); omitted for Gemini, and when nothing was Supported
+  // For a backup tier's answer: whether its Supported, Contradicted and Misleading claims were
+  // shown part by part by quoted sources (see server/backupCheck.ts); omitted for Gemini, and
+  // when nothing had one of those verdicts
   backupCheck?: BackupCheckResult | null;
   isFallback?: boolean;
   fallbackReason?: string;
@@ -4622,15 +4624,15 @@ function formatVerificationResponse(
     }
   }
 
-  // A backup tier's Supported stands only when every Supported claim was shown part by part by a
-  // quoted source, in a verify call to another backup model (see server/backupCheck.ts); the claims that failed
-  // were made Unverified in the answer before it got here
-  const backupCheck = extras.backupCheck ?? null;
-  if (backupCheck && !backupCheck.allOk && reportedVerdict.verdict_label === "Supported") {
-    verdictAdjustment = { original_verdict: "Supported", reason: BACKUP_PARTS_NOTICE };
+  // A backup tier's Supported, Contradicted or Misleading stands only when the overall claim and
+  // every claim given the same verdict were shown part by part by a quoted source, in a verify
+  // call to another backup model (see server/backupCheck.ts); the claims that failed were made
+  // Unverified in the answer before it got here
+  const backupFailure = overallFailure(extras.backupCheck ?? null, reportedVerdict.verdict_label);
+  if (backupFailure) {
+    verdictAdjustment = { original_verdict: verdictAdjustment?.original_verdict ?? backupFailure.verdict, reason: backupFailure.notice };
     reportedVerdict.verdict_label = "Unverified";
-    const failed = backupCheck.claims.filter((c) => !c.ok);
-    console.warn(`[Evidence] Verdict changed from Supported to Unverified: ${failed.map((c) => `${c.id} ${c.why}`).join("; ")}.`);
+    console.warn(`[Evidence] Verdict changed from ${backupFailure.verdict} to Unverified: ${backupFailure.failed.map((c) => `${c.id} ${c.why}`).join("; ")}.`);
   }
 
   // The video's claims (see applyVideoClaimAnswers): each rating under the same evidence rule,
@@ -6048,14 +6050,14 @@ const BACKUP_VERIFY_PREFERRED_MODEL = "openai/gpt-oss-120b";
 const BACKUP_VERIFY_AFTER_PREFERRED_MODEL = "openai/gpt-oss-20b";
 
 /**
- * One verify call for a backup tier's Supported claims (see VERIFY_INSTRUCTION): the claims and
+ * One verify call for a backup tier's checked claims (see VERIFY_INSTRUCTION): the claims and
  * the numbered sources the answer saw go to a Groq model other than the one that answered (see
  * verifyModelOrder), within that model's per-minute token limit. After a 429 it waits once for
  * Groq's reset (as the Groq tier does, see groqRetryWait) and tries again. A second 429, a
  * timeout, an error or an answer that is not the JSON asked for comes back as "failed", and the
  * claims are then not shown.
  */
-async function verifySupportedClaims(
+async function verifyCheckedClaims(
   claims: CheckedClaim[],
   sources: VerifySource[],
   answered: { provider: "groq" | "openrouter"; model: string },
@@ -8368,18 +8370,18 @@ async function verifyClaimCascade(
   const callTimeout = (perCallMs: number, until: number = deadline) => Math.min(perCallMs, until - Date.now());
   const budgetLeft = () => deadline - Date.now();
 
-  // A backup tier's Supported claims, checked part by part (see server/backupCheck.ts): one verify
-  // call to another backup model lists each claim's parts with quotes from the numbered sources
-  // the answer saw, and the code checks them. The claims that fail are made Unverified in the
-  // answer; the overall verdict follows in formatVerificationResponse. null when nothing in the
-  // answer is Supported.
+  // A backup tier's Supported, Contradicted and Misleading claims, checked part by part (see
+  // server/backupCheck.ts): one verify call to another backup model lists each claim's parts with
+  // quotes from the numbered sources the answer saw, and the code checks them. The claims that
+  // fail are made Unverified in the answer; the overall verdict follows in
+  // formatVerificationResponse. null when nothing in the answer has one of those verdicts.
   const checkBackupAnswer = async (
     tier: string,
     answered: { provider: "groq" | "openrouter"; model: string },
     parsed: any,
     given: { given_texts?: Record<number, string>; source_texts?: Record<number, string>; citations: Citation[]; video_claims_rated?: number }
   ): Promise<BackupCheckResult | null> => {
-    const claims = supportedClaims(parsed, cleanClaim, (id) => speechForQuery?.claims.find((c) => c.id === id)?.claim ?? null);
+    const claims = checkedClaims(parsed, cleanClaim, (id) => speechForQuery?.claims.find((c) => c.id === id)?.claim ?? null);
     if (claims.length === 0) return null;
     const sourceTexts = (n: number) => {
       const citation = given.citations.find((c) => c.number === n);
@@ -8387,8 +8389,20 @@ async function verifyClaimCascade(
       return [given.given_texts?.[n], given.source_texts?.[n], citation.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
     };
     const sources: VerifySource[] = given.citations.map((c) => ({ n: c.number, label: c.publisher, text: given.given_texts?.[c.number] ?? "" }));
-    const verify = await verifySupportedClaims(claims, sources, answered, (given.video_claims_rated ?? 0) > 0, deadline);
-    const result = finishCheck(tier, answered.model, prepareCheck(claims, verify.parts, sourceTexts), verify.outcome);
+    const verify = await verifyCheckedClaims(claims, sources, answered, (given.video_claims_rated ?? 0) > 0, deadline);
+    // The time-match rule, when it applies to the post (see server/timeMatch.ts): a source quoted
+    // for a claim must be about the post's time
+    const post = timeMatchPostDay(unfurled?.publishedDate ?? null, new Date());
+    const time: BackupTimeCheck | null = post
+      ? {
+          postDay: post.day,
+          sameTime: (n) => {
+            const c = given.citations.find((x) => x.number === n);
+            return c ? sameTimeAs({ date: c.date ?? null, url: c.url, title: c.title, text: sourceTexts(n).join(" ") }, post.day).same : false;
+          },
+        }
+      : null;
+    const result = finishCheck(tier, answered.model, prepareCheck(claims, verify.parts, sourceTexts), verify.outcome, time);
     for (const row of result.claims) console.log(describeCheck(result, row));
     applyBackupCheck(parsed, result);
     return result;

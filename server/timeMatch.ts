@@ -72,12 +72,23 @@ export function sameTimeAs(source: Pick<TimeMatchSource, "date" | "url" | "title
  * Supported needs a "supports" source and Contradicted a "refutes" one. Misleading takes either:
  * it often rests on sources that confirm the facts and show the framing is wrong.
  */
+/**
+ * The post's day (YYYY-MM-DD) and its age in days when the rule applies to it: its date is known
+ * and at least TIME_MATCH_MIN_POST_AGE_DAYS before `now`. null otherwise.
+ */
+export function timeMatchPostDay(postDate: string | null | undefined, now: Date): { day: string; age: number } | null {
+  const postDay = isoDay(postDate ?? null);
+  if (!postDay) return null;
+  const age = daysBetween(postDay, now.toISOString().slice(0, 10));
+  if (age === null || age < TIME_MATCH_MIN_POST_AGE_DAYS) return null;
+  return { day: postDay, age };
+}
+
 export function timeMatchCheck(input: { verdict: string; postDate: string | null | undefined; now: Date; sources: TimeMatchSource[] }): TimeMatchCheck | null {
   const stance = input.verdict === "Supported" ? "supports" : input.verdict === "Contradicted" || input.verdict === "Misleading" ? "refutes" : null;
-  const postDay = isoDay(input.postDate ?? null);
-  if (!stance || !postDay) return null;
-  const age = daysBetween(postDay, input.now.toISOString().slice(0, 10));
-  if (age === null || age < TIME_MATCH_MIN_POST_AGE_DAYS) return null;
+  const post = timeMatchPostDay(input.postDate, input.now);
+  if (!stance || !post) return null;
+  const { day: postDay, age } = post;
   const anyStance = input.sources.some((s) => s.stance);
   const accepted: Array<"supports" | "refutes"> = input.verdict === "Misleading" ? ["supports", "refutes"] : [stance];
   const withStance = input.sources.filter((s) => (anyStance ? accepted.includes(s.stance as "supports" | "refutes") : true));

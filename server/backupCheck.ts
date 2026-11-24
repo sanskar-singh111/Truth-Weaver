@@ -1,21 +1,37 @@
-// The backup tiers' "Supported", shown part by part. When a backup model (Groq, OpenRouter) rates
-// a claim or the overall verdict "Supported", one verify call to a different backup model (made in
-// server.ts) is given those claims and the same numbered source text the answer saw, and splits
+// The backup tiers' "Supported", "Contradicted" and "Misleading", shown part by part. When a backup
+// model (Groq, OpenRouter) rates a claim or the overall verdict one of these (see CHECKED_VERDICTS),
+// one verify call to a different backup model (made in server.ts) is given those claims, each with
+// its verdict, and the same numbered source text the answer saw, and splits
 // each claim into its parts, the way the claim picker splits a sentence into claims that each
 // state one thing (see ONE_THING_RULE in server/claimPicker.ts): every condition, duration,
 // negation, number, name and place is a part of its own. For each part it gives up to
-// MAX_QUOTES_PER_PART quotes from numbered sources and says whether they state it (see
-// VERIFY_INSTRUCTION). This file checks, in code:
+// MAX_QUOTES_PER_PART quotes from numbered sources and says whether they state it, or, for a
+// Contradicted claim, contradict it, or, for a Misleading one, give the context it leaves out (see
+// VERIFY_INSTRUCTION and PartShows). This file checks, in code:
 //   1. every quote is in its source's text, word for word (see quoteInSource);
 //   2. every element of each claim is in one of the parts that passed (see claimElements);
+//   3. a Contradicted claim has a part its quotes contradict, a Misleading one a part they give
+//      the missing context of;
+//   4. for a post the time-match rule applies to (see server/timeMatch.ts), a source quoted for
+//      the claim, of the kind its verdict rests on, is about the post's time.
 // A part counts only when every quote passes and the verifier said "yes". Anything missing or
-// failed, or a verify call that failed, makes the claim Unverified (see BACKUP_PARTS_NOTICE).
-// Gemini's answers are never checked here.
+// failed, or a verify call that failed, makes the claim Unverified (see backupNotice).
+// Gemini's answers are never checked here. A video claim is checked only when Supported: a backup
+// model's Contradicted or Misleading on one is never kept (see server/videoSpeech.ts).
 
 import { containsWord, normalize } from "./relevance";
 import { claimNameTerms } from "./pageExcerpt";
 
-export const BACKUP_PARTS_NOTICE = "The backup model's Supported was not shown, part by part, by a quoted source.";
+// The verdicts a backup answer's claims are checked for
+export type CheckedVerdict = "Supported" | "Contradicted" | "Misleading";
+export const CHECKED_VERDICTS: CheckedVerdict[] = ["Supported", "Contradicted", "Misleading"];
+const isChecked = (v: unknown): v is CheckedVerdict => typeof v === "string" && (CHECKED_VERDICTS as string[]).includes(v);
+
+/** The notice of a claim the check did not show, for the verdict the backup model gave it */
+export function backupNotice(verdict: CheckedVerdict): string {
+  return `The backup model's ${verdict} was not shown, part by part, by a quoted source.`;
+}
+export const BACKUP_PARTS_NOTICE = backupNotice("Supported");
 
 // The id the overall claim's parts are listed under
 export const OVERALL_CLAIM_ID = "overall";
@@ -141,6 +157,27 @@ export interface QuotedPart {
   quotes?: QuoteFragment[];
   // Whether the verifier said its quotes state the part ("states": "yes"); anything else is no
   states?: boolean;
+  // What the quotes do to the part (see PartShows); "states" when not given
+  shows?: PartShows;
+}
+
+// What a part's quotes do: state it, contradict it (for a Contradicted claim), or give the context
+// it leaves out that changes what it means (for a Misleading one)
+export type PartShows = "states" | "contradicts" | "context";
+const SHOWS_FOR: Record<CheckedVerdict, PartShows[]> = {
+  Supported: ["states"],
+  Contradicted: ["states", "contradicts"],
+  Misleading: ["states", "context"],
+};
+// The kind of part a verdict rests on: a Contradicted claim needs a part its quotes contradict, a
+// Misleading one a part they give the missing context of
+const RESTS_ON: Record<CheckedVerdict, PartShows> = { Supported: "states", Contradicted: "contradicts", Misleading: "context" };
+
+function readShows(value: unknown): PartShows {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (v.startsWith("contradict")) return "contradicts";
+  if (v === "context" || v.startsWith("missing")) return "context";
+  return "states";
 }
 
 const sourceNumber = (value: unknown): number | null => {
@@ -176,6 +213,7 @@ function readPart(entry: any, claim: string | null): QuotedPart | null {
     source,
     quotes: pieces,
     states: typeof entry.states === "string" ? entry.states.trim().toLowerCase() === "yes" : entry.states === true,
+    shows: readShows(entry.shows),
   };
 }
 
@@ -262,7 +300,11 @@ export interface CheckedClaim {
   // "overall", an atomic claim's id ("c1") or a video claim's id ("V1")
   id: string;
   text: string;
+  // The backup model's verdict on it; Supported when not given
+  verdict?: CheckedVerdict;
 }
+
+const verdictOf = (claim: CheckedClaim): CheckedVerdict => claim.verdict ?? "Supported";
 
 // The verify call's prompt and answer may come to about this many tokens, estimated
 export const VERIFY_INPUT_MAX_TOKENS = 3_000;
@@ -271,10 +313,11 @@ export const VERIFY_OUTPUT_MAX_TOKENS = 700;
 const VERIFY_SOURCE_MIN_CHARS = 120;
 
 export const VERIFY_INSTRUCTION =
-  `You check claims against numbered sources, part by part. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
-  `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that state the part, at most ${QUOTE_MAX_WORDS}. ` +
-  `"states" is "yes" only when the quotes themselves state that part: the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes the part likely, is "no". A part no source states gets "quotes": [] and "states": "no". ` +
-  `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "states": "yes" | "no"}]}]}, one entry per claim.`;
+  `You check claims against numbered sources, part by part. Each claim comes with the verdict another model gave it. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
+  `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. ` +
+  `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
+  `"states" is "yes" only when the quotes themselves do that to the part: the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
+  `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "shows": "states" | "contradicts" | "context", "states": "yes" | "no"}]}]}, one entry per claim.`;
 
 export interface VerifySource {
   n: number;
@@ -296,7 +339,7 @@ export function verifyInput(
   estimate: (text: string) => number,
   maxTokens: number = VERIFY_INPUT_MAX_TOKENS
 ): { input: string; sources: number; cutTo: number | null } | null {
-  const head = `CLAIMS:\n${claims.map((c) => `[${c.id}] "${c.text.replace(/\s+/g, " ").trim().slice(0, 400)}"`).join("\n")}\n\nSOURCES:\n`;
+  const head = `CLAIMS:\n${claims.map((c) => `[${c.id}] rated ${verdictOf(c)}: "${c.text.replace(/\s+/g, " ").trim().slice(0, 400)}"`).join("\n")}\n\nSOURCES:\n`;
   const clean = sources.map((s) => ({ ...s, text: s.text.replace(/\s+/g, " ").trim() })).filter((s) => s.text !== "");
   const render = (list: VerifySource[], cut: number | null) =>
     head + list.map((s) => `[${s.n}]${s.label ? ` ${s.label}:` : ""} ${cut !== null && s.text.length > cut ? s.text.slice(0, cut) : s.text}`).join("\n");
@@ -375,90 +418,135 @@ export interface BackupCheckResult {
   model: string;
   // The model that made the verify call, when one was called
   verifier: string | null;
-  // Every claim checked, in order, and whether it passed
-  claims: Array<{ id: string; text: string; parts: number; ok: boolean; why: string | null }>;
-  // Whether every claim checked passed: the overall Supported may stand only then
+  // Every claim checked, in order, its verdict, and whether it passed
+  claims: Array<{ id: string; text: string; verdict: CheckedVerdict; parts: number; ok: boolean; why: string | null }>;
+  // Whether every claim checked passed
   allOk: boolean;
 }
 
+// The time-match rule for the check (see server/timeMatch.ts), when it applies to the post: its
+// day, and whether a numbered source is about the post's time
+export interface BackupTimeCheck {
+  postDay: string;
+  sameTime: (n: number) => boolean;
+}
+
+const elementList = (missing: ClaimElement[]) =>
+  missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ");
+
 /**
  * The result, from the verify call and the checks in code. A failed verify call fails every
- * claim. Every part that passed (its quotes are in their sources and the verifier said they
- * state it) goes into one pool for the whole answer. A claim passes when no part listed for it
- * failed, and every element of it (see claimElements) is in a part of the pool, whichever claim
- * that part was listed under: a sub-claim of the overall claim is shown by the overall claim's
- * parts. A claim with no part of its own passes only on elements it has: one with nothing to
- * check is not shown.
+ * claim. Every part that passed (its quotes are in their sources and the verifier said yes)
+ * goes into one pool for the whole answer, by what its quotes do (see PartShows): a Supported
+ * claim draws only on parts they state, a Contradicted one also on parts they contradict, a
+ * Misleading one also on parts they give the missing context of. A claim passes when no part
+ * listed for it failed or is of a kind its verdict does not take, every element of it (see
+ * claimElements) is in a part of its pool, whichever claim that part was listed under (a
+ * sub-claim of the overall claim is shown by the overall claim's parts), a Contradicted or
+ * Misleading claim has a part of the kind its verdict rests on (see RESTS_ON), and, when `time`
+ * is given, a source quoted for it in a part of that kind is about the post's time. A claim with
+ * no part of its own passes only on elements it has: one with nothing to check is not shown.
  */
-export function finishCheck(tier: string, model: string, prepared: PreparedCheck, verify: VerifyOutcome): BackupCheckResult {
+export function finishCheck(tier: string, model: string, prepared: PreparedCheck, verify: VerifyOutcome, time: BackupTimeCheck | null = null): BackupCheckResult {
   const { claims } = prepared;
   if (verify.kind === "failed") {
     const why = `the verify call failed (${verify.why})`;
-    return { tier, model, verifier: verify.who, claims: claims.map((c) => ({ id: c.id, text: c.text, parts: 0, ok: false, why })), allOk: false };
+    return { tier, model, verifier: verify.who, claims: claims.map((c) => ({ id: c.id, text: c.text, verdict: verdictOf(c), parts: 0, ok: false, why })), allOk: false };
   }
-  const pool = prepared.parts.filter((row) => row.failed === null).map((row) => row.part.part);
   const rows = claims.map((claim) => {
+    const verdict = verdictOf(claim);
+    const accepted = SHOWS_FOR[verdict];
+    const kindOf = (part: QuotedPart): PartShows => part.shows ?? "states";
+    const passing = prepared.parts.filter((row) => row.failed === null && accepted.includes(kindOf(row.part)));
     const owned = prepared.parts.filter((row) => row.owners.includes(claim.id));
     const elements = claimElements(claim.text);
-    const missing = elements.filter((e) => !pool.some((p) => e.covers(p)));
+    const missing = elements.filter((e) => !passing.some((p) => e.covers(p.part.part)));
+    // The parts that show this claim: its own, and those that carry one of its elements
+    const relevant = passing.filter((row) => row.owners.includes(claim.id) || elements.some((e) => e.covers(row.part.part)));
+    const restsOn = verdict === "Supported" ? relevant : relevant.filter((row) => kindOf(row.part) === RESTS_ON[verdict]);
+    const wrongKind = owned.find((o) => o.failed === null && !accepted.includes(kindOf(o.part)));
+    const quotedSources = [...new Set(restsOn.flatMap((row) => fragmentsOf(row.part).map((f) => f.source).filter((n): n is number => n !== null)))];
     const why =
       owned.find((o) => o.failed !== null)?.failed ??
-      (pool.length === 0
+      (wrongKind
+        ? `the verifier said the quotes for part "${wrongKind.part.part}" ${kindOf(wrongKind.part) === "contradicts" ? "contradict it" : kindOf(wrongKind.part) === "context" ? "give context it leaves out" : "state it"}, which does not show ${verdict}`
+        : passing.length === 0
         ? "no part was listed with a quote"
         : owned.length === 0 && elements.length === 0
         ? "no part was listed for it, and it has no name, number or condition the other parts could show"
         : missing.length > 0
-        ? `no part shown by a quote states its ${missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ")}`
+        ? `no part shown by a quote states its ${elementList(missing)}`
+        : restsOn.length === 0
+        ? verdict === "Contradicted"
+          ? "no part's quotes contradict it"
+          : "no part's quotes give the context it leaves out"
+        : time && !quotedSources.some((n) => time.sameTime(n))
+        ? `no source quoted for it (${quotedSources.map((n) => `[${n}]`).join(", ")}) is about the post's time (${time.postDay})`
         : null);
-    return { id: claim.id, text: claim.text, parts: owned.length, ok: why === null, why };
+    return { id: claim.id, text: claim.text, verdict, parts: owned.length, ok: why === null, why };
   });
   return { tier, model, verifier: verify.who, claims: rows, allOk: rows.every((r) => r.ok) };
 }
 
 /**
- * The claims a backup answer rates "Supported": the overall claim, each atomic claim and each
- * video claim. `videoClaimText` gives a video claim's text by its id.
+ * The claims a backup answer rates Supported, Contradicted or Misleading, each with that verdict:
+ * the overall claim, each atomic claim, and each video claim rated Supported (a backup model's
+ * Contradicted or Misleading on a video claim is never kept, so it is not checked).
+ * `videoClaimText` gives a video claim's text by its id.
  */
-export function supportedClaims(parsed: any, overallText: string, videoClaimText: (id: string) => string | null): CheckedClaim[] {
+export function checkedClaims(parsed: any, overallText: string, videoClaimText: (id: string) => string | null): CheckedClaim[] {
   const claims: CheckedClaim[] = [];
-  if (parsed?.overall_verdict?.verdict_label === "Supported" && overallText.trim()) claims.push({ id: OVERALL_CLAIM_ID, text: overallText });
+  const overall = parsed?.overall_verdict?.verdict_label;
+  if (isChecked(overall) && overallText.trim()) claims.push({ id: OVERALL_CLAIM_ID, text: overallText, verdict: overall });
   (Array.isArray(parsed?.atomic_claims) ? parsed.atomic_claims : []).forEach((a: any, i: number) => {
-    if (a?.verdict !== "Supported" || typeof a?.claim_text !== "string" || !a.claim_text.trim()) return;
-    claims.push({ id: typeof a.claim_id === "string" && a.claim_id.trim() ? a.claim_id.trim() : `c${i + 1}`, text: a.claim_text });
+    if (!isChecked(a?.verdict) || typeof a?.claim_text !== "string" || !a.claim_text.trim()) return;
+    claims.push({ id: typeof a.claim_id === "string" && a.claim_id.trim() ? a.claim_id.trim() : `c${i + 1}`, text: a.claim_text, verdict: a.verdict });
   });
   for (const v of Array.isArray(parsed?.video_claims) ? parsed.video_claims : []) {
     if (v?.verdict !== "Supported" || typeof v?.claim_id !== "string") continue;
     const id = v.claim_id.trim().toUpperCase();
     const text = videoClaimText(id);
-    if (text) claims.push({ id, text });
+    if (text) claims.push({ id, text, verdict: "Supported" });
   }
   return claims;
 }
 
 /**
  * The answer with each claim that failed made Unverified: an atomic claim or a video claim gets
- * the verdict "Unverified" and the notice before its reasoning. The overall verdict is left to
- * the response's rules (see server.ts), which show the notice as the reason it changed.
+ * the verdict "Unverified" and the notice for the verdict it had before its reasoning. The
+ * overall verdict is left to the response's rules (see overallFailure and server.ts), which show
+ * the notice as the reason it changed.
  */
 export function applyToAnswer(parsed: any, result: BackupCheckResult): void {
-  const failed = new Set(result.claims.filter((c) => !c.ok).map((c) => c.id.toLowerCase()));
+  const failed = new Map(result.claims.filter((c) => !c.ok).map((c) => [c.id.toLowerCase(), c.verdict]));
   const mark = (entry: any) => {
+    entry.reasoning = `${backupNotice(entry.verdict)}${typeof entry.reasoning === "string" && entry.reasoning.trim() ? ` ${entry.reasoning.trim()}` : ""}`;
     entry.verdict = "Unverified";
-    entry.reasoning = `${BACKUP_PARTS_NOTICE}${typeof entry.reasoning === "string" && entry.reasoning.trim() ? ` ${entry.reasoning.trim()}` : ""}`;
   };
   (Array.isArray(parsed?.atomic_claims) ? parsed.atomic_claims : []).forEach((a: any, i: number) => {
     const id = (typeof a?.claim_id === "string" && a.claim_id.trim() ? a.claim_id.trim() : `c${i + 1}`).toLowerCase();
-    if (a?.verdict === "Supported" && failed.has(id)) mark(a);
+    if (isChecked(a?.verdict) && failed.get(id) === a.verdict) mark(a);
   });
   for (const v of Array.isArray(parsed?.video_claims) ? parsed.video_claims : []) {
-    if (v?.verdict === "Supported" && typeof v?.claim_id === "string" && failed.has(v.claim_id.trim().toLowerCase())) mark(v);
+    if (v?.verdict === "Supported" && typeof v?.claim_id === "string" && failed.get(v.claim_id.trim().toLowerCase()) === "Supported") mark(v);
   }
+}
+
+/**
+ * Whether the overall verdict a backup answer gave falls to Unverified by the check, and the
+ * claims that failed for it: when the overall verdict is one the check covers and the overall
+ * claim, or any claim given the same verdict, was not shown. null when it stands.
+ */
+export function overallFailure(result: BackupCheckResult | null, overallVerdict: string): { verdict: CheckedVerdict; notice: string; failed: BackupCheckResult["claims"] } | null {
+  if (!result || !isChecked(overallVerdict)) return null;
+  const failed = result.claims.filter((c) => !c.ok && (c.id === OVERALL_CLAIM_ID || c.verdict === overallVerdict));
+  return failed.length > 0 ? { verdict: overallVerdict, notice: backupNotice(overallVerdict), failed } : null;
 }
 
 /** The log line for one claim checked */
 export function describeCheck(result: BackupCheckResult, row: BackupCheckResult["claims"][number]): string {
   return (
-    `[Backup check] ${result.tier} | ${result.model} | ${row.id} "${row.text.replace(/\s+/g, " ").slice(0, 80)}" | parts ${row.parts} | ` +
+    `[Backup check] ${result.tier} | ${result.model} | ${row.id} ${row.verdict} "${row.text.replace(/\s+/g, " ").slice(0, 80)}" | parts ${row.parts} | ` +
     `${row.ok ? `passed (verify ${result.verifier})` : `failed: ${row.why}`}`
   );
 }
