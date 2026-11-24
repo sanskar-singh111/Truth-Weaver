@@ -31,9 +31,11 @@ test("the schema requires every top-level field the prompt's schema has, in its 
 });
 
 // Fingerprints of the schema and the Gemini system prompt as they were before "know_more" (made
-// from those versions with sha256 over JSON.stringify(schema) and over the prompt text)
+// from those versions with sha256 over JSON.stringify(schema) and over the prompt text). The
+// prompt's fingerprint was renewed when its rule on the post's own details gained the "content
+// being checked" sentence (see server/checkedContent.ts); nothing of know_more was in it.
 const SCHEMA_BEFORE_KNOW_MORE_SHA256 = "80f4f23070bcf7783464f5b5a185712e8ecb0a66185fe9460c03189d3bcc0929";
-const PROMPT_BEFORE_KNOW_MORE_SHA256 = "dc2bc3e9b07c290332da786492d7a96d302927c8e16e273908b8c71e81aceba1";
+const PROMPT_BEFORE_KNOW_MORE_SHA256 = "413a42e482bbf946161d77a7e411c48a713a0b39a86a4542eef39ae0082ad57f";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 test("with Know more off, Gemini's schema and prompt are exactly those from before the feature", () => {

@@ -79,6 +79,16 @@ import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
+import {
+  CHECKED_CONTENT_LIMITS_BACKUP,
+  CHECKED_CONTENT_LIMITS_FULL,
+  checkedContentBlock,
+  checkedContentKeys,
+  isCheckedContentUrl,
+  keepNumberedSources,
+  type CheckedContentItem,
+  type CheckedContentLimits,
+} from "./server/checkedContent";
 import { describeTimeMatch, sameTimeAs, timeMatchCheck, timeMatchPostDay, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
 import {
   audioOutputFor,
@@ -316,6 +326,24 @@ export interface UnfurledPost {
   // Set when the post itself could not be read (deleted, made private, or no reader answered):
   // why, as one sentence for the report. verbatimContent is then a placeholder.
   unavailable?: string;
+  // What else was read from the post or page itself besides verbatimContent (see
+  // server/checkedContent.ts): content being checked, never a source
+  checkedExtras?: CheckedContentItem[];
+}
+
+// Everything read from the post or page itself, for the "content being checked" block: its text
+// (unless it is a placeholder or only the words of its address), then what else was read
+function checkedContentOf(post: UnfurledPost | null | undefined): CheckedContentItem[] {
+  if (!post) return [];
+  const own: CheckedContentItem[] = post.contentIsPlaceholder || post.urlOnlyReason || !post.verbatimContent.trim() ? [] : [{ kind: "post_text", text: post.verbatimContent }];
+  return [...own, ...(post.checkedExtras ?? [])];
+}
+
+// The addresses of what is being checked: the post or page itself, and every page or post read
+// from it. A search result at one of them is not a source (see isCheckedContentUrl).
+function checkedContentUrlKeys(post: UnfurledPost | null | undefined): Set<string> {
+  if (!post) return new Set();
+  return checkedContentKeys([post.canonicalUrl, ...(post.checkedExtras ?? []).map((item) => item.url)]);
 }
 
 function extractUrlFromString(text: string): string | null {
@@ -4524,6 +4552,16 @@ function formatVerificationResponse(
     confidence_score: percentOrNull(ov.confidence_score) ?? reportedScores.overall_confidence_percent,
   };
 
+  // The content being checked has no number (see server/checkedContent.ts): an entry of the
+  // model's "sources" that names no numbered source, or names the post or a page read from it,
+  // is dropped before any rule counts it
+  if (Array.isArray(data.sources) && extras.evidenceGiven) {
+    const citations = extras.evidenceGiven.citations;
+    const { kept, dropped } = keepNumberedSources(data.sources, (n) => citations.find((c) => c.number === n)?.url ?? null, checkedContentUrlKeys(unfurled));
+    if (dropped.length > 0) console.warn(`[Evidence] Dropped the answer's "sources" entries ${dropped.map((n) => `[${n}]`).join(", ")}: not a numbered source, or the content being checked.`);
+    data.sources = kept;
+  }
+
   // Media with no claim text: there is no claim, so there is no verdict to give. The response
   // is a media check (sensor readings and file facts), and the label is held at Unverified.
   const requestHasMedia =
@@ -7554,7 +7592,14 @@ async function verifyClaimCascade(
   // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
   const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
+  // The post or page being checked, and the pages read from it, are content being checked, not
+  // sources (see server/checkedContent.ts): a search result at one of their addresses is dropped
+  const checkedKeys = checkedContentUrlKeys(unfurled);
   const notAFactCheck = (s: any) => {
+    if (isCheckedContentUrl(s.url, checkedKeys)) {
+      console.log(`[Search] Dropped search result ${s.url}: it is the content being checked, not a source.`);
+      return false;
+    }
     const duplicate = factCheckKeys.has(urlKey(s.url));
     if (duplicate) console.log(`[Search] Dropped search result ${s.url}: already listed as a published fact-check.`);
     return !duplicate;
@@ -7654,6 +7699,10 @@ async function verifyClaimCascade(
   // twice: the listed source is tagged with the video claim instead.
   const videoSearch = await videoSearchWork;
   for (const found of videoSearch.sources) {
+    if (isCheckedContentUrl(found.url, checkedKeys)) {
+      console.log(`[Search] Dropped video-claim search result ${found.url}: it is the content being checked, not a source.`);
+      continue;
+    }
     const listed = [...keptSources, ...addedSources].find((s) => isSameSource(s, found));
     if (listed) {
       if (found.shown_article_for) listed.shown_article_for = found.shown_article_for;
@@ -8100,11 +8149,11 @@ async function verifyClaimCascade(
   const buildUserPrompt = (
     mediaInput: ModelMediaInput,
     limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS,
-    output: { hindiTakeawayOnly?: boolean; shorter?: boolean } = {}
+    output: { hindiTakeawayOnly?: boolean; shorter?: boolean; contentLimits?: CheckedContentLimits } = {}
   ): string => {
     let prompt = "";
     if (unfurled) {
-      prompt += `PRIMARY SOURCE SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
+      prompt += `SOCIAL MEDIA / WEB POST UNDER FACT-CHECK:\n` +
         `- Platform: ${unfurled.platform}\n` +
         `- URL: ${unfurled.canonicalUrl}\n` +
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
@@ -8112,12 +8161,15 @@ async function verifyClaimCascade(
         (unfurled.urlOnlyReason
           ? `- Page text: NOT READ. ${unfurled.urlOnlyReason}\n` +
             `- Claim, taken from the words in the URL: "${unfurled.verbatimContent}"\n`
-          : `- Verbatim Post Text: "${unfurled.verbatimContent}"\n`) +
+          : checkedContentOf(unfurled).length > 0
+          ? `- Its text and what else was read from it: under CONTENT BEING CHECKED below\n`
+          : `- Post text: not read ("${unfurled.verbatimContent}" is a description written here, not the post's words)\n`) +
         (unfurled.mediaUrls.length > 0 ? `- Media Assets in Post: ${unfurled.mediaUrls.join(", ")}\n` : "") +
         (rawInput && rawInput !== detectedUrl ? `- User Inquiry / Stance: "${rawInput}"\n` : "") +
         (unfurled.urlOnlyReason
           ? `\nTask: Check the claim taken from the URL against the numbered sources. You have not seen the page: do not state or imply what it says beyond those words, and say in "limitations" that the claim was read from the URL, not from the page.`
-          : `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`);
+          : `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`) +
+        checkedContentBlock(checkedContentOf(unfurled), output.contentLimits ?? CHECKED_CONTENT_LIMITS_FULL);
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
       prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
@@ -8722,7 +8774,7 @@ async function verifyClaimCascade(
     for (const [i, step] of GROQ_EVIDENCE_STEPS.entries()) {
       groqEvidence = step;
       groqStep = i + 1;
-      groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true });
+      groqPrompt = buildUserPrompt("none", step, { hindiTakeawayOnly: true, contentLimits: CHECKED_CONTENT_LIMITS_BACKUP });
       groqPromptTokens = estimateTokens(groqSystemPrompt + groqPrompt);
       if (groqPromptTokens + GROQ_MIN_OUTPUT_TOKENS <= GROQ_PROMPT_BUDGET_TOKENS * (1 - GROQ_PROMPT_MARGIN)) break;
     }
@@ -8763,7 +8815,7 @@ async function verifyClaimCascade(
       attempt: async (model, key, timeoutMs, shorter) => {
         try {
           // After a cut-off answer: the same evidence, with the shorter output spec added
-          const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true }) : groqPrompt;
+          const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true, contentLimits: CHECKED_CONTENT_LIMITS_BACKUP }) : groqPrompt;
           const estimated = estimateTokens(groqSystemPrompt + prompt);
           const maxCompletion = outputRoom(estimated);
           console.info(
@@ -8900,7 +8952,7 @@ async function verifyClaimCascade(
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
       attempt: async (model, key, timeoutMs) => {
         const mediaInput = openrouterInput(model.vision);
-        const prompt = buildUserPrompt(mediaInput, DEFAULT_EVIDENCE_LIMITS);
+        const prompt = buildUserPrompt(mediaInput, DEFAULT_EVIDENCE_LIMITS, { contentLimits: CHECKED_CONTENT_LIMITS_BACKUP });
         // Support multimodal image verification in OpenRouter
         const image =
           mediaInput === "uploaded_file" && mediaBuffer
