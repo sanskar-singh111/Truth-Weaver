@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUICK_LIST_MAX, citedNumbers, firstSentence, quickLists, quickWhy, ruleLine, ruleWhy, withoutCitations } from "./quickAnswer";
+import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, withoutCitations } from "./quickAnswer";
 
 test("cited numbers are read from single and grouped brackets, each once", () => {
   assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
@@ -148,4 +148,47 @@ test("a video claim a rule left unproven shows the rule's note as its reason", (
   });
   assert.equal(lists?.falseOrUnproven[0].reason, "No source ties this footage to the bridge.");
   assert.equal(lists?.truths[0].reason, null);
+});
+
+test("when the verdict only follows the video's own claims, the listed claims show why and no rule line is added", () => {
+  const lists = quickLists({
+    videoClaims: [
+      { id: "V1", claim: "The tower was finished in 1990", verdict: "Unverified", reasoning: "No source gives the year." },
+      { id: "V2", claim: "It is the city's tallest", verdict: "Supported", reasoning: "Reported [1]." },
+    ],
+    rule: { original_verdict: "Mixed", reason: "The overall verdict follows the video's claims: Unverified." },
+    verdict: "Unverified",
+    verdictFollowsClaims: true,
+  });
+  assert.deepEqual(lists?.falseOrUnproven.map((c) => [c.videoId, c.fromRule]), [["V1", false]]);
+});
+
+test("a rule that names an unshown part keeps its line even when the verdict follows the claims", () => {
+  const lists = quickLists({
+    videoClaims: [{ id: "V1", claim: "The tower was finished in 1990", verdict: "Unverified", reasoning: "" }],
+    rule: { original_verdict: "Supported", reason: "No source ties the media to the event.", unshown: { claim: "This video is from that event", why: "not shown by any source" } },
+    verdict: "Unverified",
+    verdictFollowsClaims: true,
+  });
+  assert.equal(lists?.falseOrUnproven[0].fromRule, true);
+});
+
+test("with the verdict following the claims but none of them listed as unproven, the rule line still stands", () => {
+  const lists = quickLists({
+    videoClaims: [{ id: "V1", claim: "c1", verdict: "Supported", reasoning: "[1]" }],
+    rule: { original_verdict: "Supported", reason: "A rule's reason." },
+    verdict: "Unverified",
+    verdictFollowsClaims: true,
+  });
+  assert.equal(lists?.falseOrUnproven[0].fromRule, true);
+});
+
+test("a claim's note does not repeat the verdict word its line already shows", () => {
+  assert.equal(noteWithoutLabel("Not rated: the answer had room for the top claims only.", "Not rated"), "The answer had room for the top claims only.");
+  assert.equal(noteWithoutLabel("Unverified. No source ties it to the place.", "Unverified"), "No source ties it to the place.");
+  assert.equal(noteWithoutLabel("No source ties it to the place.", "Unverified"), "No source ties it to the place.");
+  assert.equal(noteWithoutLabel("Not rated:", "Not rated"), null);
+  assert.equal(noteWithoutLabel(null, "Not rated"), null);
+  const lists = quickLists({ videoClaims: [{ id: "V4", claim: "c4", verdict: null, reasoning: null, verdict_note: "Not rated: the answer had room for the top claims only." }] });
+  assert.equal(lists?.falseOrUnproven[0].reason, "The answer had room for the top claims only.");
 });

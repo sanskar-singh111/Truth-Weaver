@@ -132,6 +132,16 @@ interface AtomicClaimInput {
   reasoning?: string | null;
 }
 
+/**
+ * A claim's note without a leading verdict word its line already shows ("Not rated: ..." under a
+ * "Not rated" label), with its first letter raised; null when nothing is left
+ */
+export function noteWithoutLabel(note: string | null | undefined, label: string): string | null {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rest = (note ?? "").trim().replace(new RegExp(`^${escaped}\\s*[:.]\\s*`, "i"), "").trim();
+  return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : null;
+}
+
 const unique = (numbers: number[]) => [...new Set(numbers)].sort((a, b) => a - b);
 
 /**
@@ -167,6 +177,9 @@ export function quickLists(input: {
   // its line goes first under false or unproven, so "What's true" never stands alone
   rule?: QuickRule | null;
   verdict?: string;
+  // The overall verdict only follows the video's own claims (verdict_basis "video_claims"): those
+  // claims already show why, so a rule that names no unshown part adds no line of its own
+  verdictFollowsClaims?: boolean;
 }): QuickLists | null {
   const keep = (numbers: number[]) => unique(input.known ? numbers.filter((n) => input.known!.has(n)) : numbers);
   const video = input.videoClaims ?? [];
@@ -177,17 +190,19 @@ export function quickLists(input: {
           text: c.claim,
           verdict: c.verdict,
           numbers: keep((c.relevant_sources?.length ?? 0) > 0 ? c.relevant_sources! : citedNumbers(c.reasoning)),
-          reason: c.verdict !== "Supported" && c.verdict_note?.trim() ? c.verdict_note.trim() : null,
+          reason: c.verdict !== "Supported" ? noteWithoutLabel(c.verdict_note, c.verdict || "Not rated") : null,
           fromRule: false,
           frame: c.frame_thumbnail && typeof c.frame_seconds === "number" ? { src: c.frame_thumbnail, seconds: c.frame_seconds } : null,
         }))
       : (input.atomicClaims ?? [])
           .filter((c) => c.claim_text?.trim())
           .map((c) => ({ videoId: null, text: c.claim_text.trim(), verdict: c.verdict?.trim() || null, numbers: keep(citedNumbers(c.reasoning)), reason: null, fromRule: false, frame: null }));
-  const byRule = ruleLine(input.rule, input.verdict ?? "");
-  if (claims.length === 0 && !byRule) return null;
   const truths = claims.filter((c) => c.verdict === "Supported");
-  const falseOrUnproven = [...(byRule ? [byRule] : []), ...claims.filter((c) => c.verdict !== "Supported" && c.verdict !== "Opinion")];
+  const claimsFalseOrUnproven = claims.filter((c) => c.verdict !== "Supported" && c.verdict !== "Opinion");
+  const followsListedClaims = Boolean(input.verdictFollowsClaims) && claimsFalseOrUnproven.length > 0 && !input.rule?.unshown?.claim?.trim();
+  const byRule = followsListedClaims ? null : ruleLine(input.rule, input.verdict ?? "");
+  if (claims.length === 0 && !byRule) return null;
+  const falseOrUnproven = [...(byRule ? [byRule] : []), ...claimsFalseOrUnproven];
   return {
     truths: truths.slice(0, QUICK_LIST_MAX),
     falseOrUnproven: falseOrUnproven.slice(0, QUICK_LIST_MAX),

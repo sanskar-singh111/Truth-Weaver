@@ -556,7 +556,14 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   const why = adjustment && !mediaCheck ? ruleWhy(adjustment) : quickWhy(ov.takeaway, knownNumbers);
   const lists = isFallback
     ? null
-    : quickLists({ videoClaims, atomicClaims: result.data.atomic_claims, known: knownNumbers, rule: mediaCheck ? null : adjustment, verdict: ov.verdict_label });
+    : quickLists({
+        videoClaims,
+        atomicClaims: result.data.atomic_claims,
+        known: knownNumbers,
+        rule: mediaCheck ? null : adjustment,
+        verdict: ov.verdict_label,
+        verdictFollowsClaims: result.verdict_basis === "video_claims",
+      });
   const citationNumberByUrl = new Map<string, number>();
   for (const c of citations) citationNumberByUrl.set(c.url, c.number);
   // Source type, assigned by the server from the domain. Social media is marked out because
