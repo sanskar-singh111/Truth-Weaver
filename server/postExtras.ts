@@ -1,6 +1,6 @@
 // What else a social post carries besides its own text, read from the answers the platform
 // readers already get: an X post's quoted post, the post it replies to, its images' alt text and
-// the links in its text (FxTwitter), and a Reddit post's link. All of it is content being checked (see server/checkedContent.ts), never a source.
+// the links in its text (FxTwitter), and a Reddit post's link and gallery. All of it is content being checked (see server/checkedContent.ts), never a source.
 //
 // FxTwitter's field names, confirmed on a live call to api.fxtwitter.com/status/<id> and its
 // published OpenAPI description: "quote" (a status of the same shape, absent when the post quotes
@@ -8,6 +8,9 @@
 // "url") and "replying_to_status" (the parent's ID, null when the post is not a reply),
 // "media.photos[].altText", and "raw_text.facets[]" with "type": "url" and the full address in
 // "replacement".
+
+// The most images of one post sent to the visual notes and the answering model
+export const POST_IMAGES_MAX = 3;
 
 export interface XQuotedPost {
   text: string;
@@ -49,6 +52,12 @@ export function xAltTexts(tweet: any): string[] {
   const photos = Array.isArray(tweet?.media?.photos) ? tweet.media.photos : [];
   const texts = photos.map((p: any) => str(p?.altText) ?? str(p?.alt_text)).filter((t: string | null): t is string => t !== null);
   return [...new Set<string>(texts)];
+}
+
+/** Up to POST_IMAGES_MAX photo addresses of an FxTwitter status, in order */
+export function xPhotoUrls(tweet: any): string[] {
+  const photos = Array.isArray(tweet?.media?.photos) ? tweet.media.photos : [];
+  return photos.map((p: any) => str(p?.url)).filter((u: string | null): u is string => u !== null).slice(0, POST_IMAGES_MAX);
 }
 
 // Hosts of a platform's own pages, by the platform's name as the readers give it
@@ -132,4 +141,24 @@ export function redditLinkedPage(post: any, postUrl: string): string | null {
   const url = str(post?.url_overridden_by_dest) ?? str(post?.url);
   if (!url || isRedditMediaUrl(url) || post?.is_self === true || post?.is_gallery === true) return null;
   return isOpenableLink(url, "Reddit", postUrl) ? url : null;
+}
+
+const unescapeAmp = (url: string) => url.replace(/&amp;/g, "&");
+
+/**
+ * Up to POST_IMAGES_MAX images of a Reddit post from the JSON already fetched: a gallery's items
+ * in its order (from media_metadata), else the post's own image link.
+ */
+export function redditImageUrls(post: any): string[] {
+  const items = Array.isArray(post?.gallery_data?.items) ? post.gallery_data.items : [];
+  const meta = post?.media_metadata && typeof post.media_metadata === "object" ? post.media_metadata : {};
+  const fromGallery = items
+    .map((item: any) => meta[item?.media_id])
+    .filter((m: any) => m && m.status !== "failed" && (m.e === "Image" || !m.e))
+    .map((m: any) => str(m?.s?.u) ?? str(m?.s?.gif))
+    .filter((u: string | null): u is string => u !== null)
+    .map(unescapeAmp);
+  if (fromGallery.length > 0) return fromGallery.slice(0, POST_IMAGES_MAX);
+  const own = str(post?.url);
+  return own && /^https:\/\/i\.redd\.it\/[^?#]+\.(jpe?g|png|webp)$/i.test(own) ? [own] : [];
 }

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isOpenableLink, isProfileLink, isRedditMediaUrl, redditLinkedPage, xAltTexts, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
+import { POST_IMAGES_MAX, isOpenableLink, isProfileLink, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xPhotoUrls, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
 
 // FxTwitter's answer for a post, in the shape its API gives
 const tweet = (extra: Record<string, unknown> = {}) => ({
@@ -96,4 +96,31 @@ test("a Reddit link post's article is a page it links to, never media; its image
   // The destination Reddit gives for a crosspost-style link wins
   assert.equal(redditLinkedPage({ url: "https://www.reddit.com/r/x/comments/1/", url_overridden_by_dest: "https://news.example.test/other" }, REDDIT_POST_URL), "https://news.example.test/other");
   assert.equal(isRedditMediaUrl(undefined), false);
+});
+
+test("up to three of an X post's photos are taken, in order", () => {
+  assert.equal(POST_IMAGES_MAX, 3);
+  const photos = ["a", "b", "c", "d"].map((x) => ({ url: `https://pbs.twimg.com/media/${x}.jpg` }));
+  assert.deepEqual(xPhotoUrls(tweet({ media: { photos } })), photos.slice(0, 3).map((p) => p.url));
+  assert.deepEqual(xPhotoUrls(tweet({ media: { photos: [{ url: "" }, photos[1]] } })), [photos[1].url]);
+  assert.deepEqual(xPhotoUrls(tweet()), []);
+});
+
+test("a Reddit gallery's images come from its JSON in gallery order, up to three; else the post's own image", () => {
+  const gallery = {
+    is_gallery: true,
+    url: "https://www.reddit.com/gallery/abc123",
+    gallery_data: { items: [{ media_id: "m2" }, { media_id: "m1" }, { media_id: "bad" }, { media_id: "m3" }, { media_id: "m4" }] },
+    media_metadata: {
+      m1: { status: "valid", e: "Image", s: { u: "https://preview.redd.it/one.jpg?width=640&amp;s=x" } },
+      m2: { status: "valid", e: "Image", s: { u: "https://preview.redd.it/two.jpg?width=640&amp;s=y" } },
+      bad: { status: "failed" },
+      m3: { status: "valid", e: "Image", s: { u: "https://preview.redd.it/three.jpg" } },
+      m4: { status: "valid", e: "Image", s: { u: "https://preview.redd.it/four.jpg" } },
+    },
+  };
+  assert.deepEqual(redditImageUrls(gallery), ["https://preview.redd.it/two.jpg?width=640&s=y", "https://preview.redd.it/one.jpg?width=640&s=x", "https://preview.redd.it/three.jpg"]);
+  assert.deepEqual(redditImageUrls({ url: "https://i.redd.it/single.png" }), ["https://i.redd.it/single.png"]);
+  assert.deepEqual(redditImageUrls({ url: "https://news.example.test/story" }), []);
+  assert.deepEqual(redditImageUrls({}), []);
 });

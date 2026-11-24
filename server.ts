@@ -80,7 +80,7 @@ import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./ser
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
 import { articleBody } from "./server/articleBody";
-import { isRedditMediaUrl, redditLinkedPage, xAltTexts, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
+import { POST_IMAGES_MAX, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xFirstLink, xPhotoUrls, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -321,8 +321,11 @@ export interface UnfurledPost {
   // says why (the page could not be fetched, or it gave no usable headline)
   urlOnlyReason?: string;
   // The first image of a social post that has no video. It is sent to answering models that
-  // accept images.
+  // accept images, and is the one image Sightengine and Lens check.
   postImageUrl?: string;
+  // Up to POST_IMAGES_MAX images of the post, the first being postImageUrl: all of them go to
+  // the visual notes and the Gemini answer
+  postImageUrls?: string[];
   // A video's own title, without the channel line verbatimContent adds (YouTube)
   postTitle?: string;
   // Set when the post itself could not be read (deleted, made private, or no reader answered):
@@ -768,6 +771,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 rawVideoUrl,
                 rawMediaUrl: rawMediaUrl || rawVideoUrl,
                 postImageUrl: isVideo ? undefined : tweet.media?.photos?.[0]?.url || undefined,
+                postImageUrls: isVideo ? undefined : xPhotoUrls(tweet),
                 videoThumbnail,
                 videoDurationSeconds: isVideo ? videoDurationSeconds : undefined,
                 videoResolution: isVideo ? videoResolution : undefined,
@@ -1016,6 +1020,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           const rVidUrl = post.media?.reddit_video?.fallback_url || (post.url?.match(/\.(mp4|webm)/i) ? post.url : undefined);
           // A link post's page is read as content being checked; its address is never media
           const linkUrl = redditLinkedPage(post, cleanUrl);
+          // Its image, or up to POST_IMAGES_MAX of a gallery's, from the JSON already fetched
+          const images = redditImageUrls(post);
           const linked = linkUrl ? await readLinkedPage(linkUrl) : null;
           if (linkUrl) console.log(`[Unfurl] Reddit link post: links to ${linkUrl} (${linked ? "read" : "not read"}).`);
           return {
@@ -1024,9 +1030,10 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             authorName: post.author ? `u/${post.author}` : "Reddit User",
             authorHandle: post.subreddit ? `r/${post.subreddit}` : undefined,
             verbatimContent: content.trim(),
-            mediaUrls: isRedditMediaUrl(post.url) ? [post.url] : [],
-            postImageUrl:
-              !isRedditVid && typeof post.url === "string" && /^https:\/\/i\.redd\.it\/[^?#]+\.(jpe?g|png|webp)$/i.test(post.url) ? post.url : undefined,
+            // A gallery's images are its media; its first is the one Sightengine checks
+            mediaUrls: isRedditMediaUrl(post.url) ? [post.url] : isRedditVid ? [] : images,
+            postImageUrl: isRedditVid ? undefined : images[0],
+            postImageUrls: isRedditVid ? undefined : images,
             isVideo: isRedditVid,
             videoUrl: rVidUrl,
             videoThumbnail: post.thumbnail && post.thumbnail.startsWith("http") ? post.thumbnail : undefined,
@@ -4302,6 +4309,10 @@ interface ResponseExtras {
   modelMediaInput?: ModelMediaInput;
   // How the post's image was changed before it was sent ("scaled down from ..."); null when it was not
   postImageChange?: string | null;
+  // How many of the post's images the answering model was sent (Gemini: up to POST_IMAGES_MAX;
+  // other models: the first only), and how many the post has, up to that many
+  postImagesSent?: number;
+  postImagesInPost?: number;
   // true when the post's image is a YouTube video's thumbnail (the video is not downloaded)
   postImageIsVideoThumbnail?: boolean;
   // Where the video frames sent to a model were cut ("2.5s"), in time order
@@ -5295,7 +5306,16 @@ function formatVerificationResponse(
     } else if (input === "post_image" && extras.postImageIsVideoThumbnail) {
       note = `${who} received the video's public thumbnail${extras.postImageChange ? `, ${extras.postImageChange}` : ""}, not the video or its audio. ${YOUTUBE_SPEECH_NOT_CHECKED} Anything it says about the thumbnail is a model assessment, not a forensic measurement.`;
     } else if (input === "post_image") {
-      note = `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
+      const sent = extras.postImagesSent ?? 1;
+      note =
+        sent > 1
+          ? `${who} received the post's first ${sent} images${extras.postImageChange ? ` (the first ${extras.postImageChange})` : ""}. Anything it says about the images is a model assessment, not a forensic measurement.`
+          : `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
+    }
+    // Sightengine and Lens check the first image only, to save their quotas (see POST_IMAGES_MAX)
+    if ((extras.postImagesInPost ?? 0) > 1) {
+      const lens = extras.reverseImage && (extras.reverseImage.status === "found" || extras.reverseImage.status === "no_matches");
+      note += ` The automated detector${lens ? " and the reverse image search" : ""} checked the post's first image only, not its other ${(extras.postImagesInPost ?? 1) - 1}.`;
     } else if (isUploadedMedia) {
       note = `${who} was not sent the uploaded ${kind} and did not analyze it. The verdict is based on text only.`;
     } else {
@@ -6874,7 +6894,9 @@ async function visualNotesForPost(
   claimFramesReady: Promise<ClaimFrame[]> | null = null,
   // An image that is not the post's own (the image of the post it quotes): its label for the
   // model, and what it is, for the notes
-  other: { label: string; note: string } | null = null
+  other: { label: string; note: string } | null = null,
+  // The post's other images, after its first (see POST_IMAGES_MAX)
+  moreImagesReady: Promise<ModelImage[]> | null = null
 ): Promise<VisualNotes> {
   const failed = (error: string): VisualNotes => ({ ...emptyNotes(media, VISUAL_NOTES_MODEL, "Gemini"), image_note: other?.note ?? null, error });
   // With the speech check on, the video is downloaded before its frames are cut, and the notes
@@ -6908,12 +6930,23 @@ async function visualNotesForPost(
       if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
       if (!image) return logNotes(failed(`${what} was not downloaded`));
       if ("error" in image) return logNotes(failed(`${what} could not be prepared (${image.error})`));
+      const more = moreImagesReady ? await Promise.race([moreImagesReady, late]) : [];
+      const extra = more === "late" ? [] : more;
       images = [
         {
           buffer: image.buffer,
           mime: image.mime,
-          label: other?.label ?? (media === "uploaded_image" ? "The uploaded image:" : media === "video_thumbnail" ? "The video's thumbnail (the video itself was not downloaded):" : "The post's image:"),
+          label:
+            other?.label ??
+            (media === "uploaded_image"
+              ? "The uploaded image:"
+              : media === "video_thumbnail"
+              ? "The video's thumbnail (the video itself was not downloaded):"
+              : extra.length > 0
+              ? `The post's image 1 of ${extra.length + 1}:`
+              : "The post's image:"),
         },
+        ...extra.map((img, i) => ({ buffer: img.buffer, mime: img.mime, label: `The post's image ${i + 2} of ${extra.length + 1}:` })),
       ];
     }
   } finally {
@@ -6943,7 +6976,7 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
-  const from = notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image");
+  const from = notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : notes.images > 1 ? `the post's ${notes.images} images` : "the post's image");
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else
     console.warn(
@@ -7268,6 +7301,18 @@ async function verifyClaimCascade(
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
     : Promise.resolve(null);
+  // The post's other images (up to POST_IMAGES_MAX in all), for the visual notes and the Gemini
+  // answer only: Sightengine and Lens check the first image alone, to save their quotas
+  const postExtraImageUrls = postImageUrl && postImageUrl === unfurled?.postImageUrl ? (unfurled.postImageUrls ?? []).filter((u) => u !== postImageUrl).slice(0, POST_IMAGES_MAX - 1) : [];
+  const postExtraImagesWork: Promise<ModelImage[]> = Promise.all(
+    postExtraImageUrls.map((url) =>
+      downloadLinkedImage(url, Date.now() + LINKED_IMAGE_TIMEOUT_MS).then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
+    )
+  ).then((all) => {
+    const ready = all.filter((image): image is ModelImage => Boolean(image) && !("error" in (image as any)));
+    if (postExtraImageUrls.length > 0) console.log(`[Media] The post's other images: ${ready.length} of ${postExtraImageUrls.length} downloaded for the visual notes and Gemini (Sightengine and Lens check the first image only).`);
+    return ready;
+  });
   // An image for the visual notes only, when the post has none of its own (the image of the post
   // it quotes): never checked by Sightengine or Lens, never sent to the answering model
   const notesOnlyImage = !mediaBuffer && !postImageUrl && !isLikelyVideoUrl(targetForensicMediaUrl) ? unfurled?.notesImage ?? null : null;
@@ -7302,7 +7347,8 @@ async function verifyClaimCascade(
         videoFramesReady,
         notesMedia === "uploaded_image" ? uploadImageWork : postImageUrl ? postImageWork : notesOnlyImage ? notesOnlyImageWork : postImageWork,
         checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null,
-        notesMedia === "post_image" && !postImageUrl && notesOnlyImage ? { label: notesOnlyImage.label, note: notesOnlyImage.note } : null
+        notesMedia === "post_image" && !postImageUrl && notesOnlyImage ? { label: notesOnlyImage.label, note: notesOnlyImage.note } : null,
+        notesMedia === "post_image" && postImageUrl ? postExtraImagesWork : null
       )
     : null;
 
@@ -7977,7 +8023,7 @@ async function verifyClaimCascade(
     if (notes) {
       const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
       lines.push(
-        `- Visual notes (a model listed what is visible in ${notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image")}): ` +
+        `- Visual notes (a model listed what is visible in ${notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : notes.images > 1 ? `the post's ${notes.images} images` : "the post's image")}): ` +
           `subject or headline ${notes.subject ? `"${notes.subject}"` : "none"}; names ${quoted(notes.names)}; dates ${quoted(notes.dates)}; ` +
           `kind of place ${notes.place ?? "not told"}; other text ${quoted(notes.other_text)}; objects ${notes.objects.join(", ") || "none"}.`
       );
@@ -8142,6 +8188,8 @@ async function verifyClaimCascade(
   }
 
   let postImage: ModelImage | null = null;
+  // The post's other images, sent to Gemini after the first (see POST_IMAGES_MAX)
+  const postExtraImages: ModelImage[] = postImageUrl ? await postExtraImagesWork : [];
   // How the image was changed before it was sent, for the prompt and the report; null when it was sent as downloaded
   let postImageChange: string | null = null;
   if (postImageUrl) {
@@ -8248,7 +8296,7 @@ async function verifyClaimCascade(
   const buildUserPrompt = (
     mediaInput: ModelMediaInput,
     limits: EvidenceLimits = DEFAULT_EVIDENCE_LIMITS,
-    output: { hindiTakeawayOnly?: boolean; shorter?: boolean; contentLimits?: CheckedContentLimits } = {}
+    output: { hindiTakeawayOnly?: boolean; shorter?: boolean; contentLimits?: CheckedContentLimits; postImagesSent?: number } = {}
   ): string => {
     let prompt = "";
     if (unfurled) {
@@ -8308,6 +8356,10 @@ async function verifyClaimCascade(
         prompt +=
           `\n\nMEDIA ACCESS: The attached image is the YouTube video's public thumbnail${postImageChange ? ` (${postImageChange})` : ""}, chosen by its uploader. ` +
           `You have not seen the video or heard its audio. Read any text in the thumbnail, but do not describe anything beyond it. What it shows is your own observation, not a numbered source: say that it is what the video's thumbnail shows, and rest the verdict on the numbered sources.`;
+      } else if (mediaInput === "post_image" && (output.postImagesSent ?? 1) > 1) {
+        prompt +=
+          `\n\nMEDIA ACCESS: The ${output.postImagesSent} attached images are the post's first ${output.postImagesSent} images, in order (the first${postImageChange ? ` ${postImageChange}` : ""}). ` +
+          `They are part of what the post presents: read any text in them, since they can show what the post's claim rests on (a document, a screenshot). What they show is your own observation, not a numbered source: say that it is what the post's images show, and rest the verdict on the numbered sources.`;
       } else if (mediaInput === "post_image") {
         prompt +=
           `\n\nMEDIA ACCESS: The attached image is the post's image (the first image in the post${postImageChange ? `, ${postImageChange}` : ""}). ` +
@@ -8427,6 +8479,8 @@ async function verifyClaimCascade(
     searchStatus,
     searchQueries,
     postImageChange,
+    // How many images the post has (up to POST_IMAGES_MAX), for the report's note on what each check saw
+    postImagesInPost: postImageUrl && postImageUrl === unfurled?.postImageUrl ? Math.max(1, unfurled.postImageUrls?.length ?? 1) : postImageUrl ? 1 : 0,
     postImageIsVideoThumbnail: Boolean(youTubeThumbnail && postImageUrl === youTubeThumbnail),
     modelFrameTimes,
     visualNotes,
@@ -8719,7 +8773,7 @@ async function verifyClaimCascade(
     // What Gemini is actually sent: the uploaded file, else frames sampled from a linked video
     const geminiMediaInput: ModelMediaInput =
       mediaBuffer && mediaMime ? "uploaded_file" : modelFrames.length > 0 ? "sampled_frame" : postImage ? "post_image" : "none";
-    const geminiPrompt = buildUserPrompt(geminiMediaInput);
+    const geminiPrompt = buildUserPrompt(geminiMediaInput, DEFAULT_EVIDENCE_LIMITS, { postImagesSent: 1 + postExtraImages.length });
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 1 Gemini (user part, ${geminiPrompt.length} chars): ${geminiPrompt.replace(/\s+/g, " ")}`);
     console.info(
       `[Tier 1: Gemini] Prompt size: ${GEMINI_ANSWER_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(GEMINI_ANSWER_PROMPT + geminiPrompt)} tokens, system + user)${KNOW_MORE_ENABLED ? ", with Know more" : ""}`
@@ -8751,7 +8805,11 @@ async function verifyClaimCascade(
         userContents.push({ inlineData: { mimeType: "image/jpeg", data: frame.buffer.toString("base64") } });
       });
     } else if (postImage) {
-      userContents.push({ inlineData: { mimeType: postImage.mime, data: postImage.buffer.toString("base64") } });
+      const images = [postImage, ...postExtraImages];
+      images.forEach((image, i) => {
+        if (images.length > 1) userContents.push(`The post's image ${i + 1} of ${images.length}:`);
+        userContents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
+      });
     }
     userContents.push(geminiPrompt);
 
@@ -8844,7 +8902,7 @@ async function verifyClaimCascade(
         mediaMime,
         fileName,
         forensicsTelemetry,
-        { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${answer.model})` }
+        { ...requestExtras, evidenceGiven: evidenceGivenWith(DEFAULT_EVIDENCE_LIMITS), modelMediaInput: geminiMediaInput, answeredBy: `Gemini (${answer.model})`, postImagesSent: geminiMediaInput === "post_image" ? 1 + postExtraImages.length : undefined }
       );
     }
     console.warn(`[Tier 1: Gemini] No model answered. Falling through to ${mediaOnly ? "Tier 3 (vision models only)" : "Tier 2"}.`);
