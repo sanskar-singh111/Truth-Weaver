@@ -209,7 +209,7 @@ export function compactVideoSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT
 
 export const COMPACT_VIDEO_SYSTEM_PROMPT = compactVideoSystemPrompt();
 
-// The Gemini answer's extra field: a few points of background on the claim, each citing the
+// The Gemini answer's extra field, only with KNOW_MORE_ENABLED: a few points of background on the claim, each citing the
 // numbered sources it comes from (see server/knowMore.ts, which drops a point that cites none or
 // a number that does not exist). Only Gemini is asked for it: the backup tiers' output budget is
 // tight, so their prompt stays the full one above.
@@ -231,3 +231,11 @@ export function geminiSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT): str
 }
 
 export const GEMINI_SYSTEM_PROMPT = geminiSystemPrompt();
+
+/**
+ * The system prompt Gemini answers with: the full prompt as it is (its 650-token output limit,
+ * no "know_more") when the setting is off, and geminiSystemPrompt() when KNOW_MORE_ENABLED is on
+ */
+export function geminiAnswerPrompt(knowMore: boolean): string {
+  return knowMore ? GEMINI_SYSTEM_PROMPT : FACT_CHECK_SYSTEM_PROMPT;
+}
