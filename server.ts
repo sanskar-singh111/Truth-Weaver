@@ -80,6 +80,7 @@ import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./ser
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
 import { articleBody } from "./server/articleBody";
+import { xAltTexts, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -330,6 +331,9 @@ export interface UnfurledPost {
   // What else was read from the post or page itself besides verbatimContent (see
   // server/checkedContent.ts): content being checked, never a source
   checkedExtras?: CheckedContentItem[];
+  // An image for the visual notes only, when the post has no image of its own: the first photo
+  // of the post it quotes. Never sent to the media checks or the answering model.
+  notesImage?: { url: string; label: string; note: string };
 }
 
 // Everything read from the post or page itself, for the "content being checked" block: its text
@@ -571,6 +575,26 @@ async function fetchYouTubeWatchPage(videoId: string): Promise<string | null> {
 }
 const YOUTUBE_WATCH_PAGE_TIMEOUT_MS = 5_000;
 
+// The post an X post replies to, read with one FxTwitter call; null when it cannot be read
+const X_REPLY_PARENT_TIMEOUT_MS = 5_000;
+async function readXReplyParent(id: string): Promise<{ text: string; author: string | null; url: string | null } | null> {
+  try {
+    const resp = await fetch(`https://api.fxtwitter.com/status/${id}`, {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+      signal: AbortSignal.timeout(X_REPLY_PARENT_TIMEOUT_MS),
+    });
+    if (!resp.ok) {
+      console.warn(`[Unfurl] FxTwitter answered HTTP ${resp.status} for the replied-to post ${id}.`);
+      await resp.body?.cancel().catch(() => {});
+      return null;
+    }
+    return xReplyParent((await resp.json())?.tweet);
+  } catch (e: any) {
+    console.warn(`[Unfurl] The replied-to post ${id} could not be read: ${e?.name === "TimeoutError" ? `timed out after ${X_REPLY_PARENT_TIMEOUT_MS / 1000}s` : e?.message}`);
+    return null;
+  }
+}
+
 async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
   if (!rawUrl) return null;
   const cleanUrl = rawUrl.trim();
@@ -689,6 +713,23 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
               const { authorName: author, authorHandle: handle } = xAuthor(tweet.author?.name, tweet.author?.screen_name);
               const profileText = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 200) : "") || undefined;
               console.log(`[Unfurl] FxTwitter extracted tweet from ${author ?? handle ?? "an author it did not give"}: ${quotedOrLength(String(tweet.text ?? ""), 60)} (isVideo=${isVideo}, hasRawVid=${Boolean(rawVideoUrl)})`);
+              // What else the post carries (see server/postExtras.ts): the post it quotes, the
+              // post it replies to (one more FxTwitter call, only for a reply) and its alt text,
+              // all content being checked
+              const checkedExtras: CheckedContentItem[] = [];
+              const quoted = xQuotedPost(tweet);
+              if (quoted) checkedExtras.push({ kind: "quoted_post", text: quoted.text, author: quoted.author, url: quoted.url });
+              const parentId = xReplyParentId(tweet);
+              const parent = parentId ? await readXReplyParent(parentId) : null;
+              if (parent) checkedExtras.push({ kind: "reply_parent", text: parent.text, author: parent.author, url: parent.url ?? `https://x.com/i/status/${parentId}` });
+              const altTexts = xAltTexts(tweet);
+              if (altTexts.length > 0) checkedExtras.push({ kind: "alt_text", text: altTexts.join(" | ") });
+              console.log(
+                `[Unfurl] X post extras: quoted post ${quoted ? `by ${quoted.author ?? "an author not given"}` : "none"}; ` +
+                  `replies to ${parentId ? (parent ? `${parent.author ?? "a post"} (read)` : `post ${parentId} (not read)`) : "nothing"}; alt text on ${altTexts.length} image(s).`
+              );
+              // The quoted post's first photo goes to the visual notes when this post has no media of its own
+              const notesImage = mediaList.length === 0 && quoted?.imageUrl ? { url: quoted.imageUrl, label: "The image of the post it quotes (not this post's own media):", note: "the image of the post it quotes" } : undefined;
 
               return {
                 isSocialOrWeb: true,
@@ -713,6 +754,8 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
                 extractedSearchQuery: buildPostSearchQuery(tweet.text, postedAt(tweet.created_at)),
                 tweetId: id,
                 videoEmbedUrl: isVideo ? twitterEmbedUrl : undefined,
+                checkedExtras,
+                notesImage,
               };
             }
           } else {
@@ -6440,6 +6483,8 @@ export interface VisualNotes {
   // What the notes were written from: a post's image, a video's frames, or an image uploaded
   // with no claim (whose text lines are then read too)
   media: "post_image" | "video_frames" | "uploaded_image" | "video_thumbnail";
+  // What the image is, when it is not the post's own (the image of the post it quotes); null otherwise
+  image_note?: string | null;
   // How many images the model was shown (0 when the call was not made)
   images: number;
   place: string | null;
@@ -6798,9 +6843,12 @@ async function visualNotesForPost(
   imageReady: Promise<ModelImage | { error: string } | null>,
   // For a video whose speech is checked: the frames cut at its claims, ready when the speech
   // and screen stage ends (which has its own hard limit)
-  claimFramesReady: Promise<ClaimFrame[]> | null = null
+  claimFramesReady: Promise<ClaimFrame[]> | null = null,
+  // An image that is not the post's own (the image of the post it quotes): its label for the
+  // model, and what it is, for the notes
+  other: { label: string; note: string } | null = null
 ): Promise<VisualNotes> {
-  const failed = (error: string): VisualNotes => ({ ...emptyNotes(media, VISUAL_NOTES_MODEL, "Gemini"), error });
+  const failed = (error: string): VisualNotes => ({ ...emptyNotes(media, VISUAL_NOTES_MODEL, "Gemini"), image_note: other?.note ?? null, error });
   // With the speech check on, the video is downloaded before its frames are cut, and the notes
   // wait for the claim frames as well; both are bounded by the stage's own limit
   const waitMs = claimFramesReady ? Math.max(VISUAL_NOTES_MEDIA_WAIT_MS, SPEECH_STAGE_BUDGET_MS + 2_000) : VISUAL_NOTES_MEDIA_WAIT_MS;
@@ -6832,12 +6880,19 @@ async function visualNotesForPost(
       if (image === "late") return logNotes(failed(`${what} was not ready within ${VISUAL_NOTES_MEDIA_WAIT_MS / 1000}s`));
       if (!image) return logNotes(failed(`${what} was not downloaded`));
       if ("error" in image) return logNotes(failed(`${what} could not be prepared (${image.error})`));
-      images = [{ buffer: image.buffer, mime: image.mime, label: media === "uploaded_image" ? "The uploaded image:" : media === "video_thumbnail" ? "The video's thumbnail (the video itself was not downloaded):" : "The post's image:" }];
+      images = [
+        {
+          buffer: image.buffer,
+          mime: image.mime,
+          label: other?.label ?? (media === "uploaded_image" ? "The uploaded image:" : media === "video_thumbnail" ? "The video's thumbnail (the video itself was not downloaded):" : "The post's image:"),
+        },
+      ];
     }
   } finally {
     clearTimeout(timer);
   }
-  return logNotes(await writeVisualNotes(images, media, claimFrames.map((f) => f.id)));
+  const notes = await writeVisualNotes(images, media, claimFrames.map((f) => f.id));
+  return logNotes(other ? { ...notes, image_note: other.note } : notes);
 }
 
 // A frame cut at a video claim (see cutClaimFrames)
@@ -6860,7 +6915,7 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
-  const from = notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image";
+  const from = notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image");
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else
     console.warn(
@@ -7185,6 +7240,12 @@ async function verifyClaimCascade(
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
     : Promise.resolve(null);
+  // An image for the visual notes only, when the post has none of its own (the image of the post
+  // it quotes): never checked by Sightengine or Lens, never sent to the answering model
+  const notesOnlyImage = !mediaBuffer && !postImageUrl && !isLikelyVideoUrl(targetForensicMediaUrl) ? unfurled?.notesImage ?? null : null;
+  const notesOnlyImageWork: Promise<ModelImage | { error: string } | null> = notesOnlyImage
+    ? downloadLinkedImage(notesOnlyImage.url, Date.now() + LINKED_IMAGE_TIMEOUT_MS).then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
+    : Promise.resolve(null);
   // An image uploaded with no claim and no link: the claims in its own text are checked (see
   // claimsInImageText). Its text is read with the visual notes.
   const imageClaimsApply = Boolean(mediaBuffer) && Boolean(mediaMime?.startsWith("image/")) && !rawInput && !detectedUrl;
@@ -7199,7 +7260,7 @@ async function verifyClaimCascade(
         ? "video_frames"
         : youTubeThumbnail && postImageUrl === youTubeThumbnail
         ? "video_thumbnail"
-        : postImageUrl
+        : postImageUrl || notesOnlyImage
         ? "post_image"
         : null
       : isUploadedVideo && checkSpeech
@@ -7211,8 +7272,9 @@ async function verifyClaimCascade(
     ? await visualNotesForPost(
         notesMedia,
         videoFramesReady,
-        notesMedia === "uploaded_image" ? uploadImageWork : postImageWork,
-        checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null
+        notesMedia === "uploaded_image" ? uploadImageWork : postImageUrl ? postImageWork : notesOnlyImage ? notesOnlyImageWork : postImageWork,
+        checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null,
+        notesMedia === "post_image" && !postImageUrl && notesOnlyImage ? { label: notesOnlyImage.label, note: notesOnlyImage.note } : null
       )
     : null;
 
@@ -7887,7 +7949,7 @@ async function verifyClaimCascade(
     if (notes) {
       const quoted = (items: string[]) => items.map((t) => `"${t}"`).join("; ") || "none";
       lines.push(
-        `- Visual notes (a model listed what is visible in ${notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image"}): ` +
+        `- Visual notes (a model listed what is visible in ${notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} frame(s) of the video` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : "the post's image")}): ` +
           `subject or headline ${notes.subject ? `"${notes.subject}"` : "none"}; names ${quoted(notes.names)}; dates ${quoted(notes.dates)}; ` +
           `kind of place ${notes.place ?? "not told"}; other text ${quoted(notes.other_text)}; objects ${notes.objects.join(", ") || "none"}.`
       );
