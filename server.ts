@@ -79,6 +79,7 @@ import { authorTerms, mentionsAuthor, removeTerms } from "./server/authorQuery";
 import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./server/shownArticle";
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
+import { articleBody } from "./server/articleBody";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -1011,12 +1012,18 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
   let desc = "";
   let platform = host;
   let image: string | undefined;
+  // The page's main text, from the HTML just fetched (see server/articleBody.ts): content being
+  // checked, never a source
+  let bodyItems: CheckedContentItem[] | undefined;
   if (page.html) {
     const meta = readMetaTags(page.html);
     const title = extractPageHeadline(page.html, meta);
     desc = meta.get("og:description") || meta.get("description") || meta.get("twitter:description") || "";
     platform = meta.get("og:site_name") || host;
     image = meta.get("og:image");
+    const body = articleBody(page.html);
+    console.log(`[Unfurl] Article body: ${body ? `${body.length} chars read` : "none found (no <article> or run of paragraphs long enough)"}.`);
+    bodyItems = body ? [{ kind: "article_body", text: body }] : undefined;
     if (title) {
       return {
         isSocialOrWeb: true,
@@ -1026,6 +1033,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         canonicalUrl: cleanUrl,
         ...datedPage(page.html, cleanUrl),
         extractedSearchQuery: title.slice(0, 140),
+        checkedExtras: bodyItems,
       };
     }
     console.warn(`[Unfurl] No usable headline on ${cleanUrl}: og:title, twitter:title, <title> and <h1> are missing or only one or two words.`);
@@ -1058,6 +1066,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
       canonicalUrl: cleanUrl,
       ...datedPage(page.html, cleanUrl),
       extractedSearchQuery: desc.slice(0, 140),
+      checkedExtras: bodyItems,
     };
   }
 
