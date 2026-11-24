@@ -1,6 +1,7 @@
 // What else a social post carries besides its own text, read from the answers the platform
 // readers already get: an X post's quoted post, the post it replies to, its images' alt text and
-// the links in its text (FxTwitter), and a Reddit post's link and gallery. All of it is content being checked (see server/checkedContent.ts), never a source.
+// the links in its text (FxTwitter), a Reddit post's link, gallery and date, and a TikTok
+// video's date from its ID. All of it is content being checked (see server/checkedContent.ts), never a source.
 //
 // FxTwitter's field names, confirmed on a live call to api.fxtwitter.com/status/<id> and its
 // published OpenAPI description: "quote" (a status of the same shape, absent when the post quotes
@@ -161,4 +162,36 @@ export function redditImageUrls(post: any): string[] {
   if (fromGallery.length > 0) return fromGallery.slice(0, POST_IMAGES_MAX);
   const own = str(post?.url);
   return own && /^https:\/\/i\.redd\.it\/[^?#]+\.(jpe?g|png|webp)$/i.test(own) ? [own] : [];
+}
+
+/** When a Reddit post was made, from its "created_utc" (seconds), or null */
+export function redditPostDate(post: any): Date | null {
+  const seconds = Number(post?.created_utc);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const date = new Date(seconds * 1000);
+  return date.getTime() <= Date.now() + 24 * 60 * 60_000 ? date : null;
+}
+
+// A Reddit post's body is cut to this many characters: the backup tiers see less of it (see
+// CHECKED_CONTENT_LIMITS_BACKUP)
+export const REDDIT_BODY_MAX_CHARS = 1_500;
+
+// ------------------------------------------------------------------------------
+// TikTok
+// ------------------------------------------------------------------------------
+
+/**
+ * When a TikTok video was posted, from its ID: the top 32 bits of the 64-bit ID are the Unix
+ * time in seconds. null for an ID that gives no plausible date (before 2016 or in the future).
+ */
+export function tiktokDateFromId(id: string | null | undefined): Date | null {
+  if (!id || !/^\d{15,20}$/.test(id)) return null;
+  try {
+    const seconds = Number(BigInt(id) >> 32n);
+    const date = new Date(seconds * 1000);
+    const earliest = Date.UTC(2016, 0, 1);
+    return date.getTime() >= earliest && date.getTime() <= Date.now() + 24 * 60 * 60_000 ? date : null;
+  } catch {
+    return null;
+  }
 }

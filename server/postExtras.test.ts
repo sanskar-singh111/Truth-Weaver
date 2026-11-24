@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { POST_IMAGES_MAX, isOpenableLink, isProfileLink, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xPhotoUrls, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
+import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, isOpenableLink, redditPostDate, tiktokDateFromId, isProfileLink, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xPhotoUrls, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
 
 // FxTwitter's answer for a post, in the shape its API gives
 const tweet = (extra: Record<string, unknown> = {}) => ({
@@ -123,4 +123,23 @@ test("a Reddit gallery's images come from its JSON in gallery order, up to three
   assert.deepEqual(redditImageUrls({ url: "https://i.redd.it/single.png" }), ["https://i.redd.it/single.png"]);
   assert.deepEqual(redditImageUrls({ url: "https://news.example.test/story" }), []);
   assert.deepEqual(redditImageUrls({}), []);
+});
+
+test("a TikTok video's date is read from the top 32 bits of its ID", () => {
+  const id = (BigInt(1_700_000_000) * 2n ** 32n + 12_345n).toString();
+  assert.equal(tiktokDateFromId(id)?.toISOString(), "2023-11-14T22:13:20.000Z");
+  // Too short, not digits, too early or in the future
+  assert.equal(tiktokDateFromId("12345"), null);
+  assert.equal(tiktokDateFromId("abc"), null);
+  assert.equal(tiktokDateFromId((BigInt(1_000_000_000) * 2n ** 32n).toString()), null);
+  assert.equal(tiktokDateFromId((BigInt(Math.floor(Date.now() / 1000) + 30 * 86_400) * 2n ** 32n).toString()), null);
+  assert.equal(tiktokDateFromId(undefined), null);
+});
+
+test("a Reddit post's date is read from created_utc, and its body is kept to 1,500 characters", () => {
+  assert.equal(redditPostDate({ created_utc: 1_700_000_000 })?.toISOString(), "2023-11-14T22:13:20.000Z");
+  assert.equal(redditPostDate({ created_utc: "1700000000.0" })?.toISOString(), "2023-11-14T22:13:20.000Z");
+  assert.equal(redditPostDate({}), null);
+  assert.equal(redditPostDate({ created_utc: Date.now() / 1000 + 30 * 86_400 }), null);
+  assert.equal(REDDIT_BODY_MAX_CHARS, 1_500);
 });

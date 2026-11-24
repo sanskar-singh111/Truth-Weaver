@@ -86,3 +86,11 @@ test("when the only support is the claim's own article, the answer cannot be Sup
   // And its "sources" entry for the article is dropped
   assert.deepEqual(keepNumberedSources([{ n: 1, stance: "supports" }], () => ARTICLE, keys).kept, []);
 });
+
+test("a post text with a backup length is cut to it for the backup tiers only", () => {
+  const text = `A title - ${"body ".repeat(400)}`;
+  const item = { kind: "post_text" as const, text, backupMaxChars: 610 };
+  const quoted = (block: string) => block.match(/: "([^"]*)"/)![1];
+  assert.equal(quoted(checkedContentBlock([item], CHECKED_CONTENT_LIMITS_FULL)), text.replace(/\s+/g, " ").trim());
+  assert.ok(quoted(checkedContentBlock([item], CHECKED_CONTENT_LIMITS_BACKUP)).length <= 611);
+});

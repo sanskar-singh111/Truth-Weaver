@@ -80,7 +80,7 @@ import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./ser
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
 import { articleBody } from "./server/articleBody";
-import { POST_IMAGES_MAX, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xFirstLink, xPhotoUrls, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
+import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, isRedditMediaUrl, redditImageUrls, redditLinkedPage, redditPostDate, tiktokDateFromId, xAltTexts, xFirstLink, xPhotoUrls, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -335,15 +335,19 @@ export interface UnfurledPost {
   // server/checkedContent.ts): content being checked, never a source
   checkedExtras?: CheckedContentItem[];
   // An image for the visual notes only, when the post has no image of its own: the first photo
-  // of the post it quotes. Never sent to the media checks or the answering model.
-  notesImage?: { url: string; label: string; note: string };
+  // of the post it quotes, or a TikTok video's thumbnail. Never sent to the answering model.
+  notesImage?: { url: string; label: string; note: string; media?: "post_image" | "video_thumbnail" };
+  // For the backup tiers: the post's text is cut to this many characters (a Reddit post's title
+  // and the first 600 characters of its body)
+  postTextBackupChars?: number;
 }
 
 // Everything read from the post or page itself, for the "content being checked" block: its text
 // (unless it is a placeholder or only the words of its address), then what else was read
 function checkedContentOf(post: UnfurledPost | null | undefined): CheckedContentItem[] {
   if (!post) return [];
-  const own: CheckedContentItem[] = post.contentIsPlaceholder || post.urlOnlyReason || !post.verbatimContent.trim() ? [] : [{ kind: "post_text", text: post.verbatimContent }];
+  const own: CheckedContentItem[] =
+    post.contentIsPlaceholder || post.urlOnlyReason || !post.verbatimContent.trim() ? [] : [{ kind: "post_text", text: post.verbatimContent, backupMaxChars: post.postTextBackupChars }];
   return [...own, ...(post.checkedExtras ?? [])];
 }
 
@@ -977,6 +981,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
           const watchHtml = await watchPage;
           const uploadDay = watchHtml ? youTubePublishedDay(watchHtml) : null;
           console.log(`[Unfurl] YouTube upload date: ${uploadDay ?? (watchHtml ? "not found on the watch page" : "the watch page could not be read")}.`);
+          // The uploader's description, from the watch page already read: content being checked
+          const description = watchHtml ? (readMetaTags(watchHtml).get("og:description") || readMetaTags(watchHtml).get("description") || "").trim() : "";
+          console.log(`[Unfurl] YouTube description: ${description ? `${description.length} chars` : "none on the watch page"}.`);
           return {
             isSocialOrWeb: true,
             platform: "YouTube",
@@ -992,6 +999,7 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             publishedDate: uploadDay ?? undefined,
             publishedDateFrom: uploadDay ? "platform" : undefined,
             extractedSearchQuery: `${String(yData.title).trim()} fact check`,
+            checkedExtras: description ? [{ kind: "description", text: description }] : undefined,
           };
         }
         console.warn("[Unfurl] YouTube oEmbed gave no title; the page is read instead.");
@@ -1014,8 +1022,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         const post = rData?.[0]?.data?.children?.[0]?.data;
         if (post) {
           const title = post.title || "";
-          const selftext = post.selftext ? post.selftext.slice(0, 600) : "";
+          const selftext = post.selftext ? post.selftext.slice(0, REDDIT_BODY_MAX_CHARS) : "";
           const content = selftext ? `${title} - ${selftext}` : title;
+          const createdAt = redditPostDate(post);
           const isRedditVid = Boolean(post.is_video || post.media?.reddit_video);
           const rVidUrl = post.media?.reddit_video?.fallback_url || (post.url?.match(/\.(mp4|webm)/i) ? post.url : undefined);
           // A link post's page is read as content being checked; its address is never media
@@ -1040,6 +1049,10 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             canonicalUrl: cleanUrl,
             extractedSearchQuery: `${title.slice(0, 140)}`,
             checkedExtras: linked ? [linked] : undefined,
+            publishedDate: createdAt ? `${createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined,
+            publishedDateFrom: createdAt ? "platform" : undefined,
+            // The backup tiers see the title and the body's first 600 characters
+            postTextBackupChars: selftext ? title.trim().length + 3 + 600 : undefined,
           };
         }
       } else {
@@ -1061,6 +1074,9 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         const content = oembedPostText(ttData.title, ttData.author_name, "by");
         if (content) {
           const handle = typeof ttData.author_unique_id === "string" && ttData.author_unique_id.trim() ? `@${ttData.author_unique_id.trim().replace(/^@/, "")}` : undefined;
+          // When it was posted, from the video's ID (see tiktokDateFromId)
+          const postedAt = tiktokDateFromId(cleanUrl.match(/\/video\/(\d+)/i)?.[1]);
+          console.log(`[Unfurl] TikTok post date: ${postedAt ? `${postedAt.toISOString().slice(0, 10)} (from the video ID)` : "not read from the video ID"}.`);
           return {
             isSocialOrWeb: true,
             platform: "TikTok",
@@ -1070,6 +1086,13 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
             mediaUrls: ttData.thumbnail_url ? [ttData.thumbnail_url] : [],
             canonicalUrl: cleanUrl,
             extractedSearchQuery: String(ttData.title).trim().slice(0, 140),
+            publishedDate: postedAt ? `${postedAt.toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined,
+            publishedDateFrom: postedAt ? "platform" : undefined,
+            // Its thumbnail goes to the visual notes, as a thumbnail (the video is not downloaded)
+            notesImage:
+              typeof ttData.thumbnail_url === "string" && /^https:\/\//i.test(ttData.thumbnail_url)
+                ? { url: ttData.thumbnail_url, label: "The TikTok video's thumbnail (the video itself was not downloaded):", note: "the TikTok video's thumbnail", media: "video_thumbnail" }
+                : undefined,
           };
         }
         console.warn("[Unfurl] TikTok oEmbed gave no title; the page is read instead.");
@@ -7014,7 +7037,9 @@ export async function writeSearchQuery(input: {
   const notesLines =
     notes && (notes.place || notes.subject || notes.names.length > 0 || notes.dates.length > 0 || notes.other_text.length > 0 || notes.objects.length > 0)
       ? [
-          `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : notes.media === "video_thumbnail" ? "a video (notes from its thumbnail only)" : "an image"}`,
+          notes.image_note && notes.media === "post_image"
+            ? `Media: none of the post's own; the notes are from ${notes.image_note}`
+            : `Media in the post: ${notes.media === "video_frames" ? `a video (notes from ${notes.images} still frame(s))` : notes.media === "video_thumbnail" ? "a video (notes from its thumbnail only)" : notes.images > 1 ? `${notes.images} images` : "an image"}`,
           "What is visible in it (notes by a model that looked at the media; they list what can be seen, not what happened):",
           `- Subject line or headline: ${notes.subject ? `"${notes.subject}"` : "none"}`,
           `- Names of people and organisations, as written: ${notes.names.map((t) => `"${t}"`).join("; ") || "none"}`,
@@ -7333,8 +7358,10 @@ async function verifyClaimCascade(
         ? "video_frames"
         : youTubeThumbnail && postImageUrl === youTubeThumbnail
         ? "video_thumbnail"
-        : postImageUrl || notesOnlyImage
+        : postImageUrl
         ? "post_image"
+        : notesOnlyImage
+        ? notesOnlyImage.media ?? "post_image"
         : null
       : isUploadedVideo && checkSpeech
       ? "video_frames"
@@ -7347,7 +7374,7 @@ async function verifyClaimCascade(
         videoFramesReady,
         notesMedia === "uploaded_image" ? uploadImageWork : postImageUrl ? postImageWork : notesOnlyImage ? notesOnlyImageWork : postImageWork,
         checkSpeech ? videoSpeechReady.then((speech) => (speech && speech.status !== "timed_out" ? claimFrames.filter((f) => speech.claims.some((c) => c.id === f.id)) : [])) : null,
-        notesMedia === "post_image" && !postImageUrl && notesOnlyImage ? { label: notesOnlyImage.label, note: notesOnlyImage.note } : null,
+        !postImageUrl && notesOnlyImage ? { label: notesOnlyImage.label, note: notesOnlyImage.note } : null,
         notesMedia === "post_image" && postImageUrl ? postExtraImagesWork : null
       )
     : null;

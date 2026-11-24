@@ -19,6 +19,9 @@ export interface CheckedContentItem {
   url?: string | null;
   // Who wrote it (a quoted post's or replied-to post's author), when known
   author?: string | null;
+  // For the backup tiers: cut to this many characters, when it is to be cut at all (a Reddit
+  // post's body); the post's own text is otherwise never cut
+  backupMaxChars?: number;
 }
 
 // How much of each item the answering model is shown: Gemini has room for more; the backup tiers
@@ -28,9 +31,11 @@ export interface CheckedContentLimits {
   body: number;
   // Each other item (quoted post, reply parent, alt text, description)
   other: number;
+  // Whether these are the backup tiers' limits (see CheckedContentItem.backupMaxChars)
+  backup: boolean;
 }
-export const CHECKED_CONTENT_LIMITS_FULL: CheckedContentLimits = { body: 1_500, other: 600 };
-export const CHECKED_CONTENT_LIMITS_BACKUP: CheckedContentLimits = { body: 600, other: 300 };
+export const CHECKED_CONTENT_LIMITS_FULL: CheckedContentLimits = { body: 1_500, other: 600, backup: false };
+export const CHECKED_CONTENT_LIMITS_BACKUP: CheckedContentLimits = { body: 600, other: 300, backup: true };
 
 export const CHECKED_CONTENT_HEADING = "CONTENT BEING CHECKED (not a source)";
 
@@ -63,7 +68,12 @@ export function checkedContentBlock(items: CheckedContentItem[], limits: Checked
   const lines = items
     .filter((item) => item.text.trim() !== "")
     .map((item) => {
-      const text = item.kind === "post_text" ? item.text.trim() : clip(item.text, BODY_KINDS.includes(item.kind) ? limits.body : limits.other);
+      const text =
+        item.kind === "post_text"
+          ? limits.backup && item.backupMaxChars
+            ? clip(item.text, item.backupMaxChars)
+            : item.text.trim()
+          : clip(item.text, BODY_KINDS.includes(item.kind) ? limits.body : limits.other);
       const from = [item.author ? `by ${item.author}` : null, item.url ? `at ${item.url}` : null].filter(Boolean).join(", ");
       return `- ${LABELS[item.kind]}${from ? ` (${from})` : ""}: "${text}"`;
     });
