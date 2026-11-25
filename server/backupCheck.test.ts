@@ -179,7 +179,7 @@ test("the verify input has the claims and the numbered sources, cut to fit its t
   // Nothing fits: no input
   assert.equal(verifyInput(claims, long, estimate, 10), null);
   assert.equal(VERIFY_INPUT_MAX_TOKENS, 3000);
-  assert.equal(VERIFY_OUTPUT_MAX_TOKENS, 700);
+  assert.equal(VERIFY_OUTPUT_MAX_TOKENS, 1_000);
 });
 
 test("the verify instruction asks for parts in the claim's language and exact quotes in the source's, with yes or no", () => {

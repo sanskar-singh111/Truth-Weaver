@@ -306,7 +306,8 @@ const verdictOf = (claim: CheckedClaim): CheckedVerdict => claim.verdict ?? "Sup
 
 // The verify call's prompt and answer may come to about this many tokens, estimated
 export const VERIFY_INPUT_MAX_TOKENS = 3_000;
-export const VERIFY_OUTPUT_MAX_TOKENS = 700;
+// 1,000: with "shows" on every part, answers came to 694 of a former 700 and one was cut off
+export const VERIFY_OUTPUT_MAX_TOKENS = 1_000;
 // A source is cut to no fewer characters than this to fit the input; one that would need more cut is left out
 const VERIFY_SOURCE_MIN_CHARS = 120;
 
