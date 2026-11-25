@@ -315,7 +315,8 @@ export const VERIFY_INSTRUCTION =
   `You check claims against numbered sources, part by part. Each claim comes with the verdict another model gave it. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
   `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. ` +
   `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
-  `"states" is "yes" only when the quotes themselves do that to the part: the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
+  `"states" answers one question: do the quotes themselves do what "shows" says? So for "shows": "contradicts", "states" is "yes" when the quotes say the opposite of the part, and for "context", "yes" when they give that fact. It is "yes" only for the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
+  `Example for a claim rated Contradicted: {"part": "the bridge opened in May", "quotes": [{"source": 2, "quote": "the bridge will not open until next year"}], "shows": "contradicts", "states": "yes"}. ` +
   `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "shows": "states" | "contradicts" | "context", "states": "yes" | "no"}]}]}, one entry per claim.`;
 
 export interface VerifySource {
@@ -584,6 +585,16 @@ export function overallFailure(result: BackupCheckResult | null, overallVerdict:
   if (!result || !isChecked(overallVerdict)) return null;
   const failed = result.claims.filter((c) => !c.ok && (c.id === OVERALL_CLAIM_ID || c.verdict === overallVerdict));
   return failed.length > 0 ? { verdict: overallVerdict, notice: backupNotice(overallVerdict), failed } : null;
+}
+
+/** The log lines for the parts the verifier listed: claim, what the quotes do, its yes or no, and how it fared */
+export function describeParts(result: BackupCheckResult, prepared: PreparedCheck): string[] {
+  return prepared.parts.map(
+    (row) =>
+      `[Backup check] ${result.tier} | part [${row.part.claim ?? "?"}] "${row.part.part.replace(/\s+/g, " ").slice(0, 70)}" | shows ${row.part.shows ?? "states"} | ` +
+      `${row.part.states ? "yes" : "no"} | ${fragmentsOf(row.part).length} quote(s) from ${[...new Set(fragmentsOf(row.part).map((f) => f.source ?? "?"))].map((n) => `[${n}]`).join(", ") || "none"} | ` +
+      `${row.failed === null ? "passed" : `failed: ${row.failed}`}`
+  );
 }
 
 /** The log line for one claim checked */

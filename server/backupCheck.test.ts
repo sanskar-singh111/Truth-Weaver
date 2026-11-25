@@ -189,6 +189,8 @@ test("the verify instruction asks for parts in the claim's language and exact qu
   assert.match(VERIFY_INSTRUCTION, /at most 25/);
   assert.match(VERIFY_INSTRUCTION, /"states": "yes" \| "no"/);
   assert.match(VERIFY_INSTRUCTION, /"shows": "states" \| "contradicts" \| "context"/);
+  // "states" says whether the quotes do what "shows" says: a contradicting quote gets "yes"
+  assert.match(VERIFY_INSTRUCTION, /for "shows": "contradicts", "states" is "yes" when the quotes say the opposite of the part/);
 });
 
 test("the Supported claims of an answer are found, and the failed ones made Unverified with the notice", () => {

@@ -140,6 +140,7 @@ import {
   VERIFY_OUTPUT_MAX_TOKENS,
   applyToAnswer as applyBackupCheck,
   describeCheck,
+  describeParts,
   finishCheck,
   prepareCheck,
   checkedClaims,
@@ -8634,7 +8635,9 @@ async function verifyClaimCascade(
           },
         }
       : null;
-    const result = finishCheck(tier, answered.model, prepareCheck(claims, verify.parts, sourceTexts), verify.outcome, time);
+    const prepared = prepareCheck(claims, verify.parts, sourceTexts);
+    const result = finishCheck(tier, answered.model, prepared, verify.outcome, time);
+    for (const line of describeParts(result, prepared)) console.log(line);
     for (const row of result.claims) console.log(describeCheck(result, row));
     applyBackupCheck(parsed, result);
     return result;
