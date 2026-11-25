@@ -360,10 +360,17 @@ test("a Contradicted claim passes when its parts are quoted word for word and on
   assert.equal(changed.allOk, false);
   // The verifier's no
   assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, sayNo(contradictedParts, 1), cSourceTexts), answered).allOk, false);
-  // An element of the claim no part carries (its number)
+  // A contradicted part that carries none of the claim's elements is not about this claim
   const uncovered = finishCheck("t", "m", prepareCheck(claimsHere, [contradictedParts[0], { ...contradictedParts[1], part: "for that long" }], cSourceTexts), answered);
   assert.equal(uncovered.allOk, false);
-  assert.match(uncovered.claims[0].why ?? "", /number "5"/);
+  assert.match(uncovered.claims[0].why ?? "", /no part about it is contradicted/);
+  // A part no source states (a false claim's) goes unquoted and does not fail it
+  const unquoted = finishCheck("t", "m", prepareCheck(claimsHere, [{ claim: "overall", part: "The Dunmore council approved the Kestrel Bridge", source: null, quotes: [], shows: "states", states: false }, contradictedParts[1]], cSourceTexts), answered);
+  assert.equal(unquoted.allOk, true, unquoted.claims[0].why ?? "");
+  // A quote that is not in its source word for word fails it, even on another part
+  const misquoted = finishCheck("t", "m", prepareCheck(claimsHere, [{ ...contradictedParts[0], quote: "The council approved the bridge on Monday" }, contradictedParts[1]], cSourceTexts), answered);
+  assert.equal(misquoted.allOk, false);
+  assert.match(misquoted.claims[0].why ?? "", /word for word/);
   // A failed verify call
   assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), { kind: "failed", why: "timeout", who: null }).allOk, false);
 });

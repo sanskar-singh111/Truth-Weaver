@@ -9,13 +9,16 @@
 // Contradicted claim, contradict it, or, for a Misleading one, give the context it leaves out (see
 // VERIFY_INSTRUCTION and PartShows). This file checks, in code:
 //   1. every quote is in its source's text, word for word (see quoteInSource);
-//   2. every element of each claim is in one of the parts that passed (see claimElements);
-//   3. a Contradicted claim has a part its quotes contradict, a Misleading one a part they give
-//      the missing context of;
+//   2. for a Supported claim, every element of it is in one of the parts that passed (see
+//      claimElements), and every part listed for it passed;
+//   3. for a Contradicted claim, a part about it that its quotes contradict, and for a Misleading
+//      one a part they give the missing context of, carrying one of its elements; a false claim's
+//      other parts are often stated by no source, so they may go unquoted, but a quote that is
+//      not in its source word for word still fails it;
 //   4. for a post the time-match rule applies to (see server/timeMatch.ts), a source quoted for
 //      the claim, of the kind its verdict rests on, is about the post's time.
-// A part counts only when every quote passes and the verifier said "yes". Anything missing or
-// failed, or a verify call that failed, makes the claim Unverified (see backupNotice).
+// A part counts only when every quote passes and the verifier said "yes". Anything else, or a
+// verify call that failed, makes the claim Unverified (see backupNotice).
 // Gemini's answers are never checked here. A video claim is checked only when Supported: a backup
 // model's Contradicted or Misleading on one is never kept (see server/videoSpeech.ts).
 
@@ -164,11 +167,6 @@ export interface QuotedPart {
 // What a part's quotes do: state it, contradict it (for a Contradicted claim), or give the context
 // it leaves out that changes what it means (for a Misleading one)
 export type PartShows = "states" | "contradicts" | "context";
-const SHOWS_FOR: Record<CheckedVerdict, PartShows[]> = {
-  Supported: ["states"],
-  Contradicted: ["states", "contradicts"],
-  Misleading: ["states", "context"],
-};
 // The kind of part a verdict rests on: a Contradicted claim needs a part its quotes contradict, a
 // Misleading one a part they give the missing context of
 const RESTS_ON: Record<CheckedVerdict, PartShows> = { Supported: "states", Contradicted: "contradicts", Misleading: "context" };
@@ -370,8 +368,10 @@ export function verifyModelOrder(models: string[], answeredModel: string, prefer
 
 export interface PreparedCheck {
   claims: CheckedClaim[];
-  // Every part listed, the claims it belongs to, and why it failed (null: it passed)
-  parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null }>;
+  // Every part listed, the claims it belongs to, and why it failed (null: it passed).
+  // `misquoted`: it failed on its quotes themselves (one not in its source word for word, one
+  // naming no numbered source, or too many), not merely for having none or the verifier's no
+  parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null; misquoted: boolean }>;
 }
 
 /** The ids a part belongs to: its own claim's when that is one of the checked ones, else every one */
@@ -398,14 +398,15 @@ function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n
 export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[]): PreparedCheck {
   const rows: PreparedCheck["parts"] = parts.map((part) => {
     const pieces = fragmentsOf(part);
+    const quoteFailure =
+      pieces.length > MAX_QUOTES_PER_PART
+        ? `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`
+        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ?? null;
     const failed =
       pieces.length === 0
         ? `part "${part.part}" has no quote`
-        : pieces.length > MAX_QUOTES_PER_PART
-        ? `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`
-        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ??
-          (part.states === true ? null : `the verifier said its quotes do not state part "${part.part}"`);
-    return { part, owners: ownersOf(part, claims), failed };
+        : quoteFailure ?? (part.states === true ? null : `the verifier said its quotes do not state part "${part.part}"`);
+    return { part, owners: ownersOf(part, claims), failed, misquoted: quoteFailure !== null };
   });
   return { claims, parts: rows };
 }
@@ -434,18 +435,83 @@ export interface BackupTimeCheck {
 const elementList = (missing: ClaimElement[]) =>
   missing.map((e) => (e.kind === "name" || e.kind === "number" || e.kind === "quantifier" ? `${e.kind} "${e.text}"` : e.kind)).join(", ");
 
+type Row = PreparedCheck["parts"][number];
+
+// The numbered sources quoted in these parts
+const quotedSourcesOf = (rows: Row[]) => [...new Set(rows.flatMap((row) => fragmentsOf(row.part).map((f) => f.source).filter((n): n is number => n !== null)))];
+
+const timeFailure = (rows: Row[], time: BackupTimeCheck | null): string | null => {
+  if (!time) return null;
+  const quoted = quotedSourcesOf(rows);
+  return quoted.some((n) => time.sameTime(n)) ? null : `no source quoted for it (${quoted.map((n) => `[${n}]`).join(", ")}) is about the post's time (${time.postDay})`;
+};
+
+/**
+ * Why a Supported claim is not shown, or null: every part listed for it passed and its quotes
+ * state it, every element of the claim is in a part of the pool of parts whose quotes state them,
+ * and (with `time`) a source quoted for it is about the post's time.
+ */
+function supportedFailure(claim: CheckedClaim, prepared: PreparedCheck, owned: Row[], elements: ClaimElement[], kindOf: (p: QuotedPart) => PartShows, time: BackupTimeCheck | null): string | null {
+  const passing = prepared.parts.filter((row) => row.failed === null && kindOf(row.part) === "states");
+  const missing = elements.filter((e) => !passing.some((p) => e.covers(p.part.part)));
+  const relevant = passing.filter((row) => row.owners.includes(claim.id) || elements.some((e) => e.covers(row.part.part)));
+  const wrongKind = owned.find((o) => o.failed === null && kindOf(o.part) !== "states");
+  return (
+    owned.find((o) => o.failed !== null)?.failed ??
+    (wrongKind
+      ? `the verifier said the quotes for part "${wrongKind.part.part}" ${kindOf(wrongKind.part) === "contradicts" ? "contradict it" : "give context it leaves out"}, which does not show Supported`
+      : passing.length === 0
+      ? "no part was listed with a quote"
+      : owned.length === 0 && elements.length === 0
+      ? "no part was listed for it, and it has no name, number or condition the other parts could show"
+      : missing.length > 0
+      ? `no part shown by a quote states its ${elementList(missing)}`
+      : timeFailure(relevant, time))
+  );
+}
+
+/**
+ * Why a Contradicted or Misleading claim is not shown, or null. A false claim's parts are often
+ * stated by no source, so a part with no quote, or one the verifier said no to, is only not
+ * shown; but a part whose quote is not in its source word for word fails the claim. The claim
+ * is shown when a part whose quotes contradict it (Contradicted) or give the context it leaves
+ * out (Misleading) passed, is listed for it or carries one of its elements, carries one of its
+ * elements when it has any (so the contradiction is about this claim), and (with `time`) quotes
+ * a source about the post's time.
+ */
+function refutedFailure(
+  claim: CheckedClaim,
+  verdict: "Contradicted" | "Misleading",
+  prepared: PreparedCheck,
+  owned: Row[],
+  elements: ClaimElement[],
+  kindOf: (p: QuotedPart) => PartShows,
+  time: BackupTimeCheck | null
+): string | null {
+  const misquoted = owned.find((o) => o.misquoted);
+  if (misquoted) return misquoted.failed;
+  const carries = (row: Row) => elements.some((e) => e.covers(row.part.part));
+  const restsOn = prepared.parts.filter(
+    (row) => row.failed === null && kindOf(row.part) === RESTS_ON[verdict] && (row.owners.includes(claim.id) || carries(row)) && (elements.length === 0 || carries(row))
+  );
+  if (restsOn.length === 0) {
+    return verdict === "Contradicted"
+      ? "no part about it is contradicted by a quote word for word from a source"
+      : "no part about it is given missing context by a quote word for word from a source";
+  }
+  return timeFailure(restsOn, time);
+}
+
 /**
  * The result, from the verify call and the checks in code. A failed verify call fails every
  * claim. Every part that passed (its quotes are in their sources and the verifier said yes)
- * goes into one pool for the whole answer, by what its quotes do (see PartShows): a Supported
- * claim draws only on parts they state, a Contradicted one also on parts they contradict, a
- * Misleading one also on parts they give the missing context of. A claim passes when no part
- * listed for it failed or is of a kind its verdict does not take, every element of it (see
- * claimElements) is in a part of its pool, whichever claim that part was listed under (a
- * sub-claim of the overall claim is shown by the overall claim's parts), a Contradicted or
- * Misleading claim has a part of the kind its verdict rests on (see RESTS_ON), and, when `time`
- * is given, a source quoted for it in a part of that kind is about the post's time. A claim with
- * no part of its own passes only on elements it has: one with nothing to check is not shown.
+ * goes into one pool for the whole answer. A Supported claim passes when no part listed for it
+ * failed, every element of it (see claimElements) is in a part of the pool whose quotes state it,
+ * whichever claim that part was listed under (a sub-claim of the overall claim is shown by the
+ * overall claim's parts), and, when `time` is given, a source quoted for it is about the post's
+ * time; one with no part of its own and nothing to check is not shown (see supportedFailure).
+ * A Contradicted or Misleading claim needs one part about it whose quotes contradict it or give
+ * the missing context, and no misquoted part (see refutedFailure).
  */
 export function finishCheck(tier: string, model: string, prepared: PreparedCheck, verify: VerifyOutcome, time: BackupTimeCheck | null = null): BackupCheckResult {
   const { claims } = prepared;
@@ -453,36 +519,12 @@ export function finishCheck(tier: string, model: string, prepared: PreparedCheck
     const why = `the verify call failed (${verify.why})`;
     return { tier, model, verifier: verify.who, claims: claims.map((c) => ({ id: c.id, text: c.text, verdict: verdictOf(c), parts: 0, ok: false, why })), allOk: false };
   }
+  const kindOf = (part: QuotedPart): PartShows => part.shows ?? "states";
   const rows = claims.map((claim) => {
     const verdict = verdictOf(claim);
-    const accepted = SHOWS_FOR[verdict];
-    const kindOf = (part: QuotedPart): PartShows => part.shows ?? "states";
-    const passing = prepared.parts.filter((row) => row.failed === null && accepted.includes(kindOf(row.part)));
     const owned = prepared.parts.filter((row) => row.owners.includes(claim.id));
     const elements = claimElements(claim.text);
-    const missing = elements.filter((e) => !passing.some((p) => e.covers(p.part.part)));
-    // The parts that show this claim: its own, and those that carry one of its elements
-    const relevant = passing.filter((row) => row.owners.includes(claim.id) || elements.some((e) => e.covers(row.part.part)));
-    const restsOn = verdict === "Supported" ? relevant : relevant.filter((row) => kindOf(row.part) === RESTS_ON[verdict]);
-    const wrongKind = owned.find((o) => o.failed === null && !accepted.includes(kindOf(o.part)));
-    const quotedSources = [...new Set(restsOn.flatMap((row) => fragmentsOf(row.part).map((f) => f.source).filter((n): n is number => n !== null)))];
-    const why =
-      owned.find((o) => o.failed !== null)?.failed ??
-      (wrongKind
-        ? `the verifier said the quotes for part "${wrongKind.part.part}" ${kindOf(wrongKind.part) === "contradicts" ? "contradict it" : kindOf(wrongKind.part) === "context" ? "give context it leaves out" : "state it"}, which does not show ${verdict}`
-        : passing.length === 0
-        ? "no part was listed with a quote"
-        : owned.length === 0 && elements.length === 0
-        ? "no part was listed for it, and it has no name, number or condition the other parts could show"
-        : missing.length > 0
-        ? `no part shown by a quote states its ${elementList(missing)}`
-        : restsOn.length === 0
-        ? verdict === "Contradicted"
-          ? "no part's quotes contradict it"
-          : "no part's quotes give the context it leaves out"
-        : time && !quotedSources.some((n) => time.sameTime(n))
-        ? `no source quoted for it (${quotedSources.map((n) => `[${n}]`).join(", ")}) is about the post's time (${time.postDay})`
-        : null);
+    const why = verdict === "Supported" ? supportedFailure(claim, prepared, owned, elements, kindOf, time) : refutedFailure(claim, verdict, prepared, owned, elements, kindOf, time);
     return { id: claim.id, text: claim.text, verdict, parts: owned.length, ok: why === null, why };
   });
   return { tier, model, verifier: verify.who, claims: rows, allOk: rows.every((r) => r.ok) };
