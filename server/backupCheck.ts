@@ -12,7 +12,8 @@
 //   2. for a Supported claim, every element of it is in one of the parts that passed (see
 //      claimElements), and every part listed for it passed;
 //   3. for a Contradicted claim, a part about it that its quotes contradict, and for a Misleading
-//      one a part they give the missing context of, carrying one of its elements; a false claim's
+//      one a part they give the missing context of, carrying one of its elements, with the relation
+//      "opposite" or "official_denial_or_factcheck" (see PartRelation); a false claim's
 //      other parts are often stated by no source, so they may go unquoted, but a quote that is
 //      not in its source word for word still fails it;
 //   4. for a post the time-match rule applies to (see server/timeMatch.ts), a source quoted for
@@ -162,6 +163,24 @@ export interface QuotedPart {
   states?: boolean;
   // What the quotes do to the part (see PartShows); "states" when not given
   shows?: PartShows;
+  // For a part whose quotes contradict it or give missing context: how they bear on it (see
+  // PartRelation); null when the verifier gave none or one not on the list
+  relation?: PartRelation | null;
+}
+
+// How a contradicting or context quote bears on its part: it says the opposite or makes the part
+// impossible; an official body or a fact-checker says the claim is false; or it is only about the
+// same topic (a source saying something lowers the risk of a condition does not contradict a
+// claim that it cures it). Only the first two show a Contradicted or Misleading claim.
+export type PartRelation = "opposite" | "official_denial_or_factcheck" | "related_only";
+export const SHOWING_RELATIONS: PartRelation[] = ["opposite", "official_denial_or_factcheck"];
+
+function readRelation(value: unknown): PartRelation | null {
+  const v = typeof value === "string" ? value.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
+  if (v === "opposite") return "opposite";
+  if (v === "official_denial_or_factcheck" || v === "official_denial_or_fact_check") return "official_denial_or_factcheck";
+  if (v === "related_only") return "related_only";
+  return null;
 }
 
 // What a part's quotes do: state it, contradict it (for a Contradicted claim), or give the context
@@ -212,6 +231,7 @@ function readPart(entry: any, claim: string | null): QuotedPart | null {
     quotes: pieces,
     states: typeof entry.states === "string" ? entry.states.trim().toLowerCase() === "yes" : entry.states === true,
     shows: readShows(entry.shows),
+    relation: readRelation(entry.relation),
   };
 }
 
@@ -316,8 +336,9 @@ export const VERIFY_INSTRUCTION =
   `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. ` +
   `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
   `"states" answers one question: do the quotes themselves do what "shows" says? So for "shows": "contradicts", "states" is "yes" when the quotes say the opposite of the part, and for "context", "yes" when they give that fact. It is "yes" only for the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
-  `Example for a claim rated Contradicted: {"part": "the bridge opened in May", "quotes": [{"source": 2, "quote": "the bridge will not open until next year"}], "shows": "contradicts", "states": "yes"}. ` +
-  `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "shows": "states" | "contradicts" | "context", "states": "yes" | "no"}]}]}, one entry per claim.`;
+  `For a "contradicts" or "context" part, add "relation": "opposite" (the quotes say the opposite of the part, or make it impossible), "official_denial_or_factcheck" (an official body or a fact-checker says the claim is false) or "related_only" (the quotes are about the same topic but do not contradict the part: a source saying something lowers the risk of a condition does not contradict a claim that it cures it). ` +
+  `Example for a claim rated Contradicted: {"part": "the bridge opened in May", "quotes": [{"source": 2, "quote": "the bridge will not open until next year"}], "shows": "contradicts", "relation": "opposite", "states": "yes"}. ` +
+  `Reply with one JSON object and nothing else: {"claims": [{"claim": "<claim id>", "parts": [{"part": "<a few words>", "quotes": [{"source": <n>, "quote": "<exact words>"}], "shows": "states" | "contradicts" | "context", "relation": "opposite" | "official_denial_or_factcheck" | "related_only" (only with "contradicts" or "context"), "states": "yes" | "no"}]}]}, one entry per claim.`;
 
 export interface VerifySource {
   n: number;
@@ -493,10 +514,15 @@ function refutedFailure(
   const misquoted = owned.find((o) => o.misquoted);
   if (misquoted) return misquoted.failed;
   const carries = (row: Row) => elements.some((e) => e.covers(row.part.part));
-  const restsOn = prepared.parts.filter(
+  const ofKind = prepared.parts.filter(
     (row) => row.failed === null && kindOf(row.part) === RESTS_ON[verdict] && (row.owners.includes(claim.id) || carries(row)) && (elements.length === 0 || carries(row))
   );
+  // Only a quote that says the opposite, or an official denial or fact-check, shows it
+  const restsOn = ofKind.filter((row) => row.part.relation && SHOWING_RELATIONS.includes(row.part.relation));
   if (restsOn.length === 0) {
+    if (ofKind.length > 0) {
+      return `the quotes for part "${ofKind[0].part.part}" are ${ofKind[0].part.relation === "related_only" ? "only related to it" : "given no relation"}, neither the opposite of it nor an official denial or fact-check`;
+    }
     return verdict === "Contradicted"
       ? "no part about it is contradicted by a quote word for word from a source"
       : "no part about it is given missing context by a quote word for word from a source";
@@ -587,12 +613,16 @@ export function overallFailure(result: BackupCheckResult | null, overallVerdict:
   return failed.length > 0 ? { verdict: overallVerdict, notice: backupNotice(overallVerdict), failed } : null;
 }
 
+// Characters of each quote shown in the log
+export const QUOTE_LOG_CHARS = 200;
+
 /** The log lines for the parts the verifier listed: claim, what the quotes do, its yes or no, and how it fared */
 export function describeParts(result: BackupCheckResult, prepared: PreparedCheck): string[] {
   return prepared.parts.map(
     (row) =>
       `[Backup check] ${result.tier} | part [${row.part.claim ?? "?"}] "${row.part.part.replace(/\s+/g, " ").slice(0, 70)}" | shows ${row.part.shows ?? "states"} | ` +
-      `${row.part.states ? "yes" : "no"} | ${fragmentsOf(row.part).length} quote(s) from ${[...new Set(fragmentsOf(row.part).map((f) => f.source ?? "?"))].map((n) => `[${n}]`).join(", ") || "none"} | ` +
+      `${(row.part.shows ?? "states") !== "states" ? `relation ${row.part.relation ?? "none"} | ` : ""}${row.part.states ? "yes" : "no"} | ` +
+      `${fragmentsOf(row.part).map((f) => `[${f.source ?? "?"}] "${f.text.replace(/\s+/g, " ").slice(0, QUOTE_LOG_CHARS)}"`).join(" ; ") || "no quote"} | ` +
       `${row.failed === null ? "passed" : `failed: ${row.failed}`}`
   );
 }

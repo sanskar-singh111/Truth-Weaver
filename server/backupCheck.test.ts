@@ -17,6 +17,8 @@ import {
   prepareCheck,
   quoteInSource,
   readVerifyAnswer,
+  QUOTE_LOG_CHARS,
+  describeParts,
   checkedClaims,
   backupNotice,
   overallFailure,
@@ -326,7 +328,7 @@ const cTexts: Record<number, string> = { 1: C_SOURCE_1, 2: C_SOURCE_2 };
 const cSourceTexts = (n: number) => (cTexts[n] ? [cTexts[n]] : []);
 const contradictedParts: QuotedPart[] = [
   { claim: "overall", part: "The Dunmore council approved the Kestrel Bridge", source: 1, quote: "The Dunmore council approved the Kestrel Bridge", shows: "states", states: true },
-  { claim: "overall", part: "for five years", source: 2, quote: "runs for two years, not five years", shows: "contradicts", states: true },
+  { claim: "overall", part: "for five years", source: 2, quote: "runs for two years, not five years", shows: "contradicts", relation: "opposite", states: true },
 ];
 
 test("a backup answer's Contradicted and Misleading claims are checked with their verdicts; video claims only when Supported", () => {
@@ -462,4 +464,85 @@ test("a failed claim is made Unverified with the notice for its own verdict, and
   assert.notEqual(overallFailure({ ...result, claims: [{ ...result.claims[0], ok: false, why: "x" }] }, "Contradicted"), null);
   assert.equal(overallFailure(null, "Contradicted"), null);
   assert.equal(overallFailure(result, "Unverified"), null);
+});
+
+// ------------------------------------------------------------------------------
+// The relation of a contradicting or context quote to its part
+// ------------------------------------------------------------------------------
+
+test("the verifier's relation is read, and anything not on the list is none", () => {
+  const parts = readVerifyAnswer(
+    JSON.stringify({ claims: [{ claim: "overall", parts: [
+      { part: "a", quotes: [], shows: "contradicts", relation: "opposite", states: "yes" },
+      { part: "b", quotes: [], shows: "contradicts", relation: "Official denial or fact-check", states: "yes" },
+      { part: "c", quotes: [], shows: "contradicts", relation: "related_only", states: "yes" },
+      { part: "d", quotes: [], shows: "contradicts", relation: "maybe", states: "yes" },
+      { part: "e", quotes: [], shows: "states", states: "yes" },
+    ] }] })
+  )!;
+  assert.deepEqual(parts.map((p) => p.relation), ["opposite", "official_denial_or_factcheck", "related_only", null, null]);
+  assert.match(VERIFY_INSTRUCTION, /"relation": "opposite" \| "official_denial_or_factcheck" \| "related_only"/);
+  assert.match(VERIFY_INSTRUCTION, /lowers the risk of a condition does not contradict a claim that it cures it/);
+});
+
+const CURE_CLAIM = "Drinking two cups of hibiscus water a day cures kidney stones completely.";
+const RISK_SOURCE = "A cohort study found that people who drank hibiscus water had a lower risk of kidney stones.";
+const DENIAL_SOURCE = "The national health ministry said the claim that hibiscus water cures kidney stones is false.";
+const cureTexts = (n: number) => (n === 1 ? [RISK_SOURCE] : n === 2 ? [DENIAL_SOURCE] : []);
+const cureClaims = [{ id: "overall", text: CURE_CLAIM, verdict: "Contradicted" as const }];
+const curePart = (source: number, quote: string, relation: QuotedPart["relation"]): QuotedPart => ({
+  claim: "overall", part: "two cups of hibiscus water a day cure kidney stones", source, quote, shows: "contradicts", relation, states: true,
+});
+
+test("a quote only related to the part does not show a Contradicted claim, however the verifier marks it", () => {
+  // A source about lower risk, quoted word for word, does not contradict a claim of a cure
+  const related = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(1, "had a lower risk of kidney stones", "related_only")], cureTexts), answered);
+  assert.equal(related.allOk, false);
+  assert.match(related.claims[0].why ?? "", /only related to it/);
+  // A contradicting part with no relation counts for nothing either
+  const none = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(1, "had a lower risk of kidney stones", null)], cureTexts), answered);
+  assert.equal(none.allOk, false);
+  assert.match(none.claims[0].why ?? "", /given no relation/);
+});
+
+test("an official denial or fact-check, or a quote saying the opposite, shows it", () => {
+  const denied = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(2, "the claim that hibiscus water cures kidney stones is false", "official_denial_or_factcheck")], cureTexts), answered);
+  assert.equal(denied.allOk, true, denied.claims[0].why ?? "");
+  // A related-only part beside one that shows it does not stop it
+  const both = finishCheck(
+    "t", "m",
+    prepareCheck(cureClaims, [curePart(1, "had a lower risk of kidney stones", "related_only"), curePart(2, "the claim that hibiscus water cures kidney stones is false", "official_denial_or_factcheck")], cureTexts),
+    answered
+  );
+  assert.equal(both.allOk, true, both.claims[0].why ?? "");
+  // The other checks still apply: a denial quote that is not word for word fails it
+  const misquoted = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(2, "the ministry denied that hibiscus water cures stones", "official_denial_or_factcheck")], cureTexts), answered);
+  assert.equal(misquoted.allOk, false);
+  // A Supported claim's parts need no relation
+  assert.equal(check(claims, fullParts).allOk, true);
+});
+
+test("a Misleading claim's context part needs one of the two relations as well", () => {
+  const misleading = [{ id: "overall", text: CURE_CLAIM, verdict: "Misleading" as const }];
+  const contextPart = (relation: QuotedPart["relation"]) => ({ ...curePart(2, "the claim that hibiscus water cures kidney stones is false", relation), shows: "context" as const });
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [contextPart("official_denial_or_factcheck")], cureTexts), answered).allOk, true);
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [contextPart("related_only")], cureTexts), answered).allOk, false);
+});
+
+test("each part's log line carries its relation and its quotes, each cut to 200 characters", () => {
+  const long = `${"word ".repeat(60)}end`;
+  const textsHere = (n: number) => (n === 1 ? [long] : n === 2 ? [DENIAL_SOURCE] : []);
+  const parts: QuotedPart[] = [
+    curePart(2, "the claim that hibiscus water cures kidney stones is false", "official_denial_or_factcheck"),
+    { claim: "overall", part: "two cups a day", source: 1, quotes: [{ source: 1, text: long }], shows: "states", states: false },
+  ];
+  const prepared = prepareCheck(cureClaims, parts, textsHere);
+  const result = finishCheck("Tier 2 Groq", "m", prepared, answered);
+  const lines = describeParts(result, prepared);
+  assert.match(lines[0], /shows contradicts \| relation official_denial_or_factcheck \| yes \| \[2\] "the claim that hibiscus water cures kidney stones is false" \| passed/);
+  // A stated part shows no relation; a long quote is cut
+  assert.doesNotMatch(lines[1], /relation/);
+  assert.equal(QUOTE_LOG_CHARS, 200);
+  const shown = lines[1].match(/\[1\] "([^"]*)"/)![1];
+  assert.equal(shown.length, 200);
 });
