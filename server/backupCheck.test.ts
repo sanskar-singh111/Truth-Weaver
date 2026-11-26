@@ -18,6 +18,7 @@ import {
   quoteInSource,
   readVerifyAnswer,
   QUOTE_LOG_CHARS,
+  hasDenialWord,
   describeParts,
   checkedClaims,
   backupNotice,
@@ -387,8 +388,8 @@ test("a Misleading claim needs a part whose quotes give the context it leaves ou
   const stated = finishCheck("t", "m", prepareCheck(claimsHere, withContext.map((p) => ({ ...p, shows: "states" as const })), cSourceTexts), answered);
   assert.equal(stated.allOk, false);
   assert.match(stated.claims[0].why ?? "", /context/);
-  // A contradiction is not the kind of part a Misleading claim takes
-  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), answered).allOk, false);
+  // A part shown false makes the claim at least misleading: a valid contradiction shows it too
+  assert.equal(finishCheck("t", "m", prepareCheck(claimsHere, contradictedParts, cSourceTexts), answered).allOk, true);
 });
 
 test("a contradicting part never shows a Supported claim, and a Supported claim's parts only state", () => {
@@ -545,4 +546,40 @@ test("each part's log line carries its relation and its quotes, each cut to 200 
   assert.equal(QUOTE_LOG_CHARS, 200);
   const shown = lines[1].match(/\[1\] "([^"]*)"/)![1];
   assert.equal(shown.length, 200);
+});
+
+test("a Misleading claim takes a contradicted part on the same checks; a Contradicted one still needs one", () => {
+  const misleading = [{ id: "overall", text: CURE_CLAIM, verdict: "Misleading" as const }];
+  const denial = curePart(2, "the claim that hibiscus water cures kidney stones is false", "official_denial_or_factcheck");
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [denial], cureTexts), answered).allOk, true);
+  // Still not on a related-only quote, a quote not word for word, or a source about another time
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [curePart(1, "had a lower risk of kidney stones", "related_only")], cureTexts), answered).allOk, false);
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [curePart(2, "the ministry says hibiscus water is false", "official_denial_or_factcheck")], cureTexts), answered).allOk, false);
+  assert.equal(finishCheck("t", "m", prepareCheck(misleading, [denial], cureTexts), answered, { postDay: "2025-01-01", sameTime: () => false }).allOk, false);
+  // A Contradicted claim does not take a context part
+  const contradicted = [{ id: "overall", text: CURE_CLAIM, verdict: "Contradicted" as const }];
+  assert.equal(finishCheck("t", "m", prepareCheck(contradicted, [{ ...denial, shows: "context" }], cureTexts), answered).allOk, false);
+  assert.match(VERIFY_INSTRUCTION, /only for a claim rated Contradicted or Misleading/);
+});
+
+test("an official denial or fact-check counts only when one of its quotes carries a denial or rating word", () => {
+  for (const q of ["The claim is FALSE.", "Officials denied the report", "it is not  true", "There is no such order", "a baseless rumour", "debunked by fact-checkers",
+    "यह दावा #फर्जी है", "यह दावा फ़र्ज़ी है", "यह खबर गलत है", "भ्रामक दावा", "फेक न्यूज़", "झूठा दावा"]) {
+    assert.ok(hasDenialWord(q), q);
+  }
+  for (const q of ["A falsetto singer performed", "Hibiscus water cures kidney stones", "The ministry issued a statement", "undeniable progress"]) {
+    assert.ok(!hasDenialWord(q), q);
+  }
+  // A fact-check's quote that only restates the claim fails that part, even marked as a denial
+  const restating = "hibiscus water cures kidney stones";
+  const textsHere = (n: number) => (n === 3 ? [`A viral post says ${restating}. Our verdict: False.`] : cureTexts(n));
+  const restated = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(3, `A viral post says ${restating}`, "official_denial_or_factcheck")], textsHere), answered);
+  assert.equal(restated.allOk, false);
+  assert.match(restated.claims[0].why ?? "", /no denial or rating word/);
+  // The same part with the rating among its quotes counts
+  const withRating: QuotedPart = { ...curePart(3, `A viral post says ${restating}`, "official_denial_or_factcheck"), quote: undefined, quotes: [{ source: 3, text: `A viral post says ${restating}` }, { source: 3, text: "Our verdict: False." }] };
+  assert.equal(finishCheck("t", "m", prepareCheck(cureClaims, [withRating], textsHere), answered).allOk, true);
+  // A part given as the opposite needs no such word (the code takes the verifier's relation on it)
+  const opposite = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(1, "had a lower risk of kidney stones", "opposite")], cureTexts), answered);
+  assert.equal(opposite.allOk, true);
 });

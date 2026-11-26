@@ -12,8 +12,9 @@
 //   2. for a Supported claim, every element of it is in one of the parts that passed (see
 //      claimElements), and every part listed for it passed;
 //   3. for a Contradicted claim, a part about it that its quotes contradict, and for a Misleading
-//      one a part they give the missing context of, carrying one of its elements, with the relation
-//      "opposite" or "official_denial_or_factcheck" (see PartRelation); a false claim's
+//      one a part they give the missing context of or contradict, carrying one of its elements,
+//      with the relation "opposite" or "official_denial_or_factcheck" (see PartRelation; an
+//      official denial's quote must carry a denial or rating word, see hasDenialWord); a false claim's
 //      other parts are often stated by no source, so they may go unquoted, but a quote that is
 //      not in its source word for word still fails it;
 //   4. for a post the time-match rule applies to (see server/timeMatch.ts), a source quoted for
@@ -175,6 +176,20 @@ export interface QuotedPart {
 export type PartRelation = "opposite" | "official_denial_or_factcheck" | "related_only";
 export const SHOWING_RELATIONS: PartRelation[] = ["opposite", "official_denial_or_factcheck"];
 
+// Words that say a claim is false, or rate it, in English and Hindi: a quote given as an official
+// denial or fact-check must carry one, so one that only restates the claim does not count
+export const DENIAL_WORDS_EN = ["false", "fake", "hoax", "misleading", "not true", "untrue", "no such", "deny", "denies", "denied", "baseless", "fabricated", "debunked"];
+export const DENIAL_WORDS_HI = ["फर्जी", "फेक", "गलत", "झूठा", "भ्रामक"];
+// Devanagari compared without the nukta (ग़लत and फ़र्ज़ी are गलत and फर्जी)
+const withoutNukta = (text: string) => text.normalize("NFD").replace(/\u093C/g, "").normalize("NFC");
+
+/** Whether a quote carries a denial or rating word (see DENIAL_WORDS_EN, DENIAL_WORDS_HI), after normalising, in any case */
+export function hasDenialWord(quote: string): boolean {
+  const text = withoutNukta(quoteForm(quote));
+  const english = DENIAL_WORDS_EN.some((w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/ /g, "\\s+")}(?![\\p{L}\\p{N}])`, "u").test(text));
+  return english || DENIAL_WORDS_HI.some((w) => text.includes(withoutNukta(w)));
+}
+
 function readRelation(value: unknown): PartRelation | null {
   const v = typeof value === "string" ? value.trim().toLowerCase().replace(/[\s-]+/g, "_") : "";
   if (v === "opposite") return "opposite";
@@ -186,9 +201,10 @@ function readRelation(value: unknown): PartRelation | null {
 // What a part's quotes do: state it, contradict it (for a Contradicted claim), or give the context
 // it leaves out that changes what it means (for a Misleading one)
 export type PartShows = "states" | "contradicts" | "context";
-// The kind of part a verdict rests on: a Contradicted claim needs a part its quotes contradict, a
-// Misleading one a part they give the missing context of
-const RESTS_ON: Record<CheckedVerdict, PartShows> = { Supported: "states", Contradicted: "contradicts", Misleading: "context" };
+// The kinds of part a verdict rests on: a Contradicted claim needs a part its quotes contradict; a
+// Misleading one a part they give the missing context of, or one they contradict (a part shown
+// false makes the claim at least misleading)
+const RESTS_ON: Record<CheckedVerdict, PartShows[]> = { Supported: ["states"], Contradicted: ["contradicts"], Misleading: ["context", "contradicts"] };
 
 function readShows(value: unknown): PartShows {
   const v = typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -334,7 +350,7 @@ const VERIFY_SOURCE_MIN_CHARS = 120;
 export const VERIFY_INSTRUCTION =
   `You check claims against numbered sources, part by part. Each claim comes with the verdict another model gave it. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
   `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. ` +
-  `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
+  `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted or Misleading) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
   `"states" answers one question: do the quotes themselves do what "shows" says? So for "shows": "contradicts", "states" is "yes" when the quotes say the opposite of the part, and for "context", "yes" when they give that fact. It is "yes" only for the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
   `For a "contradicts" or "context" part, add "relation": "opposite" (the quotes say the opposite of the part, or make it impossible), "official_denial_or_factcheck" (an official body or a fact-checker says the claim is false) or "related_only" (the quotes are about the same topic but do not contradict the part: a source saying something lowers the risk of a condition does not contradict a claim that it cures it). ` +
   `Example for a claim rated Contradicted: {"part": "the bridge opened in May", "quotes": [{"source": 2, "quote": "the bridge will not open until next year"}], "shows": "contradicts", "relation": "opposite", "states": "yes"}. ` +
@@ -515,13 +531,19 @@ function refutedFailure(
   if (misquoted) return misquoted.failed;
   const carries = (row: Row) => elements.some((e) => e.covers(row.part.part));
   const ofKind = prepared.parts.filter(
-    (row) => row.failed === null && kindOf(row.part) === RESTS_ON[verdict] && (row.owners.includes(claim.id) || carries(row)) && (elements.length === 0 || carries(row))
+    (row) => row.failed === null && RESTS_ON[verdict].includes(kindOf(row.part)) && (row.owners.includes(claim.id) || carries(row)) && (elements.length === 0 || carries(row))
   );
-  // Only a quote that says the opposite, or an official denial or fact-check, shows it
-  const restsOn = ofKind.filter((row) => row.part.relation && SHOWING_RELATIONS.includes(row.part.relation));
+  // Only a quote that says the opposite, or an official denial or fact-check whose quotes carry a
+  // denial or rating word (see hasDenialWord), shows it
+  const restsOn = ofKind.filter(
+    (row) => row.part.relation && SHOWING_RELATIONS.includes(row.part.relation) && (row.part.relation !== "official_denial_or_factcheck" || fragmentsOf(row.part).some((f) => hasDenialWord(f.text)))
+  );
   if (restsOn.length === 0) {
     if (ofKind.length > 0) {
-      return `the quotes for part "${ofKind[0].part.part}" are ${ofKind[0].part.relation === "related_only" ? "only related to it" : "given no relation"}, neither the opposite of it nor an official denial or fact-check`;
+      const first = ofKind[0].part;
+      return first.relation === "official_denial_or_factcheck"
+        ? `the quotes for part "${first.part}" are given as an official denial or fact-check, but none says the claim is false (no denial or rating word): they only restate it`
+        : `the quotes for part "${first.part}" are ${first.relation === "related_only" ? "only related to it" : "given no relation"}, neither the opposite of it nor an official denial or fact-check`;
     }
     return verdict === "Contradicted"
       ? "no part about it is contradicted by a quote word for word from a source"
