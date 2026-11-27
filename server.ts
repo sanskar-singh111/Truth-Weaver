@@ -8635,7 +8635,7 @@ async function verifyClaimCascade(
           },
         }
       : null;
-    const prepared = prepareCheck(claims, verify.parts, sourceTexts);
+    const prepared = prepareCheck(claims, verify.parts, sourceTexts, given.citations.map((c) => c.number));
     const result = finishCheck(tier, answered.model, prepared, verify.outcome, time);
     for (const line of describeParts(result, prepared)) console.log(line);
     for (const row of result.claims) console.log(describeCheck(result, row));

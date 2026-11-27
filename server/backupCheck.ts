@@ -321,9 +321,38 @@ export function capQuote(quote: string): string {
  * QUOTE_MIN_WORDS words, and none of it is changed.
  */
 export function quoteInSource(quote: string, sourceTexts: Array<string | null | undefined>): boolean {
+  const pieces = ellipsisPieces(quote);
+  if (pieces.length > 1) return piecesInSource(pieces, sourceTexts);
   const q = quoteForm(bareQuote(quote));
   if (!q || wordCount(q) < QUOTE_MIN_WORDS) return false;
   return sourceTexts.some((text) => typeof text === "string" && quoteForm(text).includes(q));
+}
+
+// A quote shortened with "..." or "…" is checked piece by piece: each piece has at least this
+// many words, and all of them are in one source, word for word, in the quote's order
+export const ELLIPSIS_PIECE_MIN_WORDS = 3;
+
+/** A quote's pieces between "..." or "…" (marks at its ends left out), each in quote form */
+export function ellipsisPieces(quote: string): string[] {
+  return bareQuote(quote)
+    .split(/\s*(?:\.{3}|…)\s*/)
+    .map((piece) => quoteForm(piece))
+    .filter((piece) => piece !== "");
+}
+
+function piecesInSource(pieces: string[], sourceTexts: Array<string | null | undefined>): boolean {
+  if (pieces.some((piece) => wordCount(piece) < ELLIPSIS_PIECE_MIN_WORDS)) return false;
+  return sourceTexts.some((text) => {
+    if (typeof text !== "string") return false;
+    const source = quoteForm(text);
+    let from = 0;
+    for (const piece of pieces) {
+      const at = source.indexOf(piece, from);
+      if (at === -1) return false;
+      from = at + piece.length;
+    }
+    return true;
+  });
 }
 
 // ------------------------------------------------------------------------------
@@ -349,7 +378,7 @@ const VERIFY_SOURCE_MIN_CHARS = 120;
 
 export const VERIFY_INSTRUCTION =
   `You check claims against numbered sources, part by part. Each claim comes with the verdict another model gave it. Split each claim into parts that each state one thing: who did what, and each condition, duration, negation, number, name and place as a part of its own. ` +
-  `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. ` +
+  `Write each part in a few words, in the claim's language. For each part give up to ${MAX_QUOTES_PER_PART} quotes, each copied exactly from one numbered source, unchanged and in the source's language: the fewest words that show the part, at most ${QUOTE_MAX_WORDS}. Never shorten a quote with "..." or "…": give the words you need as separate quotes instead. ` +
   `"shows" says what the quotes do: "states" (they state the part), "contradicts" (they say the opposite, or a different number, name, place or time: only for a claim rated Contradicted or Misleading) or "context" (they give a fact the claim leaves out that changes what it means: only for a claim rated Misleading). ` +
   `"states" answers one question: do the quotes themselves do what "shows" says? So for "shows": "contradicts", "states" is "yes" when the quotes say the opposite of the part, and for "context", "yes" when they give that fact. It is "yes" only for the same action, and the same condition, time span, negation, number, name and place. A quote about something related but different, or one that only makes it likely, is "no". A part no source shows gets "quotes": [] and "states": "no". ` +
   `For a "contradicts" or "context" part, add "relation": "opposite" (the quotes say the opposite of the part, or make it impossible), "official_denial_or_factcheck" (an official body or a fact-checker says the claim is false) or "related_only" (the quotes are about the same topic but do not contradict the part: a source saying something lowers the risk of a condition does not contradict a claim that it cures it). ` +
@@ -411,6 +440,8 @@ export interface PreparedCheck {
   // `misquoted`: it failed on its quotes themselves (one not in its source word for word, one
   // naming no numbered source, or too many), not merely for having none or the verifier's no
   parts: Array<{ part: QuotedPart; owners: string[]; failed: string | null; misquoted: boolean }>;
+  // Quotes accepted under another source's number than the one they named (see fragmentFailure)
+  corrections?: SourceCorrection[];
 }
 
 /** The ids a part belongs to: its own claim's when that is one of the checked ones, else every one */
@@ -420,11 +451,33 @@ function ownersOf(part: { claim: string | null }, claims: CheckedClaim[]): strin
 }
 
 /** Why a piece of quoted text fails, or null when it passes (see quoteInSource) */
-function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n: number) => string[]): string | null {
-  const texts = piece.source !== null ? sourceTexts(piece.source) : [];
-  if (texts.length === 0) return `part "${part.part}" names no numbered source for its quote`;
-  if (!quoteInSource(capQuote(piece.text), texts)) return `a quote for part "${part.part}" is not in source [${piece.source}] word for word`;
-  return null;
+// A quote accepted under another source's number than the one it named (see fragmentFailure)
+export interface SourceCorrection {
+  part: string;
+  from: number;
+  to: number;
+}
+
+/**
+ * Why a piece of quoted text fails, or null when it passes (see quoteInSource). A piece that
+ * names a source it is not in, but is word for word in another numbered source the answer saw
+ * (`allSources`), is accepted under that source's number: the piece is changed to name it, and
+ * the change is returned to be logged.
+ */
+function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n: number) => string[], allSources: number[]): { why: string | null; corrected: SourceCorrection | null } {
+  if (piece.source === null) return { why: `part "${part.part}" names no numbered source for its quote`, corrected: null };
+  const quote = capQuote(piece.text);
+  if (quoteInSource(quote, sourceTexts(piece.source))) return { why: null, corrected: null };
+  const other = allSources.find((n) => n !== piece.source && quoteInSource(quote, sourceTexts(n)));
+  if (other !== undefined) {
+    const corrected = { part: part.part, from: piece.source, to: other };
+    piece.source = other;
+    return { why: null, corrected };
+  }
+  return {
+    why: sourceTexts(piece.source).length === 0 ? `part "${part.part}" names no numbered source for its quote` : `a quote for part "${part.part}" is not in source [${piece.source}] word for word`,
+    corrected: null,
+  };
 }
 
 /**
@@ -434,20 +487,32 @@ function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n
  * verifier said "yes" to it. `sourceTexts` gives a source's texts by its number (none: not a
  * numbered source).
  */
-export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[]): PreparedCheck {
-  const rows: PreparedCheck["parts"] = parts.map((part) => {
-    const pieces = fragmentsOf(part);
-    const quoteFailure =
-      pieces.length > MAX_QUOTES_PER_PART
-        ? `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`
-        : pieces.map((piece) => fragmentFailure(part, piece, sourceTexts)).find((why) => why !== null) ?? null;
+export function prepareCheck(claims: CheckedClaim[], parts: QuotedPart[], sourceTexts: (n: number) => string[], allSources: number[] = []): PreparedCheck {
+  const corrections: SourceCorrection[] = [];
+  const rows: PreparedCheck["parts"] = parts.map((given) => {
+    // Its own copy of the pieces, so a corrected source number stays with the part
+    const part: QuotedPart = { ...given, quote: undefined, quotes: fragmentsOf(given).map((piece) => ({ ...piece })) };
+    const pieces = part.quotes ?? [];
+    let quoteFailure: string | null = null;
+    if (pieces.length > MAX_QUOTES_PER_PART) {
+      quoteFailure = `part "${part.part}" has ${pieces.length} quotes, more than ${MAX_QUOTES_PER_PART}`;
+    } else {
+      for (const piece of pieces) {
+        const checked = fragmentFailure(part, piece, sourceTexts, allSources);
+        if (checked.corrected) corrections.push(checked.corrected);
+        if (checked.why !== null) {
+          quoteFailure = checked.why;
+          break;
+        }
+      }
+    }
     const failed =
       pieces.length === 0
         ? `part "${part.part}" has no quote`
         : quoteFailure ?? (part.states === true ? null : `the verifier said its quotes do not state part "${part.part}"`);
     return { part, owners: ownersOf(part, claims), failed, misquoted: quoteFailure !== null };
   });
-  return { claims, parts: rows };
+  return { claims, parts: rows, corrections };
 }
 
 // How the verify call went: who answered it, or why it failed (no answer is then used)
@@ -640,13 +705,16 @@ export const QUOTE_LOG_CHARS = 200;
 
 /** The log lines for the parts the verifier listed: claim, what the quotes do, its yes or no, and how it fared */
 export function describeParts(result: BackupCheckResult, prepared: PreparedCheck): string[] {
-  return prepared.parts.map(
+  const corrections = (prepared.corrections ?? []).map(
+    (c) => `[Backup check] ${result.tier} | source corrected for part "${c.part.replace(/\s+/g, " ").slice(0, 70)}": the quote is not in [${c.from}] but is word for word in [${c.to}], so it counts under [${c.to}]`
+  );
+  return [...corrections, ...prepared.parts.map(
     (row) =>
       `[Backup check] ${result.tier} | part [${row.part.claim ?? "?"}] "${row.part.part.replace(/\s+/g, " ").slice(0, 70)}" | shows ${row.part.shows ?? "states"} | ` +
       `${(row.part.shows ?? "states") !== "states" ? `relation ${row.part.relation ?? "none"} | ` : ""}${row.part.states ? "yes" : "no"} | ` +
       `${fragmentsOf(row.part).map((f) => `[${f.source ?? "?"}] "${f.text.replace(/\s+/g, " ").slice(0, QUOTE_LOG_CHARS)}"`).join(" ; ") || "no quote"} | ` +
       `${row.failed === null ? "passed" : `failed: ${row.failed}`}`
-  );
+  )];
 }
 
 /** The log line for one claim checked */

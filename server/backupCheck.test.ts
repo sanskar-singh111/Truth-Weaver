@@ -17,6 +17,8 @@ import {
   prepareCheck,
   quoteInSource,
   readVerifyAnswer,
+  ELLIPSIS_PIECE_MIN_WORDS,
+  ellipsisPieces,
   QUOTE_LOG_CHARS,
   hasDenialWord,
   describeParts,
@@ -582,4 +584,57 @@ test("an official denial or fact-check counts only when one of its quotes carrie
   // A part given as the opposite needs no such word (the code takes the verifier's relation on it)
   const opposite = finishCheck("t", "m", prepareCheck(cureClaims, [curePart(1, "had a lower risk of kidney stones", "opposite")], cureTexts), answered);
   assert.equal(opposite.allOk, true);
+});
+
+// ------------------------------------------------------------------------------
+// Quotes shortened with "...", and quotes under the wrong source number
+// ------------------------------------------------------------------------------
+
+const LANTERN = "A viral message claimed that the Marlow lantern festival would be cancelled this year. The organisers said the claim is false and the festival goes ahead on Friday.";
+
+test("a quote shortened with an ellipsis is checked piece by piece, in order, each of at least 3 words", () => {
+  assert.equal(ELLIPSIS_PIECE_MIN_WORDS, 3);
+  assert.deepEqual(ellipsisPieces("“A viral message claimed … would be cancelled this year...”"), ["a viral message claimed", "would be cancelled this year"]);
+  // Both pieces word for word and in the source's order
+  assert.ok(quoteInSource("A viral message claimed ... would be cancelled this year", [LANTERN]));
+  assert.ok(quoteInSource("A viral message claimed … the claim is false", [LANTERN]));
+  // Out of order, a piece not in the source, or a piece under 3 words
+  assert.ok(!quoteInSource("the claim is false ... A viral message claimed", [LANTERN]));
+  assert.ok(!quoteInSource("A viral message claimed ... would be postponed this year", [LANTERN]));
+  assert.ok(!quoteInSource("A viral message claimed ... is false", [LANTERN]));
+  // Pieces must be in one source, not spread over two
+  assert.ok(!quoteInSource("A viral message claimed ... goes ahead on Saturday", [LANTERN, "The parade goes ahead on Saturday."]));
+  // Marks at the ends only are not a split, as before
+  assert.ok(quoteInSource("...the festival goes ahead on Friday...", [LANTERN]));
+  assert.match(VERIFY_INSTRUCTION, /Never shorten a quote with "\.\.\." or "…": give the words you need as separate quotes instead/);
+});
+
+test("a part whose quote has an ellipsis passes only when its pieces do", () => {
+  const claimHere = [{ id: "overall", text: "The Marlow lantern festival was cancelled this year.", verdict: "Contradicted" as const }];
+  const textsHere = (n: number) => (n === 1 ? [LANTERN] : []);
+  const part = (quote: string): QuotedPart => ({ claim: "overall", part: "Marlow lantern festival cancelled", source: 1, quote, shows: "contradicts", relation: "official_denial_or_factcheck", states: true });
+  assert.equal(finishCheck("t", "m", prepareCheck(claimHere, [part("Marlow lantern festival would be cancelled ... the claim is false")], textsHere), answered).allOk, true);
+  assert.equal(finishCheck("t", "m", prepareCheck(claimHere, [part("the claim is false ... Marlow lantern festival would be cancelled")], textsHere), answered).allOk, false);
+});
+
+test("a quote under the wrong source number counts under the source it is in, and the change is logged", () => {
+  const claimHere = [{ id: "overall", text: "The Marlow lantern festival was cancelled this year.", verdict: "Contradicted" as const }];
+  const textsHere = (n: number) => (n === 1 ? ["The Marlow council met on Tuesday to discuss parking."] : n === 2 ? [LANTERN] : []);
+  const wrong: QuotedPart = { claim: "overall", part: "Marlow lantern festival cancelled", source: 1, quote: "The organisers said the claim is false", shows: "contradicts", relation: "official_denial_or_factcheck", states: true };
+  const prepared = prepareCheck(claimHere, [wrong], textsHere, [1, 2]);
+  assert.equal(prepared.parts[0].failed, null);
+  assert.deepEqual(prepared.corrections, [{ part: "Marlow lantern festival cancelled", from: 1, to: 2 }]);
+  // The part now names the source the quote is in, for the time-match rule as well; the verifier's answer is left as it was
+  assert.equal(prepared.parts[0].part.quotes?.[0].source, 2);
+  assert.equal(wrong.source, 1);
+  const onlyTwoIsSameTime = finishCheck("t", "m", prepared, answered, { postDay: "2025-01-01", sameTime: (n) => n === 2 });
+  assert.equal(onlyTwoIsSameTime.allOk, true, onlyTwoIsSameTime.claims[0].why ?? "");
+  const result = finishCheck("Tier 2 Groq", "m", prepared, answered);
+  assert.match(describeParts(result, prepared)[0], /source corrected for part "Marlow lantern festival cancelled": the quote is not in \[1\] but is word for word in \[2\], so it counts under \[2\]/);
+  // In no source the answer saw: it still fails, under the number it named
+  const nowhere = prepareCheck(claimHere, [{ ...wrong, quote: "The organisers called the claim a hoax" }], textsHere, [1, 2]);
+  assert.match(nowhere.parts[0].failed ?? "", /not in source \[1\] word for word/);
+  assert.deepEqual(nowhere.corrections, []);
+  // Without the list of sources nothing is corrected, as before
+  assert.notEqual(prepareCheck(claimHere, [wrong], textsHere).parts[0].failed, null);
 });
