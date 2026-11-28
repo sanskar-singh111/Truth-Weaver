@@ -2,14 +2,29 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KNOW_MORE_MAX, KNOW_MORE_MAX_CHARS, KNOW_MORE_QUOTE_MAX_WORDS, checkKnowMorePoint, knowMorePoints, splitItem, missingFromQuote, numbersIn } from "./knowMore";
+import {
+  KNOW_MORE_MAX,
+  KNOW_MORE_MAX_CHARS,
+  KNOW_MORE_PROMPT,
+  KNOW_MORE_QUOTE_MAX_WORDS,
+  KNOW_MORE_SCHEMA,
+  checkKnowMorePoint,
+  createKnowMoreStore,
+  isKnowMoreId,
+  knowMorePoints,
+  knowMoreUserMessage,
+  splitItem,
+  missingFromQuote,
+  numbersIn,
+  type KnowMoreContext,
+} from "./knowMore";
 import { citedSourceNumbers } from "./evidenceRule";
 
 const SOURCES: Record<number, string> = {
   1: "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work, the city council said.",
   2: "Officials closed the bridge for repairs in October 2025, citing cracks found during an inspection. Some 4,200 vehicles crossed it each day.",
   3: "पूर्वी घाटी का नया पुल मार्च 2019 में खुला था, नगर परिषद ने बताया।",
-  4: "The old ferry that the bridge replaced had carried passengers across the harbour for most of the last century, and residents on both shores had long asked the council for a fixed crossing; the ferry made its last trip in 1998.",
+  4: "The old ferry that the bridge replaced had carried passengers across the harbour for most of the last century, and residents on both shores of the wide harbour had long and loudly asked the council for a fixed crossing; the ferry made its last trip in 1998.",
 };
 const sources = Object.keys(SOURCES).map(Number);
 const sourceTexts = (n: number) => (SOURCES[n] ? [SOURCES[n]] : []);
@@ -87,7 +102,7 @@ test("a source number after the quote is not part of it", () => {
 
 test("a point with no quote, no citation, or no text, or one that is too long, is dropped", () => {
   assert.equal(why("The bridge opened in 2019 [1]."), "no_quote");
-  assert.equal(why({ point: "The bridge opened in 2019 [1].", quote: "opened on 12 March 2019" }), "not_text");
+  assert.equal(why({ point: 42, source: 1, quote: "opened on 12 March 2019" }), "not_text");
   assert.equal(why(item("The bridge opened in 2019 [1].", "  ")), "no_quote");
   assert.equal(why(item("The bridge opened in 2019.", "opened on 12 March 2019")), "no_citation");
   assert.equal(why(item("   ", "opened on 12 March 2019")), "not_text");
@@ -95,7 +110,7 @@ test("a point with no quote, no citation, or no text, or one that is too long, i
   assert.equal(why(item(`${"x".repeat(KNOW_MORE_MAX_CHARS)} [1].`, "opened on 12 March 2019")), "too_long");
 });
 
-test("a quote is cut to its first 30 words, and the point's numbers must be in what is kept", () => {
+test("a quote is cut to its first 40 words, and the point's numbers must be in what is kept", () => {
   const long = SOURCES[4];
   assert.ok(long.split(" ").length > KNOW_MORE_QUOTE_MAX_WORDS);
   const r = check(item("The ferry made its last trip in 1998 [4].", long));
@@ -153,4 +168,61 @@ test("the verdict checks never read the background points' citations", () => {
     what_could_change: ["A record [4]."],
   });
   assert.deepEqual([...cited], [2]);
+});
+
+test("an answer's item of point, source and quote cites that source, in place of any the point names", () => {
+  assert.deepEqual(splitItem({ point: "The bridge opened in 2019 [3].", source: 1, quote: "opened on 12 March 2019" }), {
+    point: "The bridge opened in 2019 [1]. ",
+    quote: " opened on 12 March 2019",
+  });
+  const r = check({ point: "The bridge opened in March 2019.", source: 1, quote: "opened on 12 March 2019 after four years of work" });
+  assert.ok("kept" in r);
+  assert.equal(r.kept.text, "The bridge opened in March 2019 [1].");
+  assert.equal(why({ point: "The bridge opened in 2019.", source: 0, quote: "opened on 12 March 2019" }), "no_citation");
+  assert.equal(why({ point: "The bridge opened in 2019.", source: 1 }), "no_quote");
+});
+
+const CONTEXT: KnowMoreContext = {
+  claim: "The bridge is closed.",
+  sources: [{ n: 1, title: "Bridge opens", publisher: "Eastvale News", date: "2019-03-12", text: SOURCES[1], texts: [SOURCES[1]] }],
+};
+
+test("a check is kept under a random id for an hour, then forgotten", () => {
+  let t = 0;
+  const store = createKnowMoreStore({ now: () => t });
+  const id = store.put(CONTEXT);
+  assert.ok(isKnowMoreId(id));
+  assert.notEqual(store.put(CONTEXT), id);
+  assert.equal(store.get(id), CONTEXT);
+  t = 60 * 60_000 - 1;
+  assert.equal(store.get(id), CONTEXT);
+  t = 60 * 60_000;
+  assert.equal(store.get(id), null);
+  assert.equal(store.size(), 0);
+  assert.equal(store.get("0".repeat(32)), null);
+});
+
+test("past its size, the store forgets the oldest check first", () => {
+  const store = createKnowMoreStore({ max: 2 });
+  const first = store.put(CONTEXT);
+  const second = store.put(CONTEXT);
+  const third = store.put(CONTEXT);
+  assert.equal(store.get(first), null);
+  assert.equal(store.get(second), CONTEXT);
+  assert.equal(store.get(third), CONTEXT);
+});
+
+test("only 32 hex characters are taken for an id", () => {
+  assert.ok(!isKnowMoreId("abc"));
+  assert.ok(!isKnowMoreId("G".repeat(32)));
+  assert.ok(!isKnowMoreId(42));
+});
+
+test("the Know more call is given the claim and each numbered source, and asked for quotes of at most 40 words", () => {
+  const message = knowMoreUserMessage(CONTEXT);
+  assert.ok(message.includes("CLAIM:\nThe bridge is closed."));
+  assert.ok(message.includes(`[1] Bridge opens (Eastvale News, 2019-03-12)\n${SOURCES[1]}`));
+  assert.match(KNOW_MORE_PROMPT, /at most 40 words copied word for word/);
+  assert.match(KNOW_MORE_PROMPT, /Do not say whether the claim is true or false/);
+  assert.equal((KNOW_MORE_SCHEMA.properties.points as any).maxItems, KNOW_MORE_MAX);
 });

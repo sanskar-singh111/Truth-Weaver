@@ -1,23 +1,28 @@
-// "Know more": the Gemini answer's points of background on the claim. Each comes as one text, the
-// point and then, after " || " (QUOTE_SEPARATOR), a short quote from the numbered source it cites
-// (see KNOW_MORE_NOTE in server/systemPrompt.ts). A point is kept only when, in code:
-//   1. it cites at least one source number, and is at most KNOW_MORE_MAX_CHARS long;
+// "Know more": a few points of background on a checked claim, asked of Gemini in a call of its own
+// when the reader asks for them (POST /api/know-more), never in the verdict answer. After a check,
+// the server keeps the claim and the numbered sources' texts in memory only, for up to
+// KNOW_MORE_TTL_MS, under a random id (see createKnowMoreStore); the call reads them from there.
+//
+// Gemini answers with a list of points, each with the number of the source it comes from and a
+// quote from that source (see KNOW_MORE_PROMPT and KNOW_MORE_SCHEMA). A point is kept only when, in code:
+//   1. it cites a source number, and is at most KNOW_MORE_MAX_CHARS long;
 //   2. its quote is in a numbered source's text word for word, the way the backup check's quotes
 //      are (see quoteInSource in server/backupCheck.ts: the same normalisation, and a quote
 //      shortened with "..." checked piece by piece). A quote that is not in the source the point
-//      cites but is word for word in another numbered source the model was given counts under that
-//      source's number (see quoteSourceOf), and the correction is reported;
+//      cites but is word for word in another numbered source counts under that source's number
+//      (see quoteSourceOf), and the correction is reported;
 //   3. every number, year and month name in the point is in its quote (see missingFromQuote).
-// A kept point cites the one source its quote is in. The report hides the section when none is
-// kept. The points are background, never evidence: no verdict check reads them (see citedSourceNumbers).
+// A kept point cites the one source its quote is in. The points are background, never evidence:
+// no verdict check reads them.
 
+import crypto from "crypto";
 import { capQuote, quoteForm, quoteSourceOf } from "./backupCheck";
 
 export const KNOW_MORE_MAX = 5;
 // A point longer than this is dropped rather than cut, since cutting it would cut its numbers
 export const KNOW_MORE_MAX_CHARS = 400;
 // A quote is cut to its first this many words before its point's numbers are looked for in it
-export const KNOW_MORE_QUOTE_MAX_WORDS = 30;
+export const KNOW_MORE_QUOTE_MAX_WORDS = 40;
 
 const CITATION = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
 
@@ -110,15 +115,23 @@ function withSource(text: string, source: number): string {
   return `${stop ? body.slice(0, -1).trimEnd() : body} [${source}]${stop}`;
 }
 
-// What separates a point from its quote in the model's item: "<point> [2] || <quote>"
+// What separates a point from its quote in an item written as text: "<point> [2] || <quote>"
 export const QUOTE_SEPARATOR = "||";
 
 /**
- * A model's item as its point and its quote: the text before and after the first QUOTE_SEPARATOR
- * (quote null without one). A source number the model puts after its quote, as in `"..." [1]`, is
- * not part of the quote and is taken off.
+ * A model's item as its point and its quote. An item of KNOW_MORE_SCHEMA ({ point, source,
+ * quote }) gives its point with its source number put at the end, in place of any the point
+ * names. An item written as text is split at its first QUOTE_SEPARATOR (quote null without one).
+ * A source number the model puts after its quote, as in `"..." [1]`, is not part of the quote and
+ * is taken off.
  */
 export function splitItem(raw: unknown): { point: unknown; quote: string | null } {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const { point, source, quote } = raw as Record<string, unknown>;
+    if (typeof point !== "string") return { point, quote: null };
+    const cited = Number.isInteger(source) && (source as number) > 0 ? withSource(point, source as number) : point;
+    return splitItem(`${cited} ${QUOTE_SEPARATOR} ${typeof quote === "string" ? quote : ""}`);
+  }
   if (typeof raw !== "string") return { point: raw, quote: null };
   const at = raw.indexOf(QUOTE_SEPARATOR);
   if (at === -1) return { point: raw, quote: null };
@@ -179,4 +192,99 @@ export function knowMorePoints(
     if (kept.length < KNOW_MORE_MAX) kept.push(checked.kept);
   });
   return { points: kept.length > 0 ? kept : null, dropped, drops, corrections };
+}
+
+// How long a check's claim and sources are kept for Know more, and how many checks at most
+export const KNOW_MORE_TTL_MS = 60 * 60_000;
+export const KNOW_MORE_STORE_MAX = 300;
+
+/** One numbered source as the verdict model was shown it, for the Know more call and its checks */
+export interface KnowMoreSource {
+  n: number;
+  title: string | null;
+  publisher: string | null;
+  date: string | null;
+  // The text put in the Know more prompt: the one the verdict model saw
+  text: string;
+  // Every text of it a quote is looked for in (the text the model saw, the full one, the title)
+  texts: string[];
+}
+
+/** What is kept of one check for Know more: the claim and its numbered sources */
+export interface KnowMoreContext {
+  claim: string;
+  sources: KnowMoreSource[];
+}
+
+/**
+ * The checks kept for Know more, in memory only: each under a random id for KNOW_MORE_TTL_MS
+ * after it is put in, then forgotten. With more than `max`, the oldest goes first.
+ */
+export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: () => number } = {}) {
+  const ttlMs = opts.ttlMs ?? KNOW_MORE_TTL_MS;
+  const max = opts.max ?? KNOW_MORE_STORE_MAX;
+  const now = opts.now ?? Date.now;
+  const kept = new Map<string, { at: number; context: KnowMoreContext }>();
+  const sweep = () => {
+    const t = now();
+    for (const [id, entry] of kept) if (t - entry.at >= ttlMs) kept.delete(id);
+  };
+  return {
+    /** Keeps a check's claim and sources, and returns the id they are kept under */
+    put(context: KnowMoreContext): string {
+      sweep();
+      const id = crypto.randomBytes(16).toString("hex");
+      kept.set(id, { at: now(), context });
+      while (kept.size > max) kept.delete(kept.keys().next().value as string);
+      return id;
+    },
+    /** The claim and sources kept under an id, or null when none are (never kept, or expired) */
+    get(id: string): KnowMoreContext | null {
+      sweep();
+      return kept.get(id)?.context ?? null;
+    },
+    size(): number {
+      sweep();
+      return kept.size;
+    },
+  };
+}
+
+/** Whether a text has the form of a Know more id (32 hex characters) */
+export const isKnowMoreId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{32}$/.test(id);
+
+// The Know more call's system prompt. The user message is knowMoreUserMessage().
+export const KNOW_MORE_PROMPT = [
+  `You write background for a fact-check report. The user message gives a claim and numbered sources. Give 3 to 5 short points of background for a reader new to the story: who is involved, when and where it happened, and what led to it.`,
+  `SOURCES: The numbered sources are your only sources; your own memory is not a source. Write only what a quote states.`,
+  `EACH POINT: "point" is one short sentence from one source. "source" is that source's number. "quote" is one passage of at most ${KNOW_MORE_QUOTE_MAX_WORDS} words copied word for word from that source: no word changed, added or left out, and not shortened with "...". Every name, date, number, place and reason in the point must appear in its quote. If a detail comes from a different source, make it a point of its own with that source's number and quote. Write each point in the language of its quote.`,
+  `AVOID: definitions, general knowledge, and "frequently", "repeatedly", "regularly", "historically" or "previously" unless the quote says it. Do not say whether the claim is true or false, and do not repeat a verdict: the background is not evidence.`,
+  `When the sources give less background, write fewer points; when they give none, return an empty list.`,
+  `Output strictly valid JSON of this shape, minified on one line, with no text outside it: {"points":[{"point":"<sentence>","source":<number>,"quote":"<words copied from that source>"}]}`,
+].join("\n\n");
+
+// The Know more answer's JSON as a JSON Schema, for Gemini's structured output
+export const KNOW_MORE_SCHEMA = {
+  type: "object",
+  properties: {
+    points: {
+      type: "array",
+      maxItems: KNOW_MORE_MAX,
+      items: {
+        type: "object",
+        properties: { point: { type: "string" }, source: { type: "integer" }, quote: { type: "string" } },
+        required: ["point", "source", "quote"],
+      },
+    },
+  },
+  required: ["points"],
+};
+
+/** The Know more call's user message: the claim, then each numbered source with its text */
+export function knowMoreUserMessage(context: KnowMoreContext): string {
+  const sources = context.sources.map((s) => {
+    const about = [s.publisher, s.date].filter(Boolean).join(", ");
+    return `[${s.n}] ${s.title ?? "(no title)"}${about ? ` (${about})` : ""}\n${s.text}`;
+  });
+  return `CLAIM:\n${context.claim}\n\nNUMBERED SOURCES:\n${sources.join("\n\n")}`;
 }

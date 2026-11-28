@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRateLimiter, rateLimitConfigFromEnv, RateLimitConfig } from "./rateLimit";
+import { createRateLimiter, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv, RateLimitConfig } from "./rateLimit";
 
 const base: RateLimitConfig = { perMinute: 3, perDay: 10, globalPerDay: 25, disabled: false, stateFile: null };
 
@@ -79,4 +79,22 @@ test("reads the limits from the environment, with the documented defaults", () =
   });
   assert.deepEqual([e.perMinute, e.perDay, e.globalPerDay, e.disabled], [5, 50, 200, true]);
   assert.equal(rateLimitConfigFromEnv({ VERIFY_RATE_LIMITS_DISABLED: "0" }).disabled, false);
+});
+
+test("the background points limit has its own per-IP allowance, words and switch, and no state file", () => {
+  const config = knowMoreRateLimitConfigFromEnv({ KNOW_MORE_RATE_LIMIT_PER_MINUTE: "2", KNOW_MORE_RATE_LIMIT_PER_DAY: "4" });
+  assert.equal(config.perMinute, 2);
+  assert.equal(config.perDay, 4);
+  assert.equal(config.stateFile, null);
+  assert.equal(config.disabled, false);
+  assert.equal(knowMoreRateLimitConfigFromEnv({}).perMinute, 3);
+  assert.equal(knowMoreRateLimitConfigFromEnv({}).perDay, 20);
+  assert.equal(knowMoreRateLimitConfigFromEnv({ VERIFY_RATE_LIMITS_DISABLED: "true" }).disabled, true);
+  const c = clock("2026-10-15T10:00:00Z");
+  const limiter = createRateLimiter(config, c.now);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+  assert.equal(limiter.check("1.1.1.1").allowed, true);
+  const refused = limiter.check("1.1.1.1");
+  assert.equal(refused.allowed, false);
+  assert.match(refused.message ?? "", /^Too many background point requests in a row: the limit is 2 a minute/);
 });

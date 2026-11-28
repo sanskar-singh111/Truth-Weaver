@@ -19,6 +19,8 @@ export interface RateLimitConfig {
   disabled: boolean;
   // Where the server-wide daily count is saved; null keeps it in memory
   stateFile: string | null;
+  // What the limit counts, as its messages name it ("verifications" unless given)
+  what?: string;
 }
 
 // When allowed is false, the other fields say which limit refused the request and for how long
@@ -46,6 +48,21 @@ export function rateLimitConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ra
   };
 }
 
+/**
+ * The limits on POST /api/know-more, which makes one Gemini call: a few a minute and a day per
+ * IP, and no server-wide cap of its own. Off with the /api/verify limits.
+ */
+export function knowMoreRateLimitConfigFromEnv(env: NodeJS.ProcessEnv = process.env): RateLimitConfig {
+  return {
+    perMinute: positiveInt(env.KNOW_MORE_RATE_LIMIT_PER_MINUTE, 3),
+    perDay: positiveInt(env.KNOW_MORE_RATE_LIMIT_PER_DAY, 20),
+    globalPerDay: Number.MAX_SAFE_INTEGER,
+    disabled: rateLimitConfigFromEnv(env).disabled,
+    stateFile: null,
+    what: "background point requests",
+  };
+}
+
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const secondsToNextUtcDay = (ms: number) => Math.max(1, Math.ceil((Date.UTC(...ymd(ms), 24) - ms) / 1000));
 function ymd(ms: number): [number, number, number] {
@@ -70,6 +87,7 @@ export function createRateLimiter(config: RateLimitConfig, now: () => number = D
     if (globalDay.date !== today) globalDay = { date: today, count: 0 };
   }
 
+  const what = config.what ?? "verifications";
   function check(ip: string): RateLimitVerdict {
     if (config.disabled) return { allowed: true };
     const t = now();
@@ -82,7 +100,7 @@ export function createRateLimiter(config: RateLimitConfig, now: () => number = D
         limit: "global_per_day",
         retryAfterSeconds: untilTomorrow,
         message:
-          `This server has reached its limit of ${config.globalPerDay} verifications a day, shared by everyone, which keeps it ` +
+          `This server has reached its limit of ${config.globalPerDay} ${what} a day, shared by everyone, which keeps it ` +
           `within its search and model quotas. It resets at 00:00 UTC, in ${aboutHours(untilTomorrow)}.`,
       };
     }
@@ -92,7 +110,7 @@ export function createRateLimiter(config: RateLimitConfig, now: () => number = D
         allowed: false,
         limit: "per_day",
         retryAfterSeconds: untilTomorrow,
-        message: `You have used all ${config.perDay} of today's verifications. They reset at 00:00 UTC, in ${aboutHours(untilTomorrow)}.`,
+        message: `You have used all ${config.perDay} of today's ${what}. They reset at 00:00 UTC, in ${aboutHours(untilTomorrow)}.`,
       };
     }
     const times = (recent.get(ip) ?? []).filter((at) => t - at < MINUTE_MS);
@@ -103,7 +121,7 @@ export function createRateLimiter(config: RateLimitConfig, now: () => number = D
         allowed: false,
         limit: "per_minute",
         retryAfterSeconds: wait,
-        message: `Too many verifications in a row: the limit is ${config.perMinute} a minute. Please wait ${wait} second(s) and try again.`,
+        message: `Too many ${what} in a row: the limit is ${config.perMinute} a minute. Please wait ${wait} second(s) and try again.`,
       };
     }
 

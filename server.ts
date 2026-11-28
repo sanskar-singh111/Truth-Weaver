@@ -37,7 +37,7 @@ import {
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS, FFMPEG_AUDIO_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
-import { createRateLimiter, rateLimitConfigFromEnv } from "./server/rateLimit";
+import { createRateLimiter, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
@@ -55,6 +55,7 @@ import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps }
 import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuthor";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
+import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -1540,6 +1541,8 @@ const SEARCH_TIMEOUT_MS = 12_000;
 // Results of uploads, by the file's SHA-256 and the text sent with it, for 24 hours (see
 // server/resultCache.ts). Results only: no copy of a file is kept.
 const resultCache = createResultCache();
+// Checks' claims and sources kept in memory for an hour so background points can be loaded (see server/knowMore.ts)
+const knowMoreStore = createKnowMoreStore();
 
 // Google Lens searches (SerpAPI's google_lens engine) are counted apart from web searches and
 // stop at LENS_MONTHLY_LIMIT this UTC month, so SerpAPI's web-search fallback keeps the rest of
@@ -5102,8 +5105,27 @@ function formatVerificationResponse(
     .map((line: string) => clipText(line.trim(), 240))
     .slice(0, 4);
   data.what_could_change = extras.answeredBy && !mediaCheckOnly && couldChange.length >= 2 ? couldChange : null;
-  // "Know more" is never part of the verdict answer, so whatever a model puts here is dropped
+  // "Know more" is never part of the verdict answer, so whatever a model puts here is dropped.
+  // With KNOW_MORE_ENABLED, a model's answer that cites numbered sources keeps the claim and those
+  // sources' texts in memory for an hour (see server/knowMore.ts), under the id the report sends
+  // to POST /api/know-more to load background points. null: no button.
   delete data.know_more;
+  data.know_more_id = null;
+  const knowMoreCitations = extras.evidenceGiven?.citations ?? [];
+  if (KNOW_MORE_ENABLED && extras.answeredBy && !mediaCheckOnly && knowMoreCitations.length > 0) {
+    const given = extras.evidenceGiven;
+    const claim = submittedClaim.trim() || reportedVerdict.scope;
+    const context: KnowMoreContext = {
+      claim: clipText(claim, 2000),
+      sources: knowMoreCitations.map((c) => {
+        const seen = given?.given_texts?.[c.number] ?? given?.source_texts?.[c.number] ?? "";
+        const texts = [given?.given_texts?.[c.number], given?.source_texts?.[c.number], c.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
+        return { n: c.number, title: c.title, publisher: c.publisher, date: c.date ?? null, text: seen || c.title || "", texts };
+      }),
+    };
+    data.know_more_id = knowMoreStore.put(context);
+    console.log(`[Know more] The claim and ${context.sources.length} numbered source(s) are kept in memory for ${Math.round(KNOW_MORE_TTL_MS / 60_000)} minutes; ${knowMoreStore.size()} check(s) kept.`);
+  }
   if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
@@ -5669,6 +5691,97 @@ interface TierSpec<M> {
   attempt: (model: M, key: string, timeoutMs: number, shorter: boolean) => Promise<AttemptOutcome>;
 }
 
+// What the report shows when the Know more call fails
+const KNOW_MORE_FAILED = "Background points couldn't be loaded right now.";
+// The Know more call's output cap and its time
+const KNOW_MORE_MAX_OUTPUT_TOKENS = 2048;
+const KNOW_MORE_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("KNOW_MORE_CALL_TIMEOUT_MS", 30_000));
+
+/**
+ * The Know more call: one Gemini call to GEMINI_RELIABLE_MODEL (tried on each key that is not
+ * cooling down, sharing the verdict tier's cooldowns), never a backup tier. Returns the points
+ * kept by the checks in server/knowMore.ts, or null when Gemini gave no usable answer.
+ */
+async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{ text: string; source: number; quote: string }>; model: string } | null> {
+  if (!geminiPool.hasKeys()) {
+    console.warn("[Know more] No Gemini key is set, so no background points can be loaded.");
+    return null;
+  }
+  const userMessage = knowMoreUserMessage(context);
+  const startedAt = Date.now();
+  const answer = await runTier<string>({
+    label: "Know more Gemini",
+    provider: "gemini",
+    models: [GEMINI_RELIABLE_MODEL],
+    modelId: (model) => model,
+    keys: geminiPool.keys,
+    callTimeoutMs: KNOW_MORE_CALL_TIMEOUT_MS,
+    timeLeft: () => KNOW_MORE_CALL_TIMEOUT_MS - (Date.now() - startedAt),
+    callFits: geminiCallFits,
+    rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
+    overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },
+    attempt: async (model, key, timeoutMs) => {
+      try {
+        const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
+        const response = await ai.models.generateContent({
+          model,
+          contents: userMessage,
+          config: {
+            systemInstruction: KNOW_MORE_PROMPT,
+            temperature: 0.1,
+            maxOutputTokens: KNOW_MORE_MAX_OUTPUT_TOKENS,
+            responseMimeType: "application/json",
+            responseJsonSchema: KNOW_MORE_SCHEMA,
+          },
+        });
+        const text = response.text || "";
+        const usage: any = response.usageMetadata ?? {};
+        const finishReason = response.candidates?.[0]?.finishReason;
+        const usageNote =
+          typeof usage.promptTokenCount === "number"
+            ? `actual usage: ${usage.promptTokenCount} prompt + ${usage.candidatesTokenCount ?? "?"} output tokens${typeof usage.thoughtsTokenCount === "number" ? ` + ${usage.thoughtsTokenCount} thinking` : ""}`
+            : "usage not reported";
+        if (finishReason === "MAX_TOKENS") return { kind: "truncated", detail: `cut off at the output cap (${usageNote})` };
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+        if (!parsed || !Array.isArray(parsed.points)) {
+          logRejectedAnswer("Know more Gemini", model, text);
+          return { kind: "bad_json", detail: `no "points" list in the answer (${usageNote})` };
+        }
+        return { kind: "ok", parsed, note: `(${usageNote})` };
+      } catch (err: any) {
+        const text = String(err?.message || err);
+        const status = Number(err?.status) || Number(text.match(/"code"\s*:\s*(\d{3})/)?.[1]) || 0;
+        if (status === 504 && /DEADLINE_EXCEEDED|Deadline expired/i.test(text)) {
+          return { kind: "timeout", detail: `timed out after ${(timeoutMs / 1000).toFixed(1)}s (Gemini returned 504 DEADLINE_EXCEEDED)` };
+        }
+        if (status >= 400) {
+          return { kind: "http", status, detail: describeLlmError(err, timeoutMs), ...(status === 429 ? { cooldown: geminiRateLimitCooldown(model, err) } : {}) };
+        }
+        return isTimeoutError(err) ? { kind: "timeout", detail: describeLlmError(err, timeoutMs) } : { kind: "network", detail: describeLlmError(err, timeoutMs) };
+      }
+    },
+  });
+  if (!answer) return null;
+  const numbers = context.sources.map((s) => s.n);
+  const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
+  const offered = answer.parsed.points.length;
+  const kept = knowMorePoints(answer.parsed.points, numbers, sourceTexts);
+  const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
+  console.log(`[Know more] ${answer.model}: ${kept.points?.length ?? 0} of ${offered} point(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
+  for (const d of kept.drops) {
+    console.log(`[Know more] Point ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ").slice(0, 160)}"`);
+  }
+  for (const c of kept.corrections) {
+    console.log(`[Know more] Point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
+  }
+  return { points: kept.points ?? [], model: answer.model };
+}
+
 function isTimeoutError(err: any): boolean {
   return err?.name === "TimeoutError" || err?.name === "AbortError" || /timed? ?out|aborted/i.test(String(err?.message || ""));
 }
@@ -6030,6 +6143,9 @@ else if (LOG_MODEL_PROMPTS) console.warn("[Server] LOG_MODEL_PROMPTS is on: each
 
 // Gemini answers with the full prompt and the verdict schema, with nothing of "Know more" in them,
 // whatever KNOW_MORE_ENABLED says (server/verdictSchema.test.ts pins both)
+// "Know more": with this "true", a report gets a button that loads background points in a call
+// of its own (POST /api/know-more, see server/knowMore.ts). Off by default.
+const KNOW_MORE_ENABLED = process.env.KNOW_MORE_ENABLED === "true";
 const GEMINI_ANSWER_PROMPT = FACT_CHECK_SYSTEM_PROMPT;
 const GEMINI_ANSWER_SCHEMA = VERDICT_JSON_SCHEMA;
 
@@ -9755,6 +9871,9 @@ async function startServer() {
           if (kept) {
             const checkedAt = new Date(kept.storedAt).toISOString();
             console.log(`[Cache] The same upload and text were checked at ${checkedAt}; the kept result is sent, and nothing is searched or asked again.`);
+            // A kept result's Know more id works only while its claim and sources are still kept
+            const knowMoreId = kept.result?.data?.know_more_id;
+            if (isKnowMoreId(knowMoreId) && !knowMoreStore.get(knowMoreId)) kept.result.data.know_more_id = null;
             return res.json(
               guardResponseSize(
                 await send({
@@ -9814,6 +9933,32 @@ async function startServer() {
       }
     }
   );
+
+  // "Know more": background points for a checked result, loaded when the reader asks (see
+  // loadKnowMore). The body names the result's know_more_id. Its own small per-IP limit; it is
+  // never counted against /api/verify's.
+  const knowMoreRateLimiter = createRateLimiter(knowMoreRateLimitConfigFromEnv());
+  app.post(["/know-more", "/api/know-more"], knowMoreRateLimiter.middleware, async (req: Request, res: Response) => {
+    if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Background points are not turned on on this server." });
+    const id = req.body?.result_id;
+    if (!isKnowMoreId(id)) return res.status(400).json({ detail: "result_id must be the know_more_id of a result." });
+    const context = knowMoreStore.get(id);
+    if (!context) {
+      console.log("[Know more] Asked for a result whose claim and sources are no longer kept.");
+      return res.status(410).json({
+        detail: `This check's sources are no longer kept: they are kept for ${Math.round(KNOW_MORE_TTL_MS / 60_000)} minutes after a check. Run the check again to load background points.`,
+        expired: true,
+      });
+    }
+    try {
+      const loaded = await loadKnowMore(context);
+      if (!loaded) return res.status(503).json({ detail: KNOW_MORE_FAILED });
+      return res.json({ points: loaded.points, model: loaded.model });
+    } catch (err: any) {
+      console.error("[Know more] Error:", err);
+      return res.status(503).json({ detail: KNOW_MORE_FAILED });
+    }
+  });
 
   // Vite middleware setup. Vite is loaded in development only: the production server serves
   // the built files and does not need Vite installed.
