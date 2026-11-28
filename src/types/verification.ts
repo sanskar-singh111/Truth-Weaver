@@ -198,6 +198,21 @@ export interface KeyframeItem {
   image_url?: string;
 }
 
+// An uploaded video or audio file's metadata tags as ffprobe read them (server/mediaTags.ts).
+// Shown in the file facts only: no model is given them and no verdict rests on them. null: absent.
+export interface FileTags {
+  creation_time: string | null;
+  encoder: string | null;
+  handler_name: string | null;
+  make: string | null;
+  model: string | null;
+  // Presence only: the coordinates are never sent
+  location_present: boolean;
+  duration_seconds: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+}
+
 // Facts about a video: ffprobe output for an upload, or what the post's API reported.
 // Anything that was not read is null.
 export interface BackendVidData {
@@ -210,6 +225,8 @@ export interface BackendVidData {
   resolution?: string | null;
   codec?: string | null;
   has_audio?: boolean | null;
+  // An uploaded video's metadata tags; null when ffprobe did not read them, absent in older results
+  file_tags?: FileTags | null;
   metadata_source?: "ffprobe" | "post" | null;
   frames_analyzed?: number | null;
   extracted_keyframes?: KeyframeItem[];
@@ -277,6 +294,8 @@ export interface AudioFileFacts {
   sha256: string | null;
   duration_seconds: number | null;
   codec: string | null;
+  // Its metadata tags; null when ffprobe did not read them, absent in older results
+  file_tags?: FileTags | null;
 }
 
 // A reverse image search of an X post's image (server/reverseImage.ts). Lens's matches are

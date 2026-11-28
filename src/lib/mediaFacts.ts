@@ -1,4 +1,4 @@
-import { AudioFileFacts, ImageForensics, VerificationResult, VideoForensics } from "../types/verification";
+import { AudioFileFacts, FileTags, ImageForensics, VerificationResult, VideoForensics } from "../types/verification";
 
 export const NOT_MEASURED = "Not measured";
 // The file was read and does not hold this tag
@@ -53,6 +53,30 @@ export function audioFileFacts(audio?: AudioFileFacts | null): Array<{ label: st
   return [
     { label: "Duration", value: typeof audio?.duration_seconds === "number" ? `${audio.duration_seconds}s` : NOT_MEASURED },
     { label: "Audio codec", value: audio?.codec || NOT_MEASURED },
+  ];
+}
+
+// Shown under an uploaded video's or audio file's metadata tags
+export const FILE_TAGS_NOTE =
+  "Metadata can be changed or removed, and files downloaded from social media usually lose it. It is not proof either way.";
+
+/**
+ * An uploaded video's or audio file's metadata tags as ffprobe read them, each "Not in file" when
+ * the file has none; an empty list when they were not read (no upload, no ffprobe, older result).
+ * The location is shown as present or not, never as coordinates.
+ */
+export function fileTagFacts(tags?: FileTags | null): Array<{ label: string; value: string }> {
+  if (!tags) return [];
+  const codecs = [tags.video_codec && `video ${tags.video_codec}`, tags.audio_codec && `audio ${tags.audio_codec}`].filter(Boolean).join(", ");
+  return [
+    { label: "Created (tag)", value: tags.creation_time || NOT_IN_FILE },
+    { label: "Encoder (tag)", value: tags.encoder || NOT_IN_FILE },
+    { label: "Handler (tag)", value: tags.handler_name || NOT_IN_FILE },
+    { label: "Make (tag)", value: tags.make || NOT_IN_FILE },
+    { label: "Model (tag)", value: tags.model || NOT_IN_FILE },
+    { label: "Location (tag)", value: tags.location_present ? "Location present" : NOT_IN_FILE },
+    { label: "Duration", value: typeof tags.duration_seconds === "number" ? `${tags.duration_seconds}s` : NOT_IN_FILE },
+    { label: "Codecs", value: codecs || NOT_IN_FILE },
   ];
 }
 

@@ -61,6 +61,7 @@ import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDe
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { frameRunArgs, framesPerRun, frameTimeIn, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, videoSlices, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
+import { FileTags, fileTagsFromProbe } from "./server/mediaTags";
 import { attributedWordsCheck, describeAttributedWords, loadedWordsReason, missingLoadedWords, type AttributionSource } from "./server/loadedWords";
 import { createMonthlyCounter } from "./server/monthlyCount";
 import { createSearchCache, normalizeQuery, searchCacheKey } from "./server/searchCache";
@@ -2291,6 +2292,8 @@ export interface MediaProbe {
   has_audio: boolean | null;
   // The first audio stream's codec, as ffprobe names it ("aac"); null without audio
   audio_codec?: string | null;
+  // The file's metadata tags, for the report only: never put in a prompt or a verdict rule
+  tags?: FileTags | null;
 }
 
 function visualNotMeasured(status: string, extra: Partial<VisualForensicsResult> = {}): VisualForensicsResult {
@@ -2417,6 +2420,7 @@ async function probeVideoFile(filePath: string): Promise<MediaProbe | null> {
       codec: typeof video.codec_name === "string" ? video.codec_name : null,
       has_audio: streams.some((s) => s.codec_type === "audio"),
       audio_codec: streams.find((s) => s.codec_type === "audio")?.codec_name ?? null,
+      tags: fileTagsFromProbe(info),
     };
   } catch (e: any) {
     console.warn(`[Media] ffprobe failed on the uploaded video: ${e.message}`);
@@ -2447,6 +2451,29 @@ async function probeAudioFile(filePath: string): Promise<{ duration_seconds: num
     };
   } catch (e: any) {
     console.warn(`[Media] ffprobe failed on the uploaded audio file: ${e.message}`);
+    return null;
+  }
+}
+
+/**
+ * An uploaded audio file's metadata tags, read by ffprobe from a temp file that is removed at
+ * once; null when ffprobe is missing or cannot read it. For the report only.
+ */
+async function readAudioFileTags(buffer: Buffer, extension: string): Promise<FileTags | null> {
+  if (!FFPROBE_BIN) return null;
+  try {
+    return await withTempDir(async (dir) => {
+      const filePath = path.join(dir, `tags${extension}`);
+      await fs.promises.writeFile(filePath, buffer);
+      const { stdout } = await execFileAsync(
+        FFPROBE_BIN!,
+        ["-v", "error", ...FFMPEG_AUDIO_FILE_INPUT_ARGS, "-print_format", "json", "-show_format", "-show_streams", filePath],
+        { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }
+      );
+      return fileTagsFromProbe(JSON.parse(stdout));
+    });
+  } catch (e: any) {
+    console.warn(`[Media] ffprobe could not read the uploaded audio file's tags: ${clipText(String(e?.message || e), 160)}`);
     return null;
   }
 }
@@ -2944,6 +2971,8 @@ interface MediaAnalysis {
   imageMetadata: ImageMetadata | null;
   // The frames ffmpeg cut from a video, in time order, whether or not Sightengine scored them
   videoFrames?: SampledFrame[];
+  // An uploaded audio file's metadata tags (a video's are in `probe`); for the report only
+  fileTags?: FileTags | null;
 }
 
 /**
@@ -4142,8 +4171,9 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
       // written to a temp file for ffprobe and ffmpeg, removed when the stage ends.
       const visual = visualNotMeasured("Not checked (audio file)", { detail: "Sightengine checks images and video frames; this is an audio file." });
       const speech = source.speech;
+      const extension = AUDIO_FILE_EXTENSIONS[source.mime ?? ""] ?? ".bin";
+      const fileTags = await readAudioFileTags(source.buffer, extension);
       if (speech) {
-        const extension = AUDIO_FILE_EXTENSIONS[source.mime ?? ""] ?? ".bin";
         const done = await withTempDir(async (dir) => {
           const audioPath = path.join(dir, `upload${extension}`);
           await fs.promises.writeFile(audioPath, source.buffer);
@@ -4157,7 +4187,7 @@ async function analyzeMedia(source: MediaSource, onFrames?: (frames: SampledFram
         });
         speech.done(done);
       }
-      analysis = { visual, probe: null, imageMetadata: null };
+      analysis = { visual, probe: null, imageMetadata: null, fileTags };
     } else if (source.kind === "upload" && !source.isVideo) {
       analysis = await checkImageBytes(source.buffer, source.mime, deadlineAt, usage);
     } else if (source.kind === "upload") {
@@ -4327,6 +4357,8 @@ interface ResponseExtras {
   hasClaimText?: boolean;
   // ffprobe metadata of an uploaded video (null when ffprobe is missing or failed)
   mediaProbe?: MediaProbe | null;
+  // An uploaded audio file's metadata tags (null when not read); for the report only
+  fileTags?: FileTags | null;
   // A small JPEG thumbnail (data URL) of an uploaded video's first sampled frame; null when none was made
   uploadedVideoThumbnail?: string | null;
   // Dimensions and EXIF read from an uploaded image (null when no image was uploaded)
@@ -5426,6 +5458,8 @@ function formatVerificationResponse(
         resolution: probe?.resolution ?? postVideo?.videoResolution ?? null,
         codec: probe?.codec ?? null,
         has_audio: probe?.has_audio ?? null,
+        // Its metadata tags, shown in the file facts only
+        file_tags: probe?.tags ?? null,
         metadata_source: probe
           ? "ffprobe"
           : postVideo?.videoDurationSeconds || postVideo?.videoResolution
@@ -5506,8 +5540,10 @@ function formatVerificationResponse(
           file_size_bytes: uploadedBytes ? uploadedBytes.length : null,
           sha256: uploadedSha256,
           // Read by ffprobe for the speech check; null when it was not read
-          duration_seconds: extras.videoSpeech?.from === "audio" ? extras.videoSpeech.video_seconds : null,
-          codec: extras.videoSpeech?.from === "audio" ? extras.videoSpeech.audio?.codec ?? null : null,
+          duration_seconds: (extras.videoSpeech?.from === "audio" ? extras.videoSpeech.video_seconds : null) ?? extras.fileTags?.duration_seconds ?? null,
+          codec: (extras.videoSpeech?.from === "audio" ? extras.videoSpeech.audio?.codec ?? null : null) ?? extras.fileTags?.audio_codec ?? null,
+          // Its metadata tags, shown in the file facts only
+          file_tags: extras.fileTags ?? null,
         }
       : undefined,
     video_url: videoUrl,
@@ -8309,6 +8345,8 @@ async function verifyClaimCascade(
   const [mediaAnalysis, sensedAcoustic, postImagePrepared, , reverseImage] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads, reverseImageWork]);
   const videoSpeech = (await videoSpeechReady) ?? imageSpeech;
   const mediaProbe = mediaAnalysis?.probe ?? null;
+  // Shown in the report only; the prompt below never reads them
+  const fileTags = mediaAnalysis?.fileTags ?? null;
   const imageMetadata = mediaAnalysis?.imageMetadata ?? null;
   // The preview of an uploaded video: a small thumbnail of its first sampled frame
   const firstFrame = isUploadedVideo ? mediaAnalysis?.videoFrames?.[0] : undefined;
@@ -8606,6 +8644,7 @@ async function verifyClaimCascade(
     // The post's own text, or what the user typed; "" for a file sent with no text
     ownText: unfurled?.verbatimContent ?? userText,
     mediaProbe,
+    fileTags,
     uploadedVideoThumbnail,
     imageMetadata,
     factCheckLookup,

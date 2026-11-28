@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimsBasisNote, imageTextNote, noFlagText, POST_NOT_READ_LABEL, verdictDisplayLabel } from "./mediaFacts";
+import { claimsBasisNote, fileTagFacts, imageTextNote, noFlagText, NOT_IN_FILE, POST_NOT_READ_LABEL, verdictDisplayLabel } from "./mediaFacts";
 
 const result = (label: string, extra: { is_fallback?: boolean; media_check_only?: boolean } = {}) =>
   ({ ...extra, data: { overall_verdict: { verdict_label: label } } }) as any;
@@ -36,4 +36,26 @@ test("a result whose post could not be read is labelled so, not with a verdict",
   assert.equal(verdictDisplayLabel(notRead), POST_NOT_READ_LABEL);
   assert.equal(verdictDisplayLabel({ ...notRead, fallback_reason: "no_evidence" }), "Not checked");
   assert.equal(verdictDisplayLabel(result("Contradicted")), "Contradicted");
+});
+
+test("a file's metadata tags are listed with what is absent as not in the file, and nothing when they were not read", () => {
+  const facts = fileTagFacts({
+    creation_time: "2026-05-01T10:00:00Z",
+    encoder: null,
+    handler_name: "VideoHandler",
+    make: null,
+    model: null,
+    location_present: true,
+    duration_seconds: 12.5,
+    video_codec: "h264",
+    audio_codec: "aac",
+  });
+  const value = (label: string) => facts.find((f) => f.label === label)?.value;
+  assert.equal(value("Created (tag)"), "2026-05-01T10:00:00Z");
+  assert.equal(value("Encoder (tag)"), NOT_IN_FILE);
+  assert.equal(value("Location (tag)"), "Location present");
+  assert.equal(value("Duration"), "12.5s");
+  assert.equal(value("Codecs"), "video h264, audio aac");
+  assert.deepEqual(fileTagFacts(null), []);
+  assert.deepEqual(fileTagFacts(undefined), []);
 });

@@ -17,7 +17,9 @@ import { VerificationResult } from "../types/verification";
 import {
   DETECTOR_CAVEAT,
   NO_CAMERA_METADATA_HINT,
+  FILE_TAGS_NOTE,
   NOT_IN_FILE,
+  fileTagFacts,
   NOT_MEASURED,
   audioFileFacts,
   imageMetadataFacts,
@@ -109,12 +111,15 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         { label: "SHA-256 of file", value: imgMeta?.sha256 || NOT_MEASURED, mono: true },
       ];
 
+  // An uploaded video's or audio file's metadata tags (ffprobe); empty when they were not read
+  const tagFacts = fileTagFacts(isAudio ? audioMeta?.file_tags : isVideo ? vidMeta?.file_tags : null);
+
   // A linked file is not downloaded, so every fact would read "Not measured": the grid is left
   // out and only the line saying why is shown
   const anyFileFactMeasured = fileFacts.some((fact) => fact.value !== NOT_MEASURED);
 
   const fileFactsSource = isAudio
-    ? "Size and SHA-256 computed from the uploaded bytes; duration and audio codec read with ffprobe for the speech check."
+    ? "Size and SHA-256 computed from the uploaded bytes; duration, audio codec and metadata tags read with ffprobe."
     : isVideo
     ? vidMeta?.metadata_source === "ffprobe"
       ? "Size and SHA-256 computed from the uploaded bytes; duration, frame rate, resolution, codec and audio track read with ffprobe."
@@ -205,6 +210,29 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
         )}
 
         <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{fileFactsSource}</p>
+        {tagFacts.length > 0 && (
+          <div className="pt-3 border-t border-[#E6E1DA] dark:border-[#2C2824] space-y-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7D756D] dark:text-neutral-400 block">
+              Metadata tags (read with ffprobe)
+            </span>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              {tagFacts.map((fact) => (
+                <div key={fact.label} className="min-w-0">
+                  <span className="text-[#7D756D] dark:text-neutral-400 block text-[10px]">{fact.label}</span>
+                  <span
+                    className={`block font-mono truncate ${
+                      fact.value === NOT_IN_FILE ? "text-[#A8A095] dark:text-neutral-500" : "text-[#2D2A26] dark:text-[#EDE8E1]"
+                    }`}
+                    title={fact.value}
+                  >
+                    {fact.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-[#7D756D] dark:text-neutral-400 leading-relaxed">{FILE_TAGS_NOTE}</p>
+          </div>
+        )}
         {!isVideo && !isAudio && imgMeta?.exif_date_check && (
           <p
             className={`text-[11px] leading-relaxed ${
