@@ -220,7 +220,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
                 <div key={fact.label} className="min-w-0">
                   <span className="text-[#7D756D] dark:text-neutral-400 block text-[10px]">{fact.label}</span>
                   <span
-                    className={`block font-mono truncate ${
+                    className={`block font-mono [overflow-wrap:anywhere] ${
                       fact.value === NOT_IN_FILE ? "text-[#A8A095] dark:text-neutral-500" : "text-[#2D2A26] dark:text-[#EDE8E1]"
                     }`}
                     title={fact.value}
