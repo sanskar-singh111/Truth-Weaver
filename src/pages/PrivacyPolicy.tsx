@@ -37,6 +37,10 @@ const PROVIDERS: Provider[] = [
         to write the search query; a claim in Hindi, to translate it for the search; and a video&apos;s transcript, or
         the lines read in an uploaded image, to pick the claims in it.
       </>,
+      <>
+        When you ask for background points (&ldquo;Know more&rdquo;): the check&apos;s claim and the texts of its
+        numbered sources, as the model that rated the claim was given them. No files.
+      </>,
     ],
     policy: GOOGLE_PRIVACY,
   },
@@ -233,7 +237,8 @@ export default function PrivacyPolicy() {
           </li>
           <li>
             The server keeps no copy of your files. It keeps the result of an uploaded file in memory for up to 24
-            hours, and a log that our host keeps for 7 days.
+            hours, a check&apos;s claim and source texts in memory for up to 1 hour where background points are offered,
+            and a log that our host keeps for 7 days.
           </li>
           <li>Your past results are saved in your own browser, not on the server.</li>
         </ul>
@@ -323,6 +328,12 @@ export default function PrivacyPolicy() {
             a fingerprint (SHA-256) of the file&apos;s bytes with that text and link, and holds the verdict, the
             sources, the text read in an image or the transcript of a recording, and small frame thumbnails, but not the
             file. At most 200 results (50 MB) are kept, oldest dropped first, and all are gone when the server restarts.
+          </li>
+          <li>
+            <span className={strong}>Background points:</span> where the report offers to load background points
+            (&ldquo;Know more&rdquo;), the server keeps a check&apos;s claim and the texts of its numbered sources in
+            memory for up to 1 hour after the check, so the points can be loaded, and then discards them. They are kept
+            under a random id sent with the result, are never written to a file, and are gone when the server restarts.
           </li>
           <li>
             <span className={strong}>Search results:</span> each search query and the results it returned are kept in
