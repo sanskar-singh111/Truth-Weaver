@@ -7,6 +7,8 @@ import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
 import { PastCheckCard } from "./components/PastCheckCard";
 import { PastCheckMatch, findPastCheck } from "./lib/pastChecks";
+import { NearImageCard } from "./components/NearImageCard";
+import { NearImageMatch, findNearImage, imageFileDHash } from "./lib/imageHash";
 import { VerificationResult } from "./types/verification";
 import { verifyCustomClaim, getEngineInfo, EngineInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
 import { AlertCircle, Smartphone, Terminal } from "lucide-react";
@@ -57,6 +59,8 @@ export default function App() {
 
   // A saved result like the one just checked (src/lib/pastChecks.ts), for that new result only
   const [pastCheck, setPastCheck] = useState<{ forFingerprint: string; match: PastCheckMatch } | null>(null);
+  // A saved upload whose image is very like the new one's but is another file (src/lib/imageHash.ts)
+  const [nearImage, setNearImage] = useState<{ forFingerprint: string; match: NearImageMatch } | null>(null);
 
   // Persist history to localStorage. A video played, or an image shown, from this browser's copy of an uploaded file
   // (a blob: link) does not outlive the page, so it is not saved.
@@ -111,6 +115,8 @@ export default function App() {
       claimText = withoutInstagramUrls(claimText);
     }
     setIsInvestigating(true);
+    // An uploaded image's fingerprint, made in this browser while the server checks it
+    const imageHashWork = file && file.type.startsWith("image/") ? imageFileDHash(file) : Promise.resolve(null);
 
     try {
       const result = await verifyCustomClaim({
@@ -137,6 +143,11 @@ export default function App() {
       // Compared with the history before it is added; the new result is shown in full either way
       const match = findPastCheck(result, historyRef.current);
       setPastCheck(match ? { forFingerprint: result.fingerprint, match } : null);
+      // Kept with the result in this browser's history only; never sent to the server
+      const imageHash = await imageHashWork;
+      if (imageHash && !result.is_video && !result.is_audio) result.image_dhash = imageHash;
+      const near = findNearImage(result, historyRef.current);
+      setNearImage(near ? { forFingerprint: result.fingerprint, match: near } : null);
 
       setCurrentResult(result);
       setHistory((prev) => {
@@ -344,6 +355,16 @@ export default function App() {
                 match={pastCheck.match}
                 onOpen={() => {
                   setCurrentResult(pastCheck.match.result);
+                  setError(null);
+                }}
+              />
+            )}
+            {!isInvestigating && currentResult && nearImage && nearImage.forFingerprint === currentResult.fingerprint && (
+              <NearImageCard
+                match={nearImage.match}
+                current={currentResult}
+                onOpen={() => {
+                  setCurrentResult(nearImage.match.result);
                   setError(null);
                 }}
               />

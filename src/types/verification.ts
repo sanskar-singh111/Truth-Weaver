@@ -469,6 +469,9 @@ export interface VerificationResult {
   // When this browser got the result (ISO time), set by the page, not the server; absent in
   // results saved before it was kept
   checked_at?: string;
+  // An uploaded image's dHash (16 hex digits), made in this browser (src/lib/imageHash.ts) and
+  // kept only in its history; absent for anything else and in older results
+  image_dhash?: string | null;
   status: string;
   // The claim text exactly as submitted; overall_verdict.scope is the model's paraphrase of it
   submitted_claim?: string | null;
