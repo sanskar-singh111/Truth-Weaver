@@ -38,6 +38,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
+import { loadKnowMorePoints } from "../lib/verifier";
 import { PostUnavailable } from "./PostUnavailable";
 import { VideoClaimsSection } from "./VideoClaimsSection";
 import {
@@ -782,9 +783,11 @@ Takeaway: ${ov.takeaway}`;
     ) : null;
 
   // The details below the quick answer, each in a section that starts closed
-  // Background points: only a Gemini answer has them (the server drops them for any other tier)
-  // An older result has the points alone, as text; a newer one has each with its source's quote
-  const knowMore: Array<{ text: string; source: number | null; quote: string | null }> =
+  // Background points ("Know more"): loaded on request with the result's know_more_id (see
+  // KnowMorePanel). An older result came with its points, from a Gemini answer: alone, as text,
+  // or each with its source's quote.
+  const knowMoreId = !isFallback && !mediaCheck && typeof result.data.know_more_id === "string" ? result.data.know_more_id : null;
+  const knowMoreGiven: KnowMoreShown[] =
     !isFallback && !mediaCheck && /gemini/i.test(result.engine_used)
       ? (result.data.know_more ?? [])
           .map((p: KnowMorePoint | string) =>
@@ -794,12 +797,13 @@ Takeaway: ${ov.takeaway}`;
           )
           .filter((p) => p.text.trim())
       : [];
+  const hasKnowMore = knowMoreId !== null || knowMoreGiven.length > 0;
   const hasMediaSection = Boolean(social || isMediaClaim || result.media_preview);
   const hasClaimsSection = Boolean(result.video_speech || atomicClaims.length > 0 || (submittedText && !fromMediaClaims));
   const hasSourcesSection =
     sources.length > 0 || Boolean(factCheckLookup) || result.grounding?.status === "skipped_opinion" || result.grounding?.status === "limit_reached";
   const sectionIds = [
-    knowMore.length > 0 && SECTION_IDS.knowMore,
+    hasKnowMore && SECTION_IDS.knowMore,
     hasMediaSection && SECTION_IDS.media,
     hasClaimsSection && SECTION_IDS.claims,
     !visionUnavailable && SECTION_IDS.findings,
@@ -1075,7 +1079,7 @@ Takeaway: ${ov.takeaway}`;
       {/* Everything else, in sections that stay closed until opened */}
       <DetailsControl allOpen={sectionState.allOpen} onToggleAll={() => sectionState.setAll(!sectionState.allOpen)} count={sectionIds.length} />
 
-      {knowMore.length > 0 && (
+      {hasKnowMore && (
         <DetailsSection
           id={SECTION_IDS.knowMore}
           title="Know more"
@@ -1083,26 +1087,7 @@ Takeaway: ${ov.takeaway}`;
           icon={<Info className="w-3.5 h-3.5 text-[#3E664C] dark:text-emerald-400" />}
           {...sectionProps(SECTION_IDS.knowMore)}
         >
-          <div className="p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-3">
-            <ul className="space-y-2.5 text-xs sm:text-sm">
-              {knowMore.map((point, idx) => (
-                <li key={idx} className="flex items-start gap-2.5">
-                  <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
-                  <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                    <CitedText text={point.text} citations={citations} />
-                    {point.quote && point.source !== null && (
-                      <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
-                        <CitedText text={`Source says: \u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
-                      </span>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
-              Written by the answering model from the numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. Background, not evidence for the verdict.
-            </p>
-          </div>
+          <KnowMorePanel resultId={knowMoreId} given={knowMoreGiven} citations={citations} />
         </DetailsSection>
       )}
 
@@ -1929,6 +1914,77 @@ Takeaway: ${ov.takeaway}`;
     </div>
   );
 };
+
+// A background point as the report shows it: its text, and its source's number and quote when it has them
+type KnowMoreShown = { text: string; source: number | null; quote: string | null };
+
+/**
+ * "Know more": a button that loads the background points for this result (POST /api/know-more),
+ * then the points, each with the quote from its source under it. An older result's own points
+ * are shown at once, with no button.
+ */
+function KnowMorePanel({ resultId, given, citations }: { resultId: string | null; given: KnowMoreShown[]; citations: NonNullable<VerificationResult["citations"]> }) {
+  const [state, setState] = useState<{ kind: "idle" } | { kind: "loading" } | { kind: "loaded"; points: KnowMoreShown[] } | { kind: "error"; message: string }>(
+    given.length > 0 || !resultId ? { kind: "loaded", points: given } : { kind: "idle" }
+  );
+  const load = async () => {
+    if (!resultId) return;
+    setState({ kind: "loading" });
+    const answer = await loadKnowMorePoints(resultId);
+    setState("error" in answer ? { kind: "error", message: answer.error } : { kind: "loaded", points: answer.points });
+  };
+  const note = "text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400";
+  return (
+    <div className="p-6 rounded-xl bg-white dark:bg-[#1E1B18] border border-[#E6E1DA] dark:border-[#2C2824] shadow-xs space-y-3">
+      {(state.kind === "idle" || state.kind === "loading" || state.kind === "error") && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={load}
+            disabled={state.kind === "loading"}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-[#3E664C]/40 text-[#3E664C] dark:text-emerald-400 dark:border-emerald-400/40 hover:bg-[#3E664C]/5 disabled:opacity-60 disabled:cursor-wait"
+          >
+            {state.kind === "loading" ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Info className="w-3 h-3" />}
+            {state.kind === "loading" ? "Loading background points…" : state.kind === "error" ? "Try again" : "Load background points"}
+          </button>
+          {state.kind === "error" && (
+            <p role="alert" className="text-xs leading-relaxed text-[#8A4B2A] dark:text-amber-300">
+              {state.message}
+            </p>
+          )}
+          {state.kind !== "error" && <p className={note}>Asks a model for a few points of background from this check's numbered sources. It does not change the verdict.</p>}
+        </div>
+      )}
+      {state.kind === "loaded" && state.points.length === 0 && (
+        <p className="text-xs sm:text-sm leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+          No background point could be backed by a word-for-word quote from the sources, so none is shown.
+        </p>
+      )}
+      {state.kind === "loaded" && state.points.length > 0 && (
+        <>
+          <ul className="space-y-2.5 text-xs sm:text-sm">
+            {state.points.map((point, idx) => (
+              <li key={idx} className="flex items-start gap-2.5">
+                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
+                <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                  <CitedText text={point.text} citations={citations} />
+                  {point.quote && point.source !== null && (
+                    <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                      <CitedText text={`Source says: \u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
+                    </span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className={note}>
+            Written by a model from this check's numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. Background, not evidence for the verdict.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
 
 // The report, with the one video player it shows offered to every part that jumps to a moment
 // A post that could not be read, with nothing else sent, has no report: only why (see PostUnavailable)

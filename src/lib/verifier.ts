@@ -1,4 +1,4 @@
-import { VerificationResult } from "../types/verification";
+import { KnowMorePoint, VerificationResult } from "../types/verification";
 
 // Saved results live under a versioned key. Results saved by earlier builds (under
 // "truth_weaver_history") contain server-invented defaults and are deliberately not loaded.
@@ -79,6 +79,37 @@ export async function verifyCustomClaim({
 
   const result = await response.json();
   return result as VerificationResult;
+}
+
+/**
+ * POST /api/know-more: the background points for a result, loaded when the reader asks. The
+ * server keeps a check's sources for an hour; after that, or when the call fails, the answer is
+ * the server's own message.
+ */
+export async function loadKnowMorePoints(resultId: string): Promise<{ points: KnowMorePoint[] } | { error: string }> {
+  const failed = "Background points couldn't be loaded right now.";
+  let response: Response | null = null;
+  try {
+    response = await fetch("/api/know-more", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ result_id: resultId }),
+    });
+  } catch {
+    return { error: failed };
+  }
+  let body: any = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) return { error: typeof body?.detail === "string" && body.detail ? body.detail : failed };
+  if (!Array.isArray(body?.points)) return { error: failed };
+  const points = body.points.filter(
+    (p: any): p is KnowMorePoint => typeof p?.text === "string" && p.text.trim() !== "" && typeof p?.source === "number" && typeof p?.quote === "string"
+  );
+  return { points };
 }
 
 // GET /api/engine: what the server status pill and the Engine tab show

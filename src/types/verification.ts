@@ -540,10 +540,13 @@ export interface VerificationResult {
     // 2 to 4 lines from the model on the missing evidence that would change the verdict; null
     // when it gave fewer, absent in older results
     what_could_change?: string[] | null;
-    // Up to 5 points of background (who, when, where, what led to it), each ending with the number
-    // of the source it comes from, with a word-for-word quote from that source (older results have
-    // the points alone, as text); only a Gemini answer has them. null or absent: the section is hidden
+    // Older results only: up to 5 points of background that came with the verdict answer, each
+    // ending with the number of the source it comes from, with a word-for-word quote from that
+    // source (or, older still, the points alone, as text)
     know_more?: Array<KnowMorePoint | string> | null;
+    // The id the report sends to POST /api/know-more to load background points, while the server
+    // keeps this check's sources (an hour). null or absent: no button
+    know_more_id?: string | null;
     chronological_milestones?: ChronologicalMilestone[] | string[];
     atomic_claims?: AtomicClaim[];
     image_forensics?: ImageForensics;
