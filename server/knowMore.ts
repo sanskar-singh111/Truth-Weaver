@@ -157,10 +157,18 @@ const SENTENCE_START_WORDS = new Set(
   ).split(" ")
 );
 
-/** The words the texts write starting in lower case, in lower case: common words, not names */
+// A web address in a source's text: its words ("www.cnn.com/india") are not the source writing them
+const URL_IN_TEXT = /\b(?:https?:\/\/|www\.)[^\s<>"'()]+/giu;
+
+/**
+ * The words the texts write starting in lower case, in lower case: common words, not names. Words
+ * inside web addresses are left out, since a link spells names in lower case ("/india/delhi").
+ */
 export function lowerCaseWords(texts: string[]): Set<string> {
   const out = new Set<string>();
-  for (const text of texts) for (const w of wordsOf(text.normalize("NFC"))) if (/^\p{Ll}/u.test(w)) out.add(quoteForm(w));
+  for (const text of texts) {
+    for (const w of wordsOf(text.normalize("NFC").replace(URL_IN_TEXT, " "))) if (/^\p{Ll}/u.test(w)) out.add(quoteForm(w));
+  }
   return out;
 }
 

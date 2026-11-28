@@ -15,6 +15,7 @@ import {
   knowMoreUserMessage,
   splitItem,
   missingFromQuote,
+  lowerCaseWords,
   namesMissingFromQuote,
   wordOverlap,
   pointEnding,
@@ -320,4 +321,17 @@ test("a point that stops on a comma, a colon or a word that cannot end a sentenc
   assert.equal(pointEnding("Work began on the [2]"), "unfinished");
   assert.equal(pointEnding("Work began [2]"), "no_stop");
   assert.equal(pointEnding("Work began [2]."), "ends");
+});
+
+test("words inside web addresses are not taken for common words the sources write in lower case", () => {
+  const common = lowerCaseWords(["Reported by https://news.example.com/india/eastvale-bridge and www.example.org/westvale today."]);
+  assert.equal(common.has("eastvale"), false);
+  assert.equal(common.has("westvale"), false);
+  assert.equal(common.has("india"), false);
+  assert.equal(common.has("today"), true);
+  assert.equal(common.has("and"), true);
+  // A sentence-start name a source writes only in a link is still checked against the quote
+  assert.deepEqual(namesMissingFromQuote("Eastvale opened the bridge [1].", "opened on 12 March", common), ["Eastvale"]);
+  // A word the source also writes in lower case outside a link is still a common word
+  assert.equal(lowerCaseWords(["see https://example.com/eastvale, as eastvale residents say"]).has("eastvale"), true);
 });
