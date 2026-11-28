@@ -1,7 +1,6 @@
 // The answering model's JSON as a JSON Schema, for Gemini's structured output
 // (`responseJsonSchema`). It follows the JSON SCHEMA section of FACT_CHECK_SYSTEM_PROMPT in
-// server/systemPrompt.ts: change both together. With KNOW_MORE_ENABLED, Gemini gets
-// verdictJsonSchema(true) instead, which adds "know_more" (see geminiSystemPrompt). With it, Gemini can only write JSON of this shape, so an
+// server/systemPrompt.ts: change both together. With it, Gemini can only write JSON of this shape, so an
 // answer cannot be cut into two objects or carry a label outside the six.
 //
 // It is sent only to the models GEMINI_JSON_SCHEMA_MODELS names (see geminiSchemaModels), since
@@ -74,24 +73,6 @@ export const VERDICT_JSON_SCHEMA = object({
     items: object({ n: { type: "integer" }, stance: { type: "string", enum: ["supports", "refutes", "neutral", "unclear"] } }),
   },
 });
-
-// "know_more", only with KNOW_MORE_ENABLED. No maxItems: with one, Gemini refused the whole schema
-// (HTTP 400, "too many states for serving"). The server keeps at most five points (see server/knowMore.ts).
-const KNOW_MORE_FIELD = { type: "array", items: text };
-
-/**
- * The schema Gemini's answer is held to: VERDICT_JSON_SCHEMA as it is when "know_more" is off, and
- * with "know_more" after "what_could_change" (in its properties and its required list) when on
- */
-export function verdictJsonSchema(knowMore: boolean) {
-  if (!knowMore) return VERDICT_JSON_SCHEMA;
-  const properties: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(VERDICT_JSON_SCHEMA.properties)) {
-    properties[key] = value;
-    if (key === "what_could_change") properties.know_more = KNOW_MORE_FIELD;
-  }
-  return { ...VERDICT_JSON_SCHEMA, properties, required: Object.keys(properties) };
-}
 
 // The models the schema is sent to when GEMINI_JSON_SCHEMA_MODELS is not set: only those tested
 // with it. gemini-3.5-flash-lite answered a test request with it on 18 October 2026; the other

@@ -208,37 +208,3 @@ export function compactVideoSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT
 }
 
 export const COMPACT_VIDEO_SYSTEM_PROMPT = compactVideoSystemPrompt();
-
-// The Gemini answer's extra field, only with KNOW_MORE_ENABLED: a few points of background on the claim, each citing the
-// numbered source it comes from and quoting it word for word after " || " (see server/knowMore.ts, which
-// drops a point whose quote is not in a numbered source, or whose numbers, years or months are not in its
-// quote). The quote shares the point's text rather than having a field of its own: a schema with one
-// more field (an object per point, or a second list) was refused by Gemini on 28 November 2026 (HTTP
-// 400, "too many states for serving").
-// Only Gemini is asked for it: the backup tiers' output budget is tight, so their prompt stays the full one above.
-const KNOW_MORE_SCHEMA_LINE = `  "know_more": ["<one short background sentence that ends with the number of the one source it comes from, like [2]> || <at most 30 words copied word for word from that source, holding every name, date, number, place and reason in the sentence>"],`;
-const KNOW_MORE_NOTE = `"know_more": 3 to 5 short points of background for a reader new to the story: who is involved, when and where it happened, and what led to it. Each item is a point, then " || ", then its quote. The point is one sentence that ends with the number of the one source it comes from, like [2]. The quote is one passage of at most 30 words copied word for word from that source: no word changed, added or left out, and not shortened with "...". Every name, date, number, place and reason in the point must appear in that quote. No definitions, no general knowledge, and no "frequently", "repeatedly", "regularly", "historically" or "previously" unless the quote says it. If a detail comes from a different source, cite that source and quote it. Write only what a quote states, never from memory. The background is not evidence for the verdict: do not repeat the verdict or the findings here. When the sources give less background, write fewer points.`;
-
-/** The Gemini system prompt: the full prompt with "know_more" in its schema and a longer output limit */
-export function geminiSystemPrompt(full: string = FACT_CHECK_SYSTEM_PROMPT): string {
-  const swap = (text: string, from: string, to: string) => {
-    if (!text.includes(from)) throw new Error(`System prompt marker not found: ${from}`);
-    return text.replace(from, to);
-  };
-  const couldChange = full.split("\n").find((line) => line.startsWith('  "what_could_change": ['));
-  if (!couldChange) throw new Error('System prompt marker not found: "what_could_change" in the schema');
-  let prompt = swap(full, couldChange, `${couldChange}\n${KNOW_MORE_SCHEMA_LINE}`);
-  // Room for the 3 to 5 points and their quotes (each quote at most 30 words, about 40 tokens)
-  prompt = swap(prompt, "Your whole answer must stay under 650 tokens (about 2,400 characters).", "Your whole answer must stay under 1,000 tokens (about 3,700 characters).");
-  return `${prompt}\n\n${KNOW_MORE_NOTE}`;
-}
-
-export const GEMINI_SYSTEM_PROMPT = geminiSystemPrompt();
-
-/**
- * The system prompt Gemini answers with: the full prompt as it is (its 650-token output limit,
- * no "know_more") when the setting is off, and geminiSystemPrompt() when KNOW_MORE_ENABLED is on
- */
-export function geminiAnswerPrompt(knowMore: boolean): string {
-  return knowMore ? GEMINI_SYSTEM_PROMPT : FACT_CHECK_SYSTEM_PROMPT;
-}

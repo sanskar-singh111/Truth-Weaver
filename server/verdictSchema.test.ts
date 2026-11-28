@@ -3,8 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "crypto";
-import { DEFAULT_GEMINI_JSON_SCHEMA_MODELS, geminiSchemaModels, VERDICT_JSON_SCHEMA, verdictJsonSchema } from "./verdictSchema";
-import { geminiAnswerPrompt } from "./systemPrompt";
+import { DEFAULT_GEMINI_JSON_SCHEMA_MODELS, geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./verdictSchema";
+import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./systemPrompt";
 
 test("the setting lists models; unset gives the default list, empty gives none", () => {
   assert.deepEqual(geminiSchemaModels(undefined), DEFAULT_GEMINI_JSON_SCHEMA_MODELS);
@@ -38,26 +38,11 @@ const SCHEMA_BEFORE_KNOW_MORE_SHA256 = "80f4f23070bcf7783464f5b5a185712e8ecb0a66
 const PROMPT_BEFORE_KNOW_MORE_SHA256 = "413a42e482bbf946161d77a7e411c48a713a0b39a86a4542eef39ae0082ad57f";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-test("with Know more off, Gemini's schema and prompt are exactly those from before the feature", () => {
-  assert.equal(verdictJsonSchema(false), VERDICT_JSON_SCHEMA);
-  assert.equal(sha256(JSON.stringify(verdictJsonSchema(false))), SCHEMA_BEFORE_KNOW_MORE_SHA256);
+test("Gemini's schema and prompt are exactly those from before Know more, whatever its switch says", () => {
+  // server.ts sends these two to Gemini and reads no setting to change them
+  assert.equal(sha256(JSON.stringify(VERDICT_JSON_SCHEMA)), SCHEMA_BEFORE_KNOW_MORE_SHA256);
   assert.ok(!("know_more" in VERDICT_JSON_SCHEMA.properties));
-  const prompt = geminiAnswerPrompt(false);
-  assert.equal(sha256(prompt), PROMPT_BEFORE_KNOW_MORE_SHA256);
-  assert.ok(prompt.includes("Your whole answer must stay under 650 tokens"));
-  assert.ok(!prompt.includes("know_more"));
-});
-
-test("with Know more on, the schema adds know_more after what_could_change, with no item limit", () => {
-  const schema = verdictJsonSchema(true);
-  const keys = Object.keys(schema.properties);
-  assert.equal(keys.indexOf("know_more"), keys.indexOf("what_could_change") + 1);
-  assert.deepEqual(schema.required, keys);
-  // An item limit made Gemini refuse the whole schema as too complex
-  assert.deepEqual((schema.properties as any).know_more, { type: "array", items: { type: "string" } });
-  // Everything else is the schema without it
-  const { know_more, ...rest } = schema.properties as any;
-  assert.deepEqual(rest, VERDICT_JSON_SCHEMA.properties);
-  assert.ok(geminiAnswerPrompt(true).includes('"know_more": ['));
-  assert.ok(geminiAnswerPrompt(true).includes("under 1,000 tokens"));
+  assert.equal(sha256(FACT_CHECK_SYSTEM_PROMPT), PROMPT_BEFORE_KNOW_MORE_SHA256);
+  assert.ok(FACT_CHECK_SYSTEM_PROMPT.includes("Your whole answer must stay under 650 tokens"));
+  for (const prompt of [FACT_CHECK_SYSTEM_PROMPT, COMPACT_VIDEO_SYSTEM_PROMPT]) assert.ok(!prompt.includes("know_more"));
 });

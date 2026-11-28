@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT, GEMINI_SYSTEM_PROMPT, compactVideoSystemPrompt, geminiSystemPrompt } from "./systemPrompt";
+import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT, compactVideoSystemPrompt } from "./systemPrompt";
 
 test("the compact prompt keeps the labels, the judge-only rule and the output format", () => {
   const compact = COMPACT_VIDEO_SYSTEM_PROMPT;
@@ -44,25 +44,4 @@ test("both answering prompts say a claim is Supported only when the sources stat
     assert.match(prompt, /is "Supported" only when the numbered sources state every part of it/);
     assert.match(prompt, /When the sources state one part and none states another, the claim is "Unverified"; when a source contradicts one part, it is "Mixed"/);
   }
-});
-
-test("only the Gemini prompt asks for know_more, after what_could_change, with room for it", () => {
-  assert.ok(!FACT_CHECK_SYSTEM_PROMPT.includes("know_more"));
-  assert.ok(!COMPACT_VIDEO_SYSTEM_PROMPT.includes("know_more"));
-  const schema = GEMINI_SYSTEM_PROMPT.slice(GEMINI_SYSTEM_PROMPT.indexOf("JSON SCHEMA:"));
-  assert.ok(schema.indexOf('"what_could_change": [') < schema.indexOf('"know_more": ['));
-  assert.ok(schema.indexOf('"know_more": [') < schema.indexOf('"context_limitations_significance"'));
-  assert.match(GEMINI_SYSTEM_PROMPT, /"know_more": 3 to 5 short points of background/);
-  assert.match(GEMINI_SYSTEM_PROMPT, /under 1,000 tokens/);
-  // Each point carries a word-for-word quote that must hold its details
-  assert.ok(schema.includes('ends with the number of the one source it comes from, like [2]> || <at most 30 words copied word for word'));
-  assert.match(GEMINI_SYSTEM_PROMPT, /Every name, date, number, place and reason in the point must appear in that quote/);
-  assert.ok(!GEMINI_SYSTEM_PROMPT.includes("under 650 tokens"));
-  // Everything else is the full prompt
-  assert.ok(GEMINI_SYSTEM_PROMPT.startsWith(FACT_CHECK_SYSTEM_PROMPT.slice(0, FACT_CHECK_SYSTEM_PROMPT.indexOf("OUTPUT LENGTH"))));
-});
-
-test("a change to the full prompt that removes a part the Gemini one needs is caught", () => {
-  assert.throws(() => geminiSystemPrompt(FACT_CHECK_SYSTEM_PROMPT.replace("under 650 tokens", "under 600 tokens")), /marker not found/);
-  assert.throws(() => geminiSystemPrompt(FACT_CHECK_SYSTEM_PROMPT.replace('  "what_could_change": [', '  "could_change": [')), /marker not found/);
 });

@@ -13,8 +13,7 @@ import { imageSize } from "image-size";
 import heicConvert from "heic-convert";
 import { SIGHTENGINE_LIMIT_STATUS, SIGNAL_HIGH, SIGNAL_MEDIUM, visualSignalStatus } from "./src/lib/sensorLabels";
 import { createCooldowns } from "./server/cooldowns";
-import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT, geminiAnswerPrompt } from "./server/systemPrompt";
-import { knowMorePoints } from "./server/knowMore";
+import { COMPACT_VIDEO_SYSTEM_PROMPT, FACT_CHECK_SYSTEM_PROMPT } from "./server/systemPrompt";
 import { keepSearchResults, pickClaimSources, textAround } from "./server/claimEvidence";
 import { screenFigureConflict } from "./server/indianNumbers";
 import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
@@ -55,7 +54,7 @@ import { aboutClaimWithoutAnchors, claimNameTerms, matchingExcerpt } from "./ser
 import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps } from "./server/sourceImages";
 import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuthor";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
-import { geminiSchemaModels, verdictJsonSchema } from "./server/verdictSchema";
+import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -5103,32 +5102,8 @@ function formatVerificationResponse(
     .map((line: string) => clipText(line.trim(), 240))
     .slice(0, 4);
   data.what_could_change = extras.answeredBy && !mediaCheckOnly && couldChange.length >= 2 ? couldChange : null;
-  // Background on the claim: Gemini's points that end with the numbers of sources it was given
-  // (see server/knowMore.ts). Only Gemini is asked for them, and only with KNOW_MORE_ENABLED, so a
-  // backup tier's answer has none, nor does a media check. null hides the section.
-  if (KNOW_MORE_ENABLED && extras.answeredBy?.startsWith("Gemini") && !mediaCheckOnly) {
-    const given = extras.evidenceGiven;
-    const citations = given?.citations ?? [];
-    // A source's texts as the model saw them, the same ones the backup check reads its quotes in
-    const sourceTexts = (n: number): string[] => {
-      const citation = citations.find((c) => c.number === n);
-      if (!citation) return [];
-      return [given?.given_texts?.[n], given?.source_texts?.[n], citation.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
-    };
-    const offered = Array.isArray(data.know_more) ? data.know_more.length : 0;
-    const kept = knowMorePoints(data.know_more, citations.map((c) => c.number), sourceTexts);
-    data.know_more = kept.points;
-    const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
-    console.log(`[Answer] Know more: ${kept.points?.length ?? 0} of ${offered} point(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
-    for (const d of kept.drops) {
-      console.log(`[Answer] Know more: point ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ").slice(0, 120)}"`);
-    }
-    for (const c of kept.corrections) {
-      console.log(`[Answer] Know more: point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
-    }
-  } else {
-    data.know_more = null;
-  }
+  // "Know more" is never part of the verdict answer, so whatever a model puts here is dropped
+  delete data.know_more;
   if (!Array.isArray(data.atomic_claims)) {
     data.atomic_claims = [];
   }
@@ -6053,12 +6028,10 @@ const LOG_MODEL_PROMPTS = LOG_MODEL_PROMPTS_ASKED && !process.env.RENDER;
 if (LOG_MODEL_PROMPTS_ASKED && !LOG_MODEL_PROMPTS) console.warn("[Server] LOG_MODEL_PROMPTS is ignored on Render: prompts are never logged there.");
 else if (LOG_MODEL_PROMPTS) console.warn("[Server] LOG_MODEL_PROMPTS is on: each answering prompt is logged. For local evaluation only.");
 
-// "Know more": Gemini is asked for a few cited points of background only when this is "true"
-// (see server/knowMore.ts). Off by default: Gemini's prompt, schema and output limit are then the
-// same as without the feature.
-const KNOW_MORE_ENABLED = process.env.KNOW_MORE_ENABLED === "true";
-const GEMINI_ANSWER_PROMPT = geminiAnswerPrompt(KNOW_MORE_ENABLED);
-const GEMINI_ANSWER_SCHEMA = verdictJsonSchema(KNOW_MORE_ENABLED);
+// Gemini answers with the full prompt and the verdict schema, with nothing of "Know more" in them,
+// whatever KNOW_MORE_ENABLED says (server/verdictSchema.test.ts pins both)
+const GEMINI_ANSWER_PROMPT = FACT_CHECK_SYSTEM_PROMPT;
+const GEMINI_ANSWER_SCHEMA = VERDICT_JSON_SCHEMA;
 
 // The Gemini models whose answers are constrained to GEMINI_ANSWER_SCHEMA (see server/verdictSchema.ts)
 const GEMINI_JSON_SCHEMA_MODELS = geminiSchemaModels(process.env.GEMINI_JSON_SCHEMA_MODELS);
@@ -8819,7 +8792,7 @@ async function verifyClaimCascade(
     const geminiPrompt = buildUserPrompt(geminiMediaInput, DEFAULT_EVIDENCE_LIMITS, { postImagesSent: 1 + postExtraImages.length });
     if (LOG_MODEL_PROMPTS) console.info(`[Cascade] Prompt for Tier 1 Gemini (user part, ${geminiPrompt.length} chars): ${geminiPrompt.replace(/\s+/g, " ")}`);
     console.info(
-      `[Tier 1: Gemini] Prompt size: ${GEMINI_ANSWER_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(GEMINI_ANSWER_PROMPT + geminiPrompt)} tokens, system + user)${KNOW_MORE_ENABLED ? ", with Know more" : ""}`
+      `[Tier 1: Gemini] Prompt size: ${GEMINI_ANSWER_PROMPT.length + geminiPrompt.length} chars (~${estimateTokens(GEMINI_ANSWER_PROMPT + geminiPrompt)} tokens, system + user)`
     );
     // Gemini may use at most half of the total budget, so the later tiers always get a turn.
     // A media-only request has no later text tier to save time for, so Gemini may use all of
@@ -8887,7 +8860,6 @@ async function verifyClaimCascade(
             model,
             contents: userContents,
             config: {
-              // With KNOW_MORE_ENABLED, the full prompt with "know_more", which only Gemini is asked for
               systemInstruction: GEMINI_ANSWER_PROMPT,
               temperature: 0.1,
               responseMimeType: "application/json",
