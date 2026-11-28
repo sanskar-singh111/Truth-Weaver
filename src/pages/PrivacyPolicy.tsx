@@ -346,6 +346,13 @@ export default function PrivacyPolicy() {
             next starts, once it is more than an hour old.
           </li>
           <li>
+            <span className={strong}>Video and audio metadata:</span> the metadata tags of an uploaded video or audio
+            file (such as when it was made, the program that wrote it, and a device make and model) are read on the
+            server with ffprobe and shown in the result. They are not stored apart from the result, not sent to any
+            outside service, and not used to reach a verdict. A location tag is shown only as present, never as
+            coordinates.
+          </li>
+          <li>
             <span className={strong}>Rate limits:</span> requests are limited per IP address and per day. To do this the
             server keeps, in memory only, the times of each IP address&apos;s recent requests and its count for the day.
             The counts are cleared at 00:00 UTC and when the server restarts.
@@ -363,8 +370,12 @@ export default function PrivacyPolicy() {
           Every result you run is saved in your browser&apos;s local storage (under the key truth_weaver_history_v2),
           including the text you submitted and, for an uploaded image of up to 15 MB, a copy of the image inside the
           result; for an uploaded video, a small thumbnail of one of its frames (the video itself is not kept); and for
-          a video whose speech is checked, small thumbnails of the frames cut at its claims. Your light or dark theme
-          choice is saved there too. This data is not sent to the server. You can delete it with Clear History in the
+          a video whose speech is checked, small thumbnails of the frames cut at its claims. For an uploaded image it
+          also keeps an image fingerprint (a 64-bit hash of a small grey copy of the image), made in your browser and
+          kept on your device only, so a new upload can be compared with earlier ones. When a check finishes, your
+          browser compares it with these saved results to point out a similar earlier check; that comparison also
+          happens on your device only. Your light or dark theme choice is saved there too. This data is not sent to the
+          server. You can delete it with Clear History in the
           Archive tab of the sidebar, or by clearing this site&apos;s data in your browser.
         </p>
       </LegalSection>
