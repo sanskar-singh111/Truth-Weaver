@@ -28,7 +28,7 @@ export const KNOW_MORE_QUOTE_MAX_WORDS = 40;
 
 const CITATION = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
 
-export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "name_not_in_quote" | "no_end_punctuation" | "repeat";
+export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "name_not_in_quote" | "unfinished" | "repeat";
 
 /**
  * A kept point: its text, which ends with the number of the source its quote is in, and that
@@ -46,8 +46,27 @@ export interface KnowMorePoint {
 export const QUOTE_ONLY_OVERLAP = 0.8;
 // A point whose words are at least this share in an earlier kept point is dropped as a repeat
 export const REPEAT_OVERLAP = 0.7;
-// What a point must end with (before its source number): sentence punctuation or a closing quote mark
+// The sentence punctuation or closing quote mark a point ends with, before or after its source number
 const END_PUNCTUATION = /[.?!।"'”’»]$/;
+// A point that ends with one of these marks, or whose last word is one of these, stops mid-sentence
+const UNFINISHED_MARK = /[,:]$/;
+const UNFINISHED_LAST_WORDS = new Set(
+  "and or but the a an of to in on at for with by from that which और के की का में से को ने पर".split(" ")
+);
+
+/**
+ * How a point ends, its source numbers left out: "ends" with sentence punctuation or a closing
+ * quote mark, "unfinished" when it stops on a comma, a colon or a word that cannot end a sentence
+ * (UNFINISHED_LAST_WORDS), else "no_stop": a complete sentence missing its full stop.
+ */
+export function pointEnding(point: string): "ends" | "unfinished" | "no_stop" {
+  const body = point.replace(CITATION, " ").replace(/\s+/g, " ").trim();
+  if (END_PUNCTUATION.test(body)) return "ends";
+  if (UNFINISHED_MARK.test(body)) return "unfinished";
+  const words = wordsOf(body.normalize("NFC"));
+  const last = words[words.length - 1]?.toLowerCase();
+  return last === undefined || UNFINISHED_LAST_WORDS.has(last) ? "unfinished" : "no_stop";
+}
 
 /** The share of a text's words (its source numbers left out, compared as quotes are) that are in another text */
 export function wordOverlap(text: string, other: string): number {
@@ -213,7 +232,8 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (typeof point !== "string" || !point.trim()) return { why: "not_text", detail: null };
   const text = point.trim();
   if (text.length > KNOW_MORE_MAX_CHARS) return { why: "too_long", detail: `${text.length} characters` };
-  if (!END_PUNCTUATION.test(text.replace(CITATION, " ").trim())) return { why: "no_end_punctuation", detail: null };
+  const ending = pointEnding(text);
+  if (ending === "unfinished") return { why: "unfinished", detail: null };
   const cited = citedIn(text);
   if (cited.length === 0) return { why: "no_citation", detail: null };
   if (typeof quote !== "string" || !quote.trim()) return { why: "no_quote", detail: null };
@@ -224,7 +244,8 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (missing.length > 0) return { why: "number_not_in_quote", detail: `${missing.join(", ")} not in the quote from [${found}]` };
   const names = namesMissingFromQuote(text, shown, lowerCaseWords(sources.flatMap(sourceTexts)));
   if (names.length > 0) return { why: "name_not_in_quote", detail: `${names.join(", ")} not in the quote from [${found}]` };
-  const kept = withSource(text, found);
+  // A complete sentence with no final punctuation gets a full stop
+  const kept = withSource(ending === "no_stop" ? `${text.replace(CITATION, " ").replace(/\s+/g, " ").trim()}.` : text, found);
   return { kept: { text: kept, source: found, quote: shown, quote_only: wordOverlap(kept, shown) >= QUOTE_ONLY_OVERLAP }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
 }
 

@@ -17,6 +17,7 @@ import {
   missingFromQuote,
   namesMissingFromQuote,
   wordOverlap,
+  pointEnding,
   numbersIn,
   type KnowMoreContext,
 } from "./knowMore";
@@ -289,12 +290,34 @@ test("a point that shares most of its words with an earlier kept point is droppe
   assert.deepEqual(kept.drops.map((d) => [d.index, d.why]), [[1, "repeat"]]);
 });
 
-test("a point that does not end with sentence punctuation or a closing quote mark is dropped", () => {
-  assert.equal(why(item("The bridge opened in March 2019 [1]", "opened on 12 March 2019")), "no_end_punctuation");
-  assert.equal(why(item("The bridge opened in March 2019, on [1]", "opened on 12 March 2019")), "no_end_punctuation");
-  assert.equal(why(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019")), null);
+test("sentence punctuation is accepted before or after the source number", () => {
+  const before = check(item("The bridge opened in March 2019. [1]", "opened on 12 March 2019"));
+  const after = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019"));
+  assert.ok("kept" in before && "kept" in after);
+  assert.equal(before.kept.text, "The bridge opened in March 2019 [1].");
+  assert.equal(after.kept.text, "The bridge opened in March 2019 [1].");
   assert.equal(why(item("The bridge opened in March 2019? [1]", "opened on 12 March 2019")), null);
   assert.equal(why(item("The council said the bridge “opened on 12 March 2019” [1]", "opened on 12 March 2019")), null);
   assert.equal(why(item("पुल मार्च 2019 में खुला था [3]।", "नया पुल मार्च 2019 में खुला था")), null);
-  assert.equal(why({ point: "The bridge opened in March 2019", source: 1, quote: "opened on 12 March 2019" }), "no_end_punctuation");
+});
+
+test("a complete sentence with no final punctuation is kept with a full stop added", () => {
+  const r = check(item("The bridge opened in March 2019 [1]", "opened on 12 March 2019"));
+  assert.ok("kept" in r);
+  assert.equal(r.kept.text, "The bridge opened in March 2019 [1].");
+  const object = check({ point: "The bridge opened in March 2019", source: 1, quote: "opened on 12 March 2019" });
+  assert.ok("kept" in object);
+  assert.equal(object.kept.text, "The bridge opened in March 2019 [1].");
+});
+
+test("a point that stops on a comma, a colon or a word that cannot end a sentence is dropped as unfinished", () => {
+  assert.equal(why(item("The bridge opened in March 2019, [1]", "opened on 12 March 2019")), "unfinished");
+  assert.equal(why(item("The bridge opened in March 2019: [1]", "opened on 12 March 2019")), "unfinished");
+  assert.equal(why(item("The bridge opened in March 2019 after [1]", "opened on 12 March 2019")), null);
+  assert.equal(why(item("The bridge opened in March 2019, on [1]", "opened on 12 March 2019")), "unfinished");
+  assert.equal(why(item("The bridge opened in March 2019 and [1]", "opened on 12 March 2019")), "unfinished");
+  assert.equal(why(item("पुल मार्च 2019 में [3]", "नया पुल मार्च 2019 में खुला था")), "unfinished");
+  assert.equal(pointEnding("Work began on the [2]"), "unfinished");
+  assert.equal(pointEnding("Work began [2]"), "no_stop");
+  assert.equal(pointEnding("Work began [2]."), "ends");
 });
