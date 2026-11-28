@@ -16,6 +16,7 @@ import {
   splitItem,
   missingFromQuote,
   namesMissingFromQuote,
+  wordOverlap,
   numbersIn,
   type KnowMoreContext,
 } from "./knowMore";
@@ -40,7 +41,7 @@ const why = (raw: unknown) => {
 test("a point is kept when its quote is word for word in the source it cites and holds its numbers and months", () => {
   const r = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
   assert.ok("kept" in r);
-  assert.deepEqual(r.kept, { text: "The bridge opened in March 2019 [1].", source: 1, quote: "opened on 12 March 2019 after four years of work" });
+  assert.deepEqual(r.kept, { text: "The bridge opened in March 2019 [1].", source: 1, quote: "opened on 12 March 2019 after four years of work", quote_only: false });
   assert.equal(r.corrected, null);
 });
 
@@ -152,7 +153,8 @@ test("the kept points are counted by why the others were dropped, each drop list
 });
 
 test("at most five points are kept", () => {
-  const raw = Array.from({ length: 7 }, (_, i) => (item(`The council made point ${"abcdefg"[i]} [1].`, "the city council said")));
+  const words = ["red fox", "blue owl", "green frog", "grey wolf", "brown bear", "white swan", "black cat"];
+  const raw = words.map((w) => item(`a ${w} was seen [1].`, "the city council said"));
   assert.equal(knowMorePoints(raw, sources, sourceTexts).points?.length, KNOW_MORE_MAX);
 });
 
@@ -256,4 +258,43 @@ test("each dropped point is listed with the quote the model gave, in full", () =
       ["no_quote", null],
     ]
   );
+});
+
+test("a point whose words are nearly all in its quote is marked to show the quote alone", () => {
+  const close = check(item("The harbour bridge in Eastvale opened on 12 March 2019 [1].", "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work"));
+  assert.ok("kept" in close);
+  assert.equal(close.kept.quote_only, true);
+  const loose = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
+  assert.ok("kept" in loose);
+  assert.equal(loose.kept.quote_only, false);
+});
+
+test("word overlap is the share of a text's words in another, compared as quotes are, source numbers left out", () => {
+  assert.equal(wordOverlap("The Bridge opened [1].", "the bridge opened in 2019"), 1);
+  assert.equal(wordOverlap("one two three four", "one two"), 0.5);
+  assert.equal(wordOverlap("[2]", "anything"), 0);
+});
+
+test("a point that shares most of its words with an earlier kept point is dropped as a repeat", () => {
+  const kept = knowMorePoints(
+    [
+      item("Officials closed the bridge for repairs in October 2025 [2].", "Officials closed the bridge for repairs in October 2025"),
+      item("In October 2025 officials closed the bridge for repairs [2].", "Officials closed the bridge for repairs in October 2025"),
+      item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"),
+    ],
+    sources,
+    sourceTexts
+  );
+  assert.deepEqual(kept.points?.map((p) => p.source), [2, 1]);
+  assert.deepEqual(kept.drops.map((d) => [d.index, d.why]), [[1, "repeat"]]);
+});
+
+test("a point that does not end with sentence punctuation or a closing quote mark is dropped", () => {
+  assert.equal(why(item("The bridge opened in March 2019 [1]", "opened on 12 March 2019")), "no_end_punctuation");
+  assert.equal(why(item("The bridge opened in March 2019, on [1]", "opened on 12 March 2019")), "no_end_punctuation");
+  assert.equal(why(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019")), null);
+  assert.equal(why(item("The bridge opened in March 2019? [1]", "opened on 12 March 2019")), null);
+  assert.equal(why(item("The council said the bridge “opened on 12 March 2019” [1]", "opened on 12 March 2019")), null);
+  assert.equal(why(item("पुल मार्च 2019 में खुला था [3]।", "नया पुल मार्च 2019 में खुला था")), null);
+  assert.equal(why({ point: "The bridge opened in March 2019", source: 1, quote: "opened on 12 March 2019" }), "no_end_punctuation");
 });

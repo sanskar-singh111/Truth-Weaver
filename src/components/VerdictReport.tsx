@@ -1916,7 +1916,7 @@ Takeaway: ${ov.takeaway}`;
 };
 
 // A background point as the report shows it: its text, and its source's number and quote when it has them
-type KnowMoreShown = { text: string; source: number | null; quote: string | null };
+type KnowMoreShown = { text: string; source: number | null; quote: string | null; quoteOnly?: boolean };
 
 /**
  * "Know more": a button that loads the background points for this result (POST /api/know-more),
@@ -1931,7 +1931,11 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
     if (!resultId) return;
     setState({ kind: "loading" });
     const answer = await loadKnowMorePoints(resultId);
-    setState("error" in answer ? { kind: "error", message: answer.error } : { kind: "loaded", points: answer.points });
+    setState(
+      "error" in answer
+        ? { kind: "error", message: answer.error }
+        : { kind: "loaded", points: answer.points.map((p) => ({ text: p.text, source: p.source, quote: p.quote, quoteOnly: p.quote_only === true })) }
+    );
   };
   const note = "text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400";
   return (
@@ -1967,8 +1971,13 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
               <li key={idx} className="flex items-start gap-2.5">
                 <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
                 <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                  <CitedText text={point.text} citations={citations} />
-                  {point.quote && point.source !== null && (
+                  {/* A point that only repeats its quote shows the quote alone, once */}
+                  {point.quoteOnly && point.quote && point.source !== null ? (
+                    <CitedText text={`\u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
+                  ) : (
+                    <CitedText text={point.text} citations={citations} />
+                  )}
+                  {!point.quoteOnly && point.quote && point.source !== null && (
                     <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
                       <CitedText text={`Source says: \u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
                     </span>
@@ -1978,7 +1987,7 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
             ))}
           </ul>
           <p className={note}>
-            Written by a model from this check's numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. Background, not evidence for the verdict.
+            Written by a model from this check's numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. A point that only repeats its quote is shown as the quote, in quotation marks. Background, not evidence for the verdict.
           </p>
         </>
       )}

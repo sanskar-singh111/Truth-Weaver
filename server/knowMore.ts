@@ -28,13 +28,35 @@ export const KNOW_MORE_QUOTE_MAX_WORDS = 40;
 
 const CITATION = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
 
-export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "name_not_in_quote" | "repeat";
+export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "name_not_in_quote" | "no_end_punctuation" | "repeat";
 
-/** A kept point: its text, which ends with the number of the source its quote is in, and that quote */
+/**
+ * A kept point: its text, which ends with the number of the source its quote is in, and that
+ * quote. `quote_only` is true when the point's words are nearly all in its quote (see
+ * QUOTE_ONLY_OVERLAP): the report then shows the quote alone, once.
+ */
 export interface KnowMorePoint {
   text: string;
   source: number;
   quote: string;
+  quote_only: boolean;
+}
+
+// A point whose words are at least this share in its quote is shown as the quote alone
+export const QUOTE_ONLY_OVERLAP = 0.8;
+// A point whose words are at least this share in an earlier kept point is dropped as a repeat
+export const REPEAT_OVERLAP = 0.7;
+// What a point must end with (before its source number): sentence punctuation or a closing quote mark
+const END_PUNCTUATION = /[.?!।"'”’»]$/;
+
+/** The share of a text's words (its source numbers left out, compared as quotes are) that are in another text */
+export function wordOverlap(text: string, other: string): number {
+  const words = new Set(wordsOf(quoteForm(text.replace(CITATION, " "))));
+  if (words.size === 0) return 0;
+  const otherWords = new Set(wordsOf(quoteForm(other.replace(CITATION, " "))));
+  let shared = 0;
+  for (const w of words) if (otherWords.has(w)) shared++;
+  return shared / words.size;
 }
 
 /** Why one point was dropped, for the server log, with its quote as the model gave it (null: none) */
@@ -191,6 +213,7 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (typeof point !== "string" || !point.trim()) return { why: "not_text", detail: null };
   const text = point.trim();
   if (text.length > KNOW_MORE_MAX_CHARS) return { why: "too_long", detail: `${text.length} characters` };
+  if (!END_PUNCTUATION.test(text.replace(CITATION, " ").trim())) return { why: "no_end_punctuation", detail: null };
   const cited = citedIn(text);
   if (cited.length === 0) return { why: "no_citation", detail: null };
   if (typeof quote !== "string" || !quote.trim()) return { why: "no_quote", detail: null };
@@ -201,7 +224,8 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (missing.length > 0) return { why: "number_not_in_quote", detail: `${missing.join(", ")} not in the quote from [${found}]` };
   const names = namesMissingFromQuote(text, shown, lowerCaseWords(sources.flatMap(sourceTexts)));
   if (names.length > 0) return { why: "name_not_in_quote", detail: `${names.join(", ")} not in the quote from [${found}]` };
-  return { kept: { text: withSource(text, found), source: found, quote: shown }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
+  const kept = withSource(text, found);
+  return { kept: { text: kept, source: found, quote: shown, quote_only: wordOverlap(kept, shown) >= QUOTE_ONLY_OVERLAP }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
 }
 
 /**
@@ -228,7 +252,11 @@ export function knowMorePoints(
     const pointText = String(split.point ?? "").trim();
     const quoteText = typeof split.quote === "string" && split.quote.trim() ? split.quote.trim() : null;
     let checked = checkKnowMorePoint(item, sources, sourceTexts);
-    if ("kept" in checked && kept.some((p) => p.text === (checked as any).kept.text)) checked = { why: "repeat", detail: null };
+    if ("kept" in checked) {
+      const text = checked.kept.text;
+      const earlier = kept.findIndex((p) => wordOverlap(text, p.text) >= REPEAT_OVERLAP);
+      if (earlier !== -1) checked = { why: "repeat", detail: `${Math.round(wordOverlap(text, kept[earlier].text) * 100)}% of its words are in kept point ${earlier + 1}` };
+    }
     if ("why" in checked) {
       dropped[checked.why] = (dropped[checked.why] ?? 0) + 1;
       drops.push({ index, why: checked.why, point: pointText, detail: checked.detail, quote: quoteText });
