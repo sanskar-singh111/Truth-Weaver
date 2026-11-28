@@ -59,5 +59,5 @@ test("with Know more on, the schema adds know_more after what_could_change, with
   const { know_more, ...rest } = schema.properties as any;
   assert.deepEqual(rest, VERDICT_JSON_SCHEMA.properties);
   assert.ok(geminiAnswerPrompt(true).includes('"know_more": ['));
-  assert.ok(geminiAnswerPrompt(true).includes("under 800 tokens"));
+  assert.ok(geminiAnswerPrompt(true).includes("under 1,000 tokens"));
 });

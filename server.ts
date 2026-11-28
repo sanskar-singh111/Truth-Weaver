@@ -5107,12 +5107,25 @@ function formatVerificationResponse(
   // (see server/knowMore.ts). Only Gemini is asked for them, and only with KNOW_MORE_ENABLED, so a
   // backup tier's answer has none, nor does a media check. null hides the section.
   if (KNOW_MORE_ENABLED && extras.answeredBy?.startsWith("Gemini") && !mediaCheckOnly) {
-    const known = new Set<number>((extras.evidenceGiven?.citations ?? []).map((c) => c.number));
+    const given = extras.evidenceGiven;
+    const citations = given?.citations ?? [];
+    // A source's texts as the model saw them, the same ones the backup check reads its quotes in
+    const sourceTexts = (n: number): string[] => {
+      const citation = citations.find((c) => c.number === n);
+      if (!citation) return [];
+      return [given?.given_texts?.[n], given?.source_texts?.[n], citation.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
+    };
     const offered = Array.isArray(data.know_more) ? data.know_more.length : 0;
-    const kept = knowMorePoints(data.know_more, known);
+    const kept = knowMorePoints(data.know_more, citations.map((c) => c.number), sourceTexts);
     data.know_more = kept.points;
     const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
     console.log(`[Answer] Know more: ${kept.points?.length ?? 0} of ${offered} point(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
+    for (const d of kept.drops) {
+      console.log(`[Answer] Know more: point ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ").slice(0, 120)}"`);
+    }
+    for (const c of kept.corrections) {
+      console.log(`[Answer] Know more: point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
+    }
   } else {
     data.know_more = null;
   }

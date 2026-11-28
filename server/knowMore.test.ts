@@ -1,53 +1,156 @@
-// Tests for the "Know more" points kept from a Gemini answer. Run with: npm test
+// Tests for the "Know more" points kept from a Gemini answer, with made-up sources. Run with: npm test
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KNOW_MORE_MAX, KNOW_MORE_MAX_CHARS, knowMoreDrop, knowMorePoints } from "./knowMore";
+import { KNOW_MORE_MAX, KNOW_MORE_MAX_CHARS, KNOW_MORE_QUOTE_MAX_WORDS, checkKnowMorePoint, knowMorePoints, splitItem, missingFromQuote, numbersIn } from "./knowMore";
 import { citedSourceNumbers } from "./evidenceRule";
 
-const known = new Set([1, 2, 3, 4]);
+const SOURCES: Record<number, string> = {
+  1: "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work, the city council said.",
+  2: "Officials closed the bridge for repairs in October 2025, citing cracks found during an inspection. Some 4,200 vehicles crossed it each day.",
+  3: "पूर्वी घाटी का नया पुल मार्च 2019 में खुला था, नगर परिषद ने बताया।",
+  4: "The old ferry that the bridge replaced had carried passengers across the harbour for most of the last century, and residents on both shores had long asked the council for a fixed crossing; the ferry made its last trip in 1998.",
+};
+const sources = Object.keys(SOURCES).map(Number);
+const sourceTexts = (n: number) => (SOURCES[n] ? [SOURCES[n]] : []);
+// An item as the model writes it: the point, " || ", its quote
+const item = (point: string, quote: string) => `${point} || ${quote}`;
+const check = (raw: unknown) => checkKnowMorePoint(raw, sources, sourceTexts);
+const why = (raw: unknown) => {
+  const r = check(raw);
+  return "why" in r ? r.why : null;
+};
 
-test("a point is kept when it ends with the numbers of sources the model was given", () => {
-  assert.equal(knowMoreDrop("The port opened in 2019 [2].", known), null);
-  assert.equal(knowMoreDrop("The port opened in 2019 [2][4]", known), null);
-  assert.equal(knowMoreDrop("The port opened in 2019. [1, 3]", known), null);
+test("a point is kept when its quote is word for word in the source it cites and holds its numbers and months", () => {
+  const r = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
+  assert.ok("kept" in r);
+  assert.deepEqual(r.kept, { text: "The bridge opened in March 2019 [1].", source: 1, quote: "opened on 12 March 2019 after four years of work" });
+  assert.equal(r.corrected, null);
 });
 
-test("a point with no citation, or one only in the middle, is dropped", () => {
-  assert.equal(knowMoreDrop("The port opened in 2019.", known), "no_citation");
-  assert.equal(knowMoreDrop("The port [2] opened in 2019.", known), "no_citation");
+test("a quote is compared after the backup check's normalisation: case, curly marks, dashes and spaces", () => {
+  assert.equal(why(item("The council announced the opening [1].", "“THE   CITY COUNCIL SAID.”")), null);
 });
 
-test("a point citing a number that is not a given source is dropped, even beside a real one", () => {
-  assert.equal(knowMoreDrop("The port opened in 2019 [7].", known), "unknown_source");
-  assert.equal(knowMoreDrop("The port opened in 2019 [2][9].", known), "unknown_source");
-  assert.equal(knowMoreDrop("Its owner [9] built it in 2019 [2].", known), "unknown_source");
+test("a quote shortened with an ellipsis is checked piece by piece, in order", () => {
+  assert.equal(why(item("The bridge opened in 2019 [1].", "The harbour bridge in Eastvale ... opened on 12 March 2019")), null);
+  assert.equal(why(item("The bridge opened in 2019 [1].", "opened on 12 March 2019 ... The harbour bridge in Eastvale")), "quote_not_in_source");
 });
 
-test("empty, non-text and overlong points are dropped", () => {
-  assert.equal(knowMoreDrop("   ", known), "not_text");
-  assert.equal(knowMoreDrop(42, known), "not_text");
-  assert.equal(knowMoreDrop(`${"x".repeat(KNOW_MORE_MAX_CHARS)} [1].`, known), "too_long");
+test("a quote that is not in the source word for word drops the point", () => {
+  assert.equal(why(item("The bridge opened in 2019 [1].", "the bridge was opened in 2019")), "quote_not_in_source");
 });
 
-test("the kept points are counted by why the others were dropped, in the model's order", () => {
-  const kept = knowMorePoints(["A [1].", "B.", "C [8].", "A [1].", "D [2][3]."], known);
-  assert.deepEqual(kept.points, ["A [1].", "D [2][3]."]);
-  assert.deepEqual(kept.dropped, { no_citation: 1, unknown_source: 1, repeat: 1 });
+test("a quote found in another given source moves the point's citation to that source", () => {
+  const r = check(item("The bridge was closed for repairs in October 2025 [1][4].", "closed the bridge for repairs in October 2025"));
+  assert.ok("kept" in r);
+  assert.equal(r.kept.source, 2);
+  assert.equal(r.kept.text, "The bridge was closed for repairs in October 2025 [2].");
+  assert.deepEqual(r.corrected, { from: [1, 4], to: 2 });
+});
+
+test("of several cited sources, the point keeps only the one its quote is in", () => {
+  const r = check(item("Cracks were found in an inspection [2][1].", "citing cracks found during an inspection"));
+  assert.ok("kept" in r);
+  assert.equal(r.kept.text, "Cracks were found in an inspection [2].");
+  assert.equal(r.corrected, null);
+});
+
+test("a number, year or month in the point that its quote lacks drops the point", () => {
+  assert.equal(why(item("The bridge opened in February 2019 [1].", "opened on 12 March 2019 after four years of work")), "number_not_in_quote");
+  assert.equal(why(item("The bridge opened in 2018 [1].", "opened on 12 March 2019 after four years of work")), "number_not_in_quote");
+  assert.equal(why(item("About 4,000 vehicles crossed it daily [2].", "Some 4,200 vehicles crossed it each day")), "number_not_in_quote");
+  assert.equal(why(item("Some 4200 vehicles crossed it daily [2].", "Some 4,200 vehicles crossed it each day")), null);
+});
+
+test("the verb may is not a month, and the point's source numbers are not numbers to look for", () => {
+  assert.deepEqual(missingFromQuote("Repairs may take a while [2].", "closed the bridge for repairs"), []);
+  assert.deepEqual(missingFromQuote("It opened in May [1].", "opened on 12 March 2019"), ["May"]);
+});
+
+test("Hindi month names and Devanagari digits are checked too", () => {
+  assert.equal(why(item("पुल मार्च 2019 में खुला था [3]।", "नया पुल मार्च 2019 में खुला था")), null);
+  assert.equal(why(item("पुल अप्रैल 2019 में खुला था [3]।", "नया पुल मार्च 2019 में खुला था")), "number_not_in_quote");
+  assert.deepEqual(numbersIn("२०१९ और 4,200"), ["2019", "4200"]);
+});
+
+test("an item is split into its point and quote at the first ||", () => {
+  assert.deepEqual(splitItem("It opened in 2019 [1] || opened on 12 March 2019"), { point: "It opened in 2019 [1] ", quote: " opened on 12 March 2019" });
+  assert.deepEqual(splitItem("It opened in 2019 [1]."), { point: "It opened in 2019 [1].", quote: null });
+});
+
+test("a source number after the quote is not part of it", () => {
+  assert.equal(splitItem(`It opened [1] || "opened on 12 March 2019" [1]`).quote, ` "opened on 12 March 2019"`);
+  assert.equal(splitItem("It opened [1] || opened on 12 March 2019 [1][2].").quote, " opened on 12 March 2019");
+  assert.equal(why(item("The bridge opened in March 2019 [1].", `"opened on 12 March 2019 after four years of work" [1]`)), null);
+});
+
+test("a point with no quote, no citation, or no text, or one that is too long, is dropped", () => {
+  assert.equal(why("The bridge opened in 2019 [1]."), "no_quote");
+  assert.equal(why({ point: "The bridge opened in 2019 [1].", quote: "opened on 12 March 2019" }), "not_text");
+  assert.equal(why(item("The bridge opened in 2019 [1].", "  ")), "no_quote");
+  assert.equal(why(item("The bridge opened in 2019.", "opened on 12 March 2019")), "no_citation");
+  assert.equal(why(item("   ", "opened on 12 March 2019")), "not_text");
+  assert.equal(why(42), "not_text");
+  assert.equal(why(item(`${"x".repeat(KNOW_MORE_MAX_CHARS)} [1].`, "opened on 12 March 2019")), "too_long");
+});
+
+test("a quote is cut to its first 30 words, and the point's numbers must be in what is kept", () => {
+  const long = SOURCES[4];
+  assert.ok(long.split(" ").length > KNOW_MORE_QUOTE_MAX_WORDS);
+  const r = check(item("The ferry made its last trip in 1998 [4].", long));
+  assert.equal("why" in r ? r.why : null, "number_not_in_quote");
+  const short = check(item("The ferry made its last trip in 1998 [4].", "the ferry made its last trip in 1998"));
+  assert.ok("kept" in short);
+  const capped = check(item("Residents asked for a fixed crossing [4].", long));
+  assert.ok("kept" in capped);
+  assert.equal(capped.kept.quote.split(" ").length, KNOW_MORE_QUOTE_MAX_WORDS);
+});
+
+test("the kept points are counted by why the others were dropped, each drop listed, in the model's order", () => {
+  const kept = knowMorePoints(
+    [
+      item("The bridge opened in 2019 [1].", "opened on 12 March 2019"),
+      item("It closed in 2024 [2].", "closed the bridge for repairs in October 2025"),
+      item("The bridge opened in 2019 [1].", "opened on 12 March 2019"),
+      "No quote [1].",
+      item("Repairs followed an inspection [3].", "citing cracks found during an inspection"),
+    ],
+    sources,
+    sourceTexts
+  );
+  assert.deepEqual(
+    kept.points?.map((p) => p.text),
+    ["The bridge opened in 2019 [1].", "Repairs followed an inspection [2]."]
+  );
+  assert.deepEqual(kept.dropped, { number_not_in_quote: 1, repeat: 1, no_quote: 1 });
+  assert.deepEqual(
+    kept.drops.map((d) => [d.index, d.why]),
+    [
+      [1, "number_not_in_quote"],
+      [2, "repeat"],
+      [3, "no_quote"],
+    ]
+  );
+  assert.deepEqual(kept.corrections, [{ index: 4, from: [3], to: 2 }]);
 });
 
 test("at most five points are kept", () => {
-  const kept = knowMorePoints(Array.from({ length: 7 }, (_, i) => `Point ${i} [1].`), known);
-  assert.equal(kept.points?.length, KNOW_MORE_MAX);
+  const raw = Array.from({ length: 7 }, (_, i) => (item(`Point ${"abcdefg"[i]} about the council [1].`, "the city council said")));
+  assert.equal(knowMorePoints(raw, sources, sourceTexts).points?.length, KNOW_MORE_MAX);
 });
 
 test("when no point survives, or the field is missing, there are no points and the section is hidden", () => {
-  assert.equal(knowMorePoints(["No source here."], known).points, null);
-  assert.equal(knowMorePoints(undefined, known).points, null);
-  assert.equal(knowMorePoints("not a list", known).points, null);
+  assert.equal(knowMorePoints([item("No source here.", "the city council said")], sources, sourceTexts).points, null);
+  assert.equal(knowMorePoints(undefined, sources, sourceTexts).points, null);
+  assert.equal(knowMorePoints("not a list", sources, sourceTexts).points, null);
 });
 
 test("the verdict checks never read the background points' citations", () => {
-  const cited = citedSourceNumbers({ overall_verdict: { takeaway: "False [2]." }, know_more: ["Background [3]."], what_could_change: ["A record [4]."] });
+  const cited = citedSourceNumbers({
+    overall_verdict: { takeaway: "False [2]." },
+    know_more: [{ text: "Background [3].", source: 3, quote: "a quote" }],
+    what_could_change: ["A record [4]."],
+  });
   assert.deepEqual([...cited], [2]);
 });

@@ -53,7 +53,10 @@ test("only the Gemini prompt asks for know_more, after what_could_change, with r
   assert.ok(schema.indexOf('"what_could_change": [') < schema.indexOf('"know_more": ['));
   assert.ok(schema.indexOf('"know_more": [') < schema.indexOf('"context_limitations_significance"'));
   assert.match(GEMINI_SYSTEM_PROMPT, /"know_more": 3 to 5 short points of background/);
-  assert.match(GEMINI_SYSTEM_PROMPT, /under 800 tokens/);
+  assert.match(GEMINI_SYSTEM_PROMPT, /under 1,000 tokens/);
+  // Each point carries a word-for-word quote that must hold its details
+  assert.ok(schema.includes('ends with the number of the one source it comes from, like [2]> || <at most 30 words copied word for word'));
+  assert.match(GEMINI_SYSTEM_PROMPT, /Every name, date, number, place and reason in the point must appear in that quote/);
   assert.ok(!GEMINI_SYSTEM_PROMPT.includes("under 650 tokens"));
   // Everything else is the full prompt
   assert.ok(GEMINI_SYSTEM_PROMPT.startsWith(FACT_CHECK_SYSTEM_PROMPT.slice(0, FACT_CHECK_SYSTEM_PROMPT.indexOf("OUTPUT LENGTH"))));

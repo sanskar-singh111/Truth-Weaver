@@ -30,7 +30,7 @@ import {
   Info,
   Mic,
 } from "lucide-react";
-import { VerificationResult, VerdictType } from "../types/verification";
+import { KnowMorePoint, VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
 import { ForensicMediaVisualizer } from "./ForensicMediaVisualizer";
 import { SourceStanceMatrix } from "./SourceStanceMatrix";
@@ -783,7 +783,17 @@ Takeaway: ${ov.takeaway}`;
 
   // The details below the quick answer, each in a section that starts closed
   // Background points: only a Gemini answer has them (the server drops them for any other tier)
-  const knowMore = !isFallback && !mediaCheck && /gemini/i.test(result.engine_used) ? (result.data.know_more ?? []).filter((p) => typeof p === "string" && p.trim()) : [];
+  // An older result has the points alone, as text; a newer one has each with its source's quote
+  const knowMore: Array<{ text: string; source: number | null; quote: string | null }> =
+    !isFallback && !mediaCheck && /gemini/i.test(result.engine_used)
+      ? (result.data.know_more ?? [])
+          .map((p: KnowMorePoint | string) =>
+            typeof p === "string"
+              ? { text: p, source: null, quote: null }
+              : { text: typeof p?.text === "string" ? p.text : "", source: typeof p?.source === "number" ? p.source : null, quote: typeof p?.quote === "string" && p.quote.trim() ? p.quote.trim() : null }
+          )
+          .filter((p) => p.text.trim())
+      : [];
   const hasMediaSection = Boolean(social || isMediaClaim || result.media_preview);
   const hasClaimsSection = Boolean(result.video_speech || atomicClaims.length > 0 || (submittedText && !fromMediaClaims));
   const hasSourcesSection =
@@ -1079,13 +1089,18 @@ Takeaway: ${ov.takeaway}`;
                 <li key={idx} className="flex items-start gap-2.5">
                   <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
                   <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                    <CitedText text={point} citations={citations} />
+                    <CitedText text={point.text} citations={citations} />
+                    {point.quote && point.source !== null && (
+                      <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                        <CitedText text={`Source says: \u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
+                      </span>
+                    )}
                   </span>
                 </li>
               ))}
             </ul>
             <p className="text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400">
-              Written by the answering model from the numbered sources; each point ends with the sources it comes from. Background, not evidence for the verdict.
+              Written by the answering model from the numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. Background, not evidence for the verdict.
             </p>
           </div>
         </DetailsSection>

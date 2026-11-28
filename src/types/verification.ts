@@ -453,6 +453,14 @@ export interface FactCheckLookup {
   queries?: Array<{ query: string; hits: number; error: string | null }>;
 }
 
+// One "Know more" point: its text (ending with its source number), that source's number and the
+// quote from it the server found word for word in the source's text
+export interface KnowMorePoint {
+  text: string;
+  source: number;
+  quote: string;
+}
+
 export interface VerificationResult {
   // Request ID: a hash of the claim text and time. It is not a hash of any media file.
   fingerprint: string;
@@ -532,9 +540,10 @@ export interface VerificationResult {
     // 2 to 4 lines from the model on the missing evidence that would change the verdict; null
     // when it gave fewer, absent in older results
     what_could_change?: string[] | null;
-    // Up to 5 points of background (who, when, where, what led to it), each ending with the source
-    // numbers it comes from; only a Gemini answer has them. null or absent: the section is hidden
-    know_more?: string[] | null;
+    // Up to 5 points of background (who, when, where, what led to it), each ending with the number
+    // of the source it comes from, with a word-for-word quote from that source (older results have
+    // the points alone, as text); only a Gemini answer has them. null or absent: the section is hidden
+    know_more?: Array<KnowMorePoint | string> | null;
     chronological_milestones?: ChronologicalMilestone[] | string[];
     atomic_claims?: AtomicClaim[];
     image_forensics?: ImageForensics;

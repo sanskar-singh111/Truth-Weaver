@@ -311,9 +311,9 @@ function bareQuote(quote: string): string {
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
-/** A quote without its surrounding marks, cut to its first QUOTE_MAX_WORDS words */
-export function capQuote(quote: string): string {
-  return bareQuote(quote).split(/\s+/).filter(Boolean).slice(0, QUOTE_MAX_WORDS).join(" ");
+/** A quote without its surrounding marks, cut to its first `maxWords` words (QUOTE_MAX_WORDS unless given) */
+export function capQuote(quote: string, maxWords: number = QUOTE_MAX_WORDS): string {
+  return bareQuote(quote).split(/\s+/).filter(Boolean).slice(0, maxWords).join(" ");
 }
 
 /**
@@ -459,6 +459,17 @@ export interface SourceCorrection {
 }
 
 /**
+ * The numbered source a quote is in, word for word (see quoteInSource): the first of the sources
+ * it names (`named`) that holds it, else the first other source in `allSources` that does (a wrong
+ * source number, corrected), else null.
+ */
+export function quoteSourceOf(quote: string, named: number[], allSources: number[], sourceTexts: (n: number) => string[]): number | null {
+  const own = named.find((n) => quoteInSource(quote, sourceTexts(n)));
+  if (own !== undefined) return own;
+  return allSources.find((n) => !named.includes(n) && quoteInSource(quote, sourceTexts(n))) ?? null;
+}
+
+/**
  * Why a piece of quoted text fails, or null when it passes (see quoteInSource). A piece that
  * names a source it is not in, but is word for word in another numbered source the answer saw
  * (`allSources`), is accepted under that source's number: the piece is changed to name it, and
@@ -466,12 +477,10 @@ export interface SourceCorrection {
  */
 function fragmentFailure(part: QuotedPart, piece: QuoteFragment, sourceTexts: (n: number) => string[], allSources: number[]): { why: string | null; corrected: SourceCorrection | null } {
   if (piece.source === null) return { why: `part "${part.part}" names no numbered source for its quote`, corrected: null };
-  const quote = capQuote(piece.text);
-  if (quoteInSource(quote, sourceTexts(piece.source))) return { why: null, corrected: null };
-  const other = allSources.find((n) => n !== piece.source && quoteInSource(quote, sourceTexts(n)));
-  if (other !== undefined) {
-    const corrected = { part: part.part, from: piece.source, to: other };
-    piece.source = other;
+  const found = quoteSourceOf(capQuote(piece.text), [piece.source], allSources, sourceTexts);
+  if (found !== null) {
+    const corrected = found === piece.source ? null : { part: part.part, from: piece.source, to: found };
+    piece.source = found;
     return { why: null, corrected };
   }
   return {
