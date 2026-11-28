@@ -5774,7 +5774,10 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
   const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
   console.log(`[Know more] ${answer.model}: ${kept.points?.length ?? 0} of ${offered} point(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
   for (const d of kept.drops) {
-    console.log(`[Know more] Point ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ").slice(0, 160)}"`);
+    console.log(
+      `[Know more] Point ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ")}"` +
+        ` | quote: ${d.quote === null ? "none" : `"${d.quote.replace(/\s+/g, " ")}"`}`
+    );
   }
   for (const c of kept.corrections) {
     console.log(`[Know more] Point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);

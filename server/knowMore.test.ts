@@ -15,6 +15,7 @@ import {
   knowMoreUserMessage,
   splitItem,
   missingFromQuote,
+  namesMissingFromQuote,
   numbersIn,
   type KnowMoreContext,
 } from "./knowMore";
@@ -151,7 +152,7 @@ test("the kept points are counted by why the others were dropped, each drop list
 });
 
 test("at most five points are kept", () => {
-  const raw = Array.from({ length: 7 }, (_, i) => (item(`Point ${"abcdefg"[i]} about the council [1].`, "the city council said")));
+  const raw = Array.from({ length: 7 }, (_, i) => (item(`The council made point ${"abcdefg"[i]} [1].`, "the city council said")));
   assert.equal(knowMorePoints(raw, sources, sourceTexts).points?.length, KNOW_MORE_MAX);
 });
 
@@ -225,4 +226,34 @@ test("the Know more call is given the claim and each numbered source, and asked 
   assert.match(KNOW_MORE_PROMPT, /at most 40 words copied word for word/);
   assert.match(KNOW_MORE_PROMPT, /Do not say whether the claim is true or false/);
   assert.equal((KNOW_MORE_SCHEMA.properties.points as any).maxItems, KNOW_MORE_MAX);
+});
+
+test("a capitalised name or place in the point that its quote lacks drops the point", () => {
+  assert.equal(why(item("Officials in Westvale closed the bridge in October 2025 [2].", "closed the bridge for repairs in October 2025")), "name_not_in_quote");
+  assert.equal(why(item("The Eastvale bridge opened in 2019 [1].", "opened on 12 March 2019 after four years of work")), "name_not_in_quote");
+  assert.equal(why(item("The bridge in Eastvale opened in 2019 [1].", "The harbour bridge in Eastvale opened on 12 March 2019")), null);
+  // In any case in the quote
+  assert.equal(why(item("The City Council announced it [1].", "the city council said")), null);
+});
+
+test("a word that starts a sentence is a name only when it is not a common word there or in the sources", () => {
+  assert.deepEqual(namesMissingFromQuote("The bridge opened [1].", "opened on 12 March"), []);
+  assert.deepEqual(namesMissingFromQuote("Eastvale opened the bridge [1].", "opened on 12 March"), ["Eastvale"]);
+  assert.deepEqual(namesMissingFromQuote("Repairs began. Westvale waited [2].", "repairs began", new Set(["repairs"])), ["Westvale"]);
+  assert.deepEqual(namesMissingFromQuote("Repairs began [2].", "work began", new Set(["repairs"])), []);
+  assert.deepEqual(namesMissingFromQuote("पुल मार्च 2019 में खुला था [3]।", "नया पुल खुला"), []);
+  // A possessive's "s" is not a word to look for
+  assert.deepEqual(namesMissingFromQuote("The Eastvale's bridge opened [1].", "the bridge in eastvale opened"), []);
+});
+
+test("each dropped point is listed with the quote the model gave, in full", () => {
+  const quote = "the bridge was opened in 2019 by the mayor of a town some distance away from the harbour";
+  const { drops } = knowMorePoints([item("The bridge opened in 2019 [1].", quote), "No quote [1]."], sources, sourceTexts);
+  assert.deepEqual(
+    drops.map((d) => [d.why, d.quote]),
+    [
+      ["quote_not_in_source", quote],
+      ["no_quote", null],
+    ]
+  );
 });

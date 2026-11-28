@@ -11,7 +11,9 @@
 //      shortened with "..." checked piece by piece). A quote that is not in the source the point
 //      cites but is word for word in another numbered source counts under that source's number
 //      (see quoteSourceOf), and the correction is reported;
-//   3. every number, year and month name in the point is in its quote (see missingFromQuote).
+//   3. every number, year and month name in the point is in its quote (see missingFromQuote), and
+//      so is every capitalised word, which is how names and places are written (see
+//      namesMissingFromQuote).
 // A kept point cites the one source its quote is in. The points are background, never evidence:
 // no verdict check reads them.
 
@@ -26,7 +28,7 @@ export const KNOW_MORE_QUOTE_MAX_WORDS = 40;
 
 const CITATION = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
 
-export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "repeat";
+export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" | "quote_not_in_source" | "number_not_in_quote" | "name_not_in_quote" | "repeat";
 
 /** A kept point: its text, which ends with the number of the source its quote is in, and that quote */
 export interface KnowMorePoint {
@@ -35,12 +37,13 @@ export interface KnowMorePoint {
   quote: string;
 }
 
-/** Why one point was dropped, for the server log */
+/** Why one point was dropped, for the server log, with its quote as the model gave it (null: none) */
 export interface KnowMoreDropped {
   index: number;
   why: KnowMoreDrop;
   point: string;
   detail: string | null;
+  quote: string | null;
 }
 
 // Month names in English and Hindi: an English one only with its capital letter, so "may" the verb
@@ -101,6 +104,45 @@ export function missingFromQuote(point: string, quote: string): string[] {
   return [...new Set(missing)];
 }
 
+// Words that start a sentence with a capital only because they start it: such a word is not taken
+// for a name there, nor is one the sources write in lower case. Anywhere else in the point, every
+// capitalised word is.
+const SENTENCE_START_WORDS = new Set(
+  (
+    "a an the this that these those it its he she they his her their there here we our some many most much more several " +
+    "both each every all any no not one two after before during since until when while once as at in on of for to from by " +
+    "with without about over under between among into through amid despite following according but and or so if also then " +
+    "however yet still meanwhile later earlier today yesterday officials authorities police residents people critics"
+  ).split(" ")
+);
+
+/** The words the texts write starting in lower case, in lower case: common words, not names */
+export function lowerCaseWords(texts: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const text of texts) for (const w of wordsOf(text.normalize("NFC"))) if (/^\p{Ll}/u.test(w)) out.add(quoteForm(w));
+  return out;
+}
+
+/**
+ * The capitalised words in a point (its source numbers left out) that its quote does not have, in
+ * any case: names and places. A word that starts a sentence is left out when it is a common word
+ * that starts sentences (SENTENCE_START_WORDS) or one `common` holds (see lowerCaseWords).
+ * Scripts with no capitals, such as Devanagari, have none.
+ */
+export function namesMissingFromQuote(point: string, quote: string, common: Set<string> = new Set()): string[] {
+  const inQuote = new Set(wordsOf(quoteForm(quote)));
+  const missing: string[] = [];
+  const sentences = point.replace(CITATION, " ").normalize("NFC").split(/(?<=[.!?।])\s+/);
+  for (const sentence of sentences) {
+    wordsOf(sentence).forEach((word, i) => {
+      if (!/^\p{Lu}/u.test(word)) return;
+      if (i === 0 && (SENTENCE_START_WORDS.has(word.toLowerCase()) || common.has(quoteForm(word)))) return;
+      if (!inQuote.has(quoteForm(word))) missing.push(word);
+    });
+  }
+  return [...new Set(missing)];
+}
+
 /** The source numbers a point cites, in order, each once */
 function citedIn(text: string): number[] {
   const out: number[] = [];
@@ -153,10 +195,12 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (cited.length === 0) return { why: "no_citation", detail: null };
   if (typeof quote !== "string" || !quote.trim()) return { why: "no_quote", detail: null };
   const found = quoteSourceOf(quote, cited, sources, sourceTexts);
-  if (found === null) return { why: "quote_not_in_source", detail: `not word for word in [${cited.join("][")}] or another source: "${quote.trim().slice(0, 400)}"` };
+  if (found === null) return { why: "quote_not_in_source", detail: `not word for word in [${cited.join("][")}] or another source` };
   const shown = capQuote(quote, KNOW_MORE_QUOTE_MAX_WORDS);
   const missing = missingFromQuote(text, shown);
   if (missing.length > 0) return { why: "number_not_in_quote", detail: `${missing.join(", ")} not in the quote from [${found}]` };
+  const names = namesMissingFromQuote(text, shown, lowerCaseWords(sources.flatMap(sourceTexts)));
+  if (names.length > 0) return { why: "name_not_in_quote", detail: `${names.join(", ")} not in the quote from [${found}]` };
   return { kept: { text: withSource(text, found), source: found, quote: shown }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
 }
 
@@ -180,12 +224,14 @@ export function knowMorePoints(
   const corrections: Array<{ index: number; from: number[]; to: number }> = [];
   const kept: KnowMorePoint[] = [];
   (Array.isArray(raw) ? raw : []).forEach((item, index) => {
-    const pointText = String(splitItem(item).point ?? "").trim();
+    const split = splitItem(item);
+    const pointText = String(split.point ?? "").trim();
+    const quoteText = typeof split.quote === "string" && split.quote.trim() ? split.quote.trim() : null;
     let checked = checkKnowMorePoint(item, sources, sourceTexts);
     if ("kept" in checked && kept.some((p) => p.text === (checked as any).kept.text)) checked = { why: "repeat", detail: null };
     if ("why" in checked) {
       dropped[checked.why] = (dropped[checked.why] ?? 0) + 1;
-      drops.push({ index, why: checked.why, point: pointText, detail: checked.detail });
+      drops.push({ index, why: checked.why, point: pointText, detail: checked.detail, quote: quoteText });
       return;
     }
     if (checked.corrected) corrections.push({ index, ...checked.corrected });
