@@ -466,6 +466,9 @@ export interface KnowMorePoint {
 export interface VerificationResult {
   // Request ID: a hash of the claim text and time. It is not a hash of any media file.
   fingerprint: string;
+  // When this browser got the result (ISO time), set by the page, not the server; absent in
+  // results saved before it was kept
+  checked_at?: string;
   status: string;
   // The claim text exactly as submitted; overall_verdict.scope is the model's paraphrase of it
   submitted_claim?: string | null;

@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Header } from "./components/Header";
 import { SiteFooter } from "./components/SiteFooter";
 import { Sidebar, SidebarTab } from "./components/Sidebar";
 import { OmniInputBar } from "./components/OmniInputBar";
 import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
+import { PastCheckCard } from "./components/PastCheckCard";
+import { PastCheckMatch, findPastCheck } from "./lib/pastChecks";
 import { VerificationResult } from "./types/verification";
 import { verifyCustomClaim, getEngineInfo, EngineInfo, HISTORY_STORAGE_KEY } from "./lib/verifier";
 import { AlertCircle, Smartphone, Terminal } from "lucide-react";
@@ -48,6 +50,13 @@ export default function App() {
     }
     return [];
   });
+
+  // The history as it is now, for comparing a new result with (a batch run keeps one handleVerify)
+  const historyRef = useRef(history);
+  historyRef.current = history;
+
+  // A saved result like the one just checked (src/lib/pastChecks.ts), for that new result only
+  const [pastCheck, setPastCheck] = useState<{ forFingerprint: string; match: PastCheckMatch } | null>(null);
 
   // Persist history to localStorage. A video played, or an image shown, from this browser's copy of an uploaded file
   // (a blob: link) does not outlive the page, so it is not saved.
@@ -122,6 +131,12 @@ export default function App() {
       if (file && file.type.startsWith("image/") && result.media_preview_is_thumbnail) {
         result.media_full_url = URL.createObjectURL(file);
       }
+
+      // When this browser got it, for "You checked something similar on <date>" later
+      result.checked_at = new Date().toISOString();
+      // Compared with the history before it is added; the new result is shown in full either way
+      const match = findPastCheck(result, historyRef.current);
+      setPastCheck(match ? { forFingerprint: result.fingerprint, match } : null);
 
       setCurrentResult(result);
       setHistory((prev) => {
@@ -324,6 +339,15 @@ export default function App() {
             )}
 
             {/* Post-Verification State: the verdict report for the current result */}
+            {!isInvestigating && currentResult && pastCheck && pastCheck.forFingerprint === currentResult.fingerprint && (
+              <PastCheckCard
+                match={pastCheck.match}
+                onOpen={() => {
+                  setCurrentResult(pastCheck.match.result);
+                  setError(null);
+                }}
+              />
+            )}
             {!isInvestigating && currentResult && (
               <div className="w-full mt-8">
                 <VerdictReport result={currentResult} />
