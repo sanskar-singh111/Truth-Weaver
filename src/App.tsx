@@ -7,6 +7,7 @@ import { VerificationProgress } from "./components/VerificationProgress";
 import { VerdictReport } from "./components/VerdictReport";
 import { PastCheckCard } from "./components/PastCheckCard";
 import { PastCheckMatch, findPastCheck } from "./lib/pastChecks";
+import { browserStorage, clearHistory, loadHistory, saveHistory } from "./lib/historyStore";
 import { NearImageCard } from "./components/NearImageCard";
 import { NearImageMatch, findNearImage, imageFileDHash } from "./lib/imageHash";
 import { VerificationResult } from "./types/verification";
@@ -40,18 +41,7 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("batch");
 
   // Local storage history with crash-proof fallback
-  const [history, setHistory] = useState<VerificationResult[]>(() => {
-    try {
-      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore parse errors
-    }
-    return [];
-  });
+  const [history, setHistory] = useState<VerificationResult[]>(() => loadHistory(browserStorage(), HISTORY_STORAGE_KEY));
 
   // The history as it is now, for comparing a new result with (a batch run keeps one handleVerify)
   const historyRef = useRef(history);
@@ -62,19 +52,15 @@ export default function App() {
   // A saved upload whose image is very like the new one's but is another file (src/lib/imageHash.ts)
   const [nearImage, setNearImage] = useState<{ forFingerprint: string; match: NearImageMatch } | null>(null);
 
-  // Persist history to localStorage. A video played, or an image shown, from this browser's copy of an uploaded file
-  // (a blob: link) does not outlive the page, so it is not saved.
+  // Persist history to localStorage (src/lib/historyStore.ts): links to this browser's own copy of
+  // a file are left out, and when the store is full the oldest results lose their pictures, then
+  // the oldest results are left out, so the newest still save. It never throws.
   useEffect(() => {
-    try {
-      const saved = history.map((r) => ({
-        ...r,
-        video_url: r.video_url?.startsWith("blob:") ? undefined : r.video_url,
-        media_full_url: r.media_full_url?.startsWith("blob:") ? undefined : r.media_full_url,
-        audio_url: r.audio_url?.startsWith("blob:") ? undefined : r.audio_url,
-      }));
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(saved));
-    } catch {
-      // ignore storage quota errors
+    const outcome = saveHistory(browserStorage(), HISTORY_STORAGE_KEY, history);
+    if (outcome.pictures_dropped || outcome.results_dropped || outcome.failed) {
+      console.warn(
+        `[History] Storage full: saved ${outcome.saved} result(s), took the pictures out of ${outcome.pictures_dropped}, left out ${outcome.results_dropped}${outcome.failed ? " (nothing could be saved)" : ""}.`
+      );
     }
   }, [history]);
 
@@ -171,11 +157,7 @@ export default function App() {
 
   const handleClearHistory = () => {
     setHistory([]);
-    try {
-      localStorage.removeItem(HISTORY_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    clearHistory(browserStorage(), HISTORY_STORAGE_KEY);
   };
 
   // Server status pill, driven by the last /api/engine response
