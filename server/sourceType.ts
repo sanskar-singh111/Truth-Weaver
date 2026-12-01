@@ -111,7 +111,8 @@ export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = 
 
 // Pages that are never kept as sources, whatever a search returns them for: a search
 // provider's own write-ups (Tavily's knowledge pages), and company-profile directories, which
-// list what a firm says of itself and report nothing.
+// list what a firm says of itself and report nothing, and prediction markets, whose odds are bets
+// on what may happen, not evidence of what did.
 const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = [
   { domain: "tavily.com", path: "/knowledge", why: "a search provider's own knowledge page" },
   ...[
@@ -120,6 +121,7 @@ const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = 
     "zaubacorp.com", "tofler.in", "thecompanycheck.com", "instafinancials.com", "privco.com",
     "golden.com", "6sense.com", "lusha.com", "theorg.com",
   ].map((domain) => ({ domain, why: "a company-profile directory" })),
+  ...["polymarket.com", "kalshi.com", "manifold.markets"].map((domain) => ({ domain, why: "a prediction market" })),
 ];
 
 /** Why a search result is never kept as a source (see NOT_SOURCE_PAGES), or null when it may be */

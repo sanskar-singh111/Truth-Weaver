@@ -80,3 +80,17 @@ test("a search provider's knowledge pages and company-profile directories are ne
     assert.equal(notASourceReason(url), null, url);
   }
 });
+
+test("prediction markets are never sources, on any of their subdomains", () => {
+  for (const url of [
+    "https://polymarket.com/event/some-question",
+    "https://www.kalshi.com/markets/some-market",
+    "https://manifold.markets/someone/will-it-happen",
+    "https://news.polymarket.com/some-post",
+  ]) {
+    assert.equal(notASourceReason(url), "a prediction market", url);
+  }
+  for (const url of ["https://notpolymarket.com/event/some-question", "https://www.reuters.com/markets/some-story"]) {
+    assert.equal(notASourceReason(url), null, url);
+  }
+});
