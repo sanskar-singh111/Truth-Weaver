@@ -8,6 +8,7 @@ import {
   lensMatchedPage,
   mediaFactCheckQuery,
   mediaFactCheckRating,
+  aboutMediaPage,
   mediaRatingOf,
   mediaTieRule,
   mergeSameClipWarnings,
@@ -247,6 +248,8 @@ const tieSource = (over: Partial<MediaTieSource> = {}): MediaTieSource => ({
   url: "https://checker.example.org/similar-clip",
   title: "Video of a family quarrel shared with a false story",
   publisher: "checker.example.org",
+  fact_checker: true,
+  about_media: true,
   media_rating: "false",
   tied: false,
   ...over,
@@ -280,11 +283,43 @@ test("one tied fact-check of media keeps the verdict", () => {
   assert.match(rule.log, /tied to this media/);
 });
 
-test("a source that is not a fact-check of media, contradicting the text itself, keeps the verdict", () => {
-  const news = tieSource({ number: 3, url: "https://news.example.com/report", media_rating: null });
+test("a source that is not a fact-checker's page, contradicting the text itself, keeps the verdict", () => {
+  const news = tieSource({ number: 3, url: "https://news.example.com/report", fact_checker: false, about_media: false, media_rating: null });
   const rule = mediaTieRule("Misleading", [{ number: 1, social: false }, { number: 3, social: false }], [tieSource(), news]);
   assert.equal(rule.label, null);
-  assert.match(rule.log, /\[3\] is not a fact-checker's page rating media/);
+  assert.match(rule.log, /\[3\] is not a fact-checker's page/);
+});
+
+test("a fact-checker's page about the media with no rating stated counts, and can never keep the verdict as the text's contradiction", () => {
+  const unrated = tieSource({ number: 2, url: "https://checker.example.org/going-viral-as", media_rating: null });
+  // Alone, or beside a rated one: neither is tied, so the verdict is Unverified
+  const alone = mediaTieRule("Contradicted", [{ number: 2, social: false }], [unrated]);
+  assert.equal(alone.label, "Unverified");
+  assert.equal(alone.warning?.text, "Fact-checkers checked similar media. It is not confirmed to be this same clip.");
+  assert.equal(alone.warning?.links[0].rating, "");
+  const both = mediaTieRule("Misleading", [{ number: 1, social: false }, { number: 2, social: false }], [tieSource(), unrated]);
+  assert.equal(both.label, "Unverified");
+  assert.equal(both.warning?.text, similarMediaWarning("false"));
+  // A fact-checker's page about something else beside it does not keep the verdict either
+  const textCheck = tieSource({ number: 4, url: "https://checker.example.org/quote-check", about_media: false, media_rating: null });
+  assert.equal(mediaTieRule("Contradicted", [{ number: 2, social: false }, { number: 4, social: false }], [unrated, textCheck]).label, "Unverified");
+  // With no page about media at all, the rule does not apply
+  assert.equal(mediaTieRule("Contradicted", [{ number: 4, social: false }], [textCheck]).label, null);
+  // A tied unrated page keeps it
+  assert.equal(mediaTieRule("Contradicted", [{ number: 2, social: false }], [{ ...unrated, tied: true }]).label, null);
+});
+
+test("a listed fact-checker's page whose title or description is about a video or image is about media, rated or not", () => {
+  const page = (over: Partial<Parameters<typeof aboutMediaPage>[0]> = {}) =>
+    aboutMediaPage({ isFactChecker: true, onListedFactChecker: true, text: "", titleOrDescription: "", ...over });
+  for (const title of ["A video of a quarrel is going around as something else", "This photo is from another city", "Old clip resurfaces", "Viral claim about a wedding", "Footage from a different year"]) {
+    assert.equal(page({ text: title, titleOrDescription: title }), true, title);
+  }
+  assert.equal(page({ text: "The minister never said this", titleOrDescription: "The minister never said this" }), false);
+  // Not on a listed fact-checker's site: only a stated rating of media counts
+  assert.equal(page({ onListedFactChecker: false, text: "Viral clip of a wedding", titleOrDescription: "Viral clip of a wedding" }), false);
+  assert.equal(page({ onListedFactChecker: false, text: "This viral video is fake", titleOrDescription: "This viral video is fake" }), true);
+  assert.equal(page({ isFactChecker: false, onListedFactChecker: false, text: "This video is fake", titleOrDescription: "This video is fake" }), false);
 });
 
 test("the media-tie rule leaves other verdicts, and verdicts resting on nothing, alone", () => {

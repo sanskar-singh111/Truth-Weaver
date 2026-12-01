@@ -70,6 +70,26 @@ export const NEWS_DOMAINS = [
   "thehindubusinessline.com", "finance.yahoo.com",
 ];
 
+/** Whether a page is on a listed fact-checker's site or desk (FACT_CHECK_DOMAINS, FACT_CHECK_DESKS) */
+export function onListedFactChecker(rawUrl: unknown): boolean {
+  let host = "";
+  let pathName = "";
+  try {
+    const u = new URL(String(rawUrl));
+    host = u.hostname.toLowerCase().replace(/^www\./, "");
+    pathName = u.pathname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (FACT_CHECK_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+  return FACT_CHECK_DESKS.some((desk) => {
+    const slash = desk.indexOf("/");
+    const deskHost = desk.slice(0, slash);
+    const deskPath = desk.slice(slash);
+    return (host === deskHost || host.endsWith(`.${deskHost}`)) && (pathName === deskPath || pathName.startsWith(`${deskPath}/`));
+  });
+}
+
 export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = false): SourceType {
   if (fromFactCheckApi) return "fact-checker";
   let host = "";

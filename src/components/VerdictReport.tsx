@@ -1067,7 +1067,9 @@ Takeaway: ${ov.takeaway}`;
                   <a href={link.url} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
                     {link.title || link.url}
                   </a>
-                  {link.publisher ? ` (${link.publisher}, rated ${link.rating})` : ` (rated ${link.rating})`}
+                  {link.rating
+                    ? link.publisher ? ` (${link.publisher}, rated ${link.rating})` : ` (rated ${link.rating})`
+                    : link.publisher ? ` (${link.publisher}, no rating stated)` : " (no rating stated)"}
                   {link.note && <span className="block text-[11px] font-normal">{link.note}</span>}
                 </li>
               ))}

@@ -45,7 +45,7 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
-import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason } from "./server/sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
@@ -167,6 +167,7 @@ import {
   siteKey,
   mediaFactCheckQuery,
   mediaFactCheckRating,
+  aboutMediaPage,
   mediaRatingOf,
   mediaTieRule,
   mergeSameClipWarnings,
@@ -4476,6 +4477,8 @@ interface Citation {
   // The rating it gives a video or image when it is a fact-checker's page rating media (see
   // mediaRatingOf); null otherwise
   media_rating?: string | null;
+  // Whether it is a fact-checker's page about a video or image, rated or not (see aboutMediaPage)
+  about_media?: boolean;
   // The video claims whose group search or fact-check lookup found it, and the claim whose
   // shown article it is
   video_claims?: string[];
@@ -4874,6 +4877,8 @@ function formatVerificationResponse(
       url: c.url,
       title: c.title,
       publisher: c.publisher,
+      fact_checker: c.source_type === "fact-checker",
+      about_media: Boolean(c.about_media) || (c.source_type === "fact-checker" && (c.media_rating ?? found?.rating ?? null) !== null),
       media_rating: c.media_rating ?? found?.rating ?? null,
       tied: Boolean(c.tied_to_post) || found?.tie === "names_post",
     };
@@ -8812,6 +8817,12 @@ async function verifyClaimCascade(
           about_post_itself: aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
           tied_to_post: tiedToPost(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
           media_rating: mediaRatingOf({ isFactChecker: sourceTypeOf(src) === "fact-checker", text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}` }),
+          about_media: aboutMediaPage({
+            isFactChecker: sourceTypeOf(src) === "fact-checker",
+            onListedFactChecker: onListedFactChecker(src.url),
+            text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`,
+            titleOrDescription: `${src.title ?? ""} ${src.snippet ?? ""}`,
+          }),
           // How much of it the model saw (see shownSourceText)
           seen_chars: shownSourceText(src, limits).seen,
           trimmed: shownSourceText(src, limits).trimmed,
@@ -8835,6 +8846,7 @@ async function verifyClaimCascade(
             about_post_itself: aboutPostItself(text, asResult),
             tied_to_post: tiedToPost(text, asResult),
             media_rating: mediaRatingOf({ isFactChecker: true, text }),
+            about_media: aboutMediaPage({ isFactChecker: true, onListedFactChecker: onListedFactChecker(fc.url), text, titleOrDescription: text }),
             date: fc.review_date ?? null,
             // Found by these video claims' own lookups
             ...((fc as any).video_claims ? { video_claims: (fc as any).video_claims } : {}),

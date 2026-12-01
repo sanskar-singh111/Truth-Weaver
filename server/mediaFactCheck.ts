@@ -274,9 +274,15 @@ export function sameClipRule(
   return { label: null, reason: null, warning };
 }
 
-/** The same-clip warning when a verdict was held back for lack of a tied fact-check (see mediaTieRule) */
-export function similarMediaWarning(rating: string): string {
-  return `Fact-checkers rated similar media as ${rating}. It is not confirmed to be this same clip.`;
+/**
+ * The same-clip warning when a verdict was held back for lack of a tied fact-check (see
+ * mediaTieRule); without a rating (a page about the media that states none), it says only that
+ * fact-checkers checked similar media
+ */
+export function similarMediaWarning(rating: string | null): string {
+  return rating
+    ? `Fact-checkers rated similar media as ${rating}. It is not confirmed to be this same clip.`
+    : "Fact-checkers checked similar media. It is not confirmed to be this same clip.";
 }
 
 /** A numbered source the answer may rest on, as the media-tie rule sees it */
@@ -285,15 +291,32 @@ export interface MediaTieSource {
   url: string;
   title: string | null;
   publisher: string | null;
-  // The rating it gives a video or image when it is a fact-checker's page that rates media (see
-  // mediaRatingOf); null for any other source
+  // Whether it is a fact-checker's page (see classifySourceType)
+  fact_checker: boolean;
+  // Whether it is a fact-checker's page about a video or image (see aboutMediaPage): rated or not
+  about_media: boolean;
+  // The rating it gives the media, when it states one (see mediaRatingOf); null otherwise
   media_rating: string | null;
   // Whether it is tied to this exact media: it names the post's URL or account, carries its
   // video or post ID, or quotes the post's text
   tied: boolean;
 }
 
-/** The rating a fact-checker's page gives a video or image, from its text; null when it is not such a page */
+// Words that make a fact-checker's title or description about a video or image ("viral" too:
+// fact-checkers call the media they check viral)
+const MEDIA_PAGE_WORDS = ["viral"];
+
+/**
+ * Whether a fact-checker's page is about a video or image: its text rates the media (see
+ * mediaRatingOf), or, on a listed fact-checker's site, its title or description names a video,
+ * image, photo, clip or footage, or calls it viral, whether or not it states a rating
+ */
+export function aboutMediaPage(source: { isFactChecker: boolean; onListedFactChecker: boolean; text: string; titleOrDescription: string }): boolean {
+  if (mediaRatingOf(source) !== null) return true;
+  return source.onListedFactChecker && (mentionsMedia(source.titleOrDescription) || MEDIA_PAGE_WORDS.some((w) => containsWord(source.titleOrDescription, w)));
+}
+
+/** The rating a fact-checker's page gives a video or image, from its text; null when it states none */
 export function mediaRatingOf(source: { isFactChecker: boolean; text: string }): string | null {
   if (!source.isFactChecker || !mentionsMedia(source.text)) return null;
   return mediaFactCheckRating(source.text);
@@ -301,13 +324,14 @@ export function mediaRatingOf(source: { isFactChecker: boolean; text: string }):
 
 /**
  * The media-tie rule, for a post with an image or video, on every tier: a Contradicted or
- * Misleading verdict (overall, or one of the media's own claims) that rests only on
- * fact-checkers' pages rating a video or image needs at least one of them tied to this exact
- * media (see MediaTieSource.tied). Otherwise it is made Unverified, and the same-clip warning
- * lists those pages. `resting` are the numbers of the sources the verdict rests on, with whether
- * each is social media (social media neither carries nor blocks it). A source that is not such a
- * page (a report that contradicts the post's text itself) keeps the verdict. Returns the label to
- * show (null: unchanged), why, the warning, and one line for the log.
+ * Misleading verdict (overall, or one of the media's own claims) that rests on fact-checkers'
+ * pages about a video or image (see aboutMediaPage) needs at least one of them tied to this exact
+ * media (see MediaTieSource.tied). Only a source that is not a fact-checker's page (a report that
+ * contradicts the post's text itself) keeps the verdict without one; a fact-checker's page never
+ * does. Otherwise it is made Unverified, and the same-clip warning lists the media pages.
+ * `resting` are the numbers of the sources the verdict rests on, with whether each is social
+ * media (social media neither carries nor blocks it). Returns the label to show (null:
+ * unchanged), why, the warning, and one line for the log.
  */
 export function mediaTieRule(
   label: string | null,
@@ -324,23 +348,25 @@ export function mediaTieRule(
   const decisive = resting.filter((r) => !r.social);
   if (decisive.length === 0) return unchanged(`${label} rests on no source that is not social media`);
   const byNumber = new Map(sources.map((s) => [s.number, s]));
-  const pages = decisive.map((r) => byNumber.get(r.number)).filter((s): s is MediaTieSource & { media_rating: string } => Boolean(s && s.media_rating !== null));
-  const list = (items: MediaTieSource[]) => items.map((s) => `[${s.number}] ${s.url}${s.tied ? " (tied)" : ""}`).join(", ");
-  if (pages.length < decisive.length) {
-    const others = decisive.filter((r) => !pages.some((p) => p.number === r.number)).map((r) => `[${r.number}]`);
-    return unchanged(`${label} kept: ${others.join(", ")} is not a fact-checker's page rating media${pages.length > 0 ? ` (media pages: ${list(pages)})` : ""}`);
-  }
+  const list = (items: MediaTieSource[]) => items.map((s) => `[${s.number}] ${s.url}${s.tied ? " (tied)" : ""}${s.media_rating ? "" : " (no rating stated)"}`).join(", ");
+  const resolved = decisive.map((r) => byNumber.get(r.number));
+  const pages = resolved.filter((s): s is MediaTieSource => Boolean(s && s.fact_checker && s.about_media));
+  if (pages.length === 0) return unchanged(`${label} kept: it rests on no fact-checker's page about a video or image`);
+  // A source that is not a fact-checker's page keeps the verdict: it contradicts the text itself
+  const others = decisive.filter((_, i) => !resolved[i]?.fact_checker).map((r) => `[${r.number}]`);
+  if (others.length > 0) return unchanged(`${label} kept: ${others.join(", ")} is not a fact-checker's page (media pages: ${list(pages)})`);
   const tied = pages.filter((p) => p.tied);
-  if (tied.length > 0) return unchanged(`${label} kept: it rests on fact-checkers' pages rating media, and ${list(tied)} is tied to this media`);
-  const reason = `${similarMediaWarning(pages[0].media_rating)} The verdict rested only on these fact-checks, and none names this post, carries its video or quotes its text.`;
+  if (tied.length > 0) return unchanged(`${label} kept: ${list(tied)} is tied to this media`);
+  const rating = pages.find((p) => p.media_rating)?.media_rating ?? null;
+  const reason = `${similarMediaWarning(rating)} The verdict rested only on fact-checks, and none names this post, carries its video or quotes its text.`;
   return {
     label: "Unverified",
     reason,
     warning: {
-      text: similarMediaWarning(pages[0].media_rating),
-      links: pages.map((p) => ({ url: p.url, title: p.title, publisher: p.publisher, rating: p.media_rating })),
+      text: similarMediaWarning(rating),
+      links: pages.map((p) => ({ url: p.url, title: p.title, publisher: p.publisher, rating: p.media_rating ?? "" })),
     },
-    log: `${label} changed to Unverified: it rests only on fact-checkers' pages rating media, none tied to this media: ${list(pages)}`,
+    log: `${label} changed to Unverified: it rests only on fact-checkers' pages, none tied to this media: ${list(pages)}`,
   };
 }
 

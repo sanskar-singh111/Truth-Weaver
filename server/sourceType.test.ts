@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifySourceType, notASourceReason } from "./sourceType";
+import { classifySourceType, notASourceReason, onListedFactChecker } from "./sourceType";
 
 test("dedicated fact-checkers are fact-checkers", () => {
   for (const url of [
@@ -92,5 +92,14 @@ test("prediction markets are never sources, on any of their subdomains", () => {
   }
   for (const url of ["https://notpolymarket.com/event/some-question", "https://www.reuters.com/markets/some-story"]) {
     assert.equal(notASourceReason(url), null, url);
+  }
+});
+
+test("a listed fact-checker's site or desk is told from a page that only says fact-check", () => {
+  for (const url of ["https://factly.in/some-check", "https://english.factcrescendo.com/2026/01/01/x", "https://apnews.com/hub/ap-fact-check/some"]) {
+    assert.equal(onListedFactChecker(url), true, url);
+  }
+  for (const url of ["https://www.example-news.com/fact-check/some", "https://notfactly.in/x", "https://apnews.com/article/x", "not a url"]) {
+    assert.equal(onListedFactChecker(url), false, url);
   }
 });
