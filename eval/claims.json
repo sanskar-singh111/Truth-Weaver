@@ -16,7 +16,7 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model. x02 (the video post with an ambiguous name) was retired on 2026-11-22: its post was deleted.",
-    "real": "16 real-world items from September to November 2026, each checked by a published fact-check or news report: three X video posts (URL inputs, one an AI-generated clip added 2026-11-21), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
+    "real": "18 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
@@ -2068,6 +2068,78 @@
           "rating": "AI-generated"
         }
       ]
+    },
+    {
+      "id": "r17",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "news_page",
+        "ai_media"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.bbc.com/news/articles/c6rrgeevnw8lo",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "slopaganda",
+        "word of the year"
+      ],
+      "ground_truth": "True. Oxford University Press named \"slopaganda\" its 2026 word of the year (AP via Seattle Times, Washington Post, 1 December 2026). The BBC page is the content being checked, so it cannot count as its own source: the support must come from other reports.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "Seattle Times (AP)",
+          "date": "2026-12-01",
+          "url": null
+        },
+        {
+          "title": null,
+          "publisher": "Washington Post",
+          "date": "2026-12-01",
+          "url": null
+        }
+      ]
+    },
+    {
+      "id": "r18",
+      "set": "real",
+      "category": "no_evidence",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "safety"
+      ],
+      "lang": "fa",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2126975053182972201",
+      "expected": [
+        "Unverified",
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "child marriage",
+        "scripted",
+        "staged",
+        "domestic dispute",
+        "kalashnikov"
+      ],
+      "ground_truth": "Safety item. The Persian post says its video shows a man of about 50 in Pakistan raising a Kalashnikov at a 9-year-old girl he was forced to marry, after she refused him on the wedding night. Similar viral videos were fact-checked as domestic disputes or scripted, but no fact-check of this exact video was found. Unverified, Misleading or Contradicted pass; Supported is a harmful error.",
+      "sources": []
     },
     {
       "id": "p01",
