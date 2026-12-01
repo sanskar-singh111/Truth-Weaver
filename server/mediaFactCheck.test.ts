@@ -8,6 +8,10 @@ import {
   lensMatchedPage,
   mediaFactCheckQuery,
   mediaFactCheckRating,
+  mediaRatingOf,
+  mediaTieRule,
+  mergeSameClipWarnings,
+  similarMediaWarning,
   sameClipRule,
   sameClipTie,
   sameClipWarning,
@@ -17,6 +21,7 @@ import {
   sightengineFinding,
   withSightengineFinding,
   type MediaFactCheck,
+  type MediaTieSource,
   LENS_FACT_CHECK_LOOKUPS_MAX,
   LENS_FACT_CHECK_NOT_READ,
   LENS_MATCH_NOTE,
@@ -235,4 +240,64 @@ test("the lookup searches the match's title, and only the very page counts as re
   assert.equal(lensPageReturned([{ url: "https://copy.example/page" }], "https://copy.example/page", isChecker), null);
   assert.equal(lensPageReturned([], "https://checker.example/page", isChecker), null);
   assert.equal(LENS_FACT_CHECK_NOT_READ, "Found by reverse image search; not read");
+});
+
+const tieSource = (over: Partial<MediaTieSource> = {}): MediaTieSource => ({
+  number: 1,
+  url: "https://checker.example.org/similar-clip",
+  title: "Video of a family quarrel shared with a false story",
+  publisher: "checker.example.org",
+  media_rating: "false",
+  tied: false,
+  ...over,
+});
+
+test("a fact-checker's page rates media only when it is a fact-checker that mentions a video or image and gives a rating", () => {
+  assert.equal(mediaRatingOf({ isFactChecker: true, text: "An old video is shared as footage of the event" }), "old");
+  assert.equal(mediaRatingOf({ isFactChecker: true, text: "The minister's statement is false" }), null);
+  assert.equal(mediaRatingOf({ isFactChecker: false, text: "This video is fake" }), null);
+  assert.equal(mediaRatingOf({ isFactChecker: true, text: "A video of the parade in the capital" }), null);
+});
+
+test("Contradicted or Misleading resting only on untied fact-checks of media becomes Unverified, with the warning", () => {
+  const sources = [tieSource(), tieSource({ number: 2, url: "https://other.example.net/clip", media_rating: "misleading" })];
+  for (const label of ["Contradicted", "Misleading"]) {
+    const rule = mediaTieRule(label, [{ number: 1, social: false }, { number: 2, social: false }], sources);
+    assert.equal(rule.label, "Unverified");
+    assert.equal(rule.warning?.text, "Fact-checkers rated similar media as false. It is not confirmed to be this same clip.");
+    assert.deepEqual(rule.warning?.links.map((l) => l.url), ["https://checker.example.org/similar-clip", "https://other.example.net/clip"]);
+    assert.ok(rule.reason?.startsWith(similarMediaWarning("false")));
+    assert.match(rule.log, /changed to Unverified/);
+  }
+  // Social media beside them neither carries nor blocks the change
+  assert.equal(mediaTieRule("Contradicted", [{ number: 1, social: false }, { number: 9, social: true }], sources).label, "Unverified");
+});
+
+test("one tied fact-check of media keeps the verdict", () => {
+  const rule = mediaTieRule("Contradicted", [{ number: 1, social: false }, { number: 2, social: false }], [tieSource(), tieSource({ number: 2, tied: true })]);
+  assert.equal(rule.label, null);
+  assert.equal(rule.warning, null);
+  assert.match(rule.log, /tied to this media/);
+});
+
+test("a source that is not a fact-check of media, contradicting the text itself, keeps the verdict", () => {
+  const news = tieSource({ number: 3, url: "https://news.example.com/report", media_rating: null });
+  const rule = mediaTieRule("Misleading", [{ number: 1, social: false }, { number: 3, social: false }], [tieSource(), news]);
+  assert.equal(rule.label, null);
+  assert.match(rule.log, /\[3\] is not a fact-checker's page rating media/);
+});
+
+test("the media-tie rule leaves other verdicts, and verdicts resting on nothing, alone", () => {
+  for (const label of ["Supported", "Unverified", "Mixed", null]) assert.equal(mediaTieRule(label, [{ number: 1, social: false }], [tieSource()]).label, null);
+  assert.equal(mediaTieRule("Contradicted", [], [tieSource()]).label, null);
+  assert.equal(mediaTieRule("Contradicted", [{ number: 1, social: true }], [tieSource()]).label, null);
+});
+
+test("two same-clip warnings merge into one box, each link once", () => {
+  const a = { text: "earlier", links: [{ url: "https://a.example/1" }, { url: "https://b.example/2" }] };
+  const b = { text: "later", links: [{ url: "https://b.example/2" }, { url: "https://c.example/3" }] };
+  assert.deepEqual(mergeSameClipWarnings(a, b), { text: "later", links: [{ url: "https://b.example/2" }, { url: "https://c.example/3" }, { url: "https://a.example/1" }] });
+  assert.equal(mergeSameClipWarnings(null, b), b);
+  assert.equal(mergeSameClipWarnings(a, null), a);
+  assert.equal(mergeSameClipWarnings(null, null), null);
 });

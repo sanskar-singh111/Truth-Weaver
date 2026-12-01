@@ -274,6 +274,83 @@ export function sameClipRule(
   return { label: null, reason: null, warning };
 }
 
+/** The same-clip warning when a verdict was held back for lack of a tied fact-check (see mediaTieRule) */
+export function similarMediaWarning(rating: string): string {
+  return `Fact-checkers rated similar media as ${rating}. It is not confirmed to be this same clip.`;
+}
+
+/** A numbered source the answer may rest on, as the media-tie rule sees it */
+export interface MediaTieSource {
+  number: number;
+  url: string;
+  title: string | null;
+  publisher: string | null;
+  // The rating it gives a video or image when it is a fact-checker's page that rates media (see
+  // mediaRatingOf); null for any other source
+  media_rating: string | null;
+  // Whether it is tied to this exact media: it names the post's URL or account, carries its
+  // video or post ID, or quotes the post's text
+  tied: boolean;
+}
+
+/** The rating a fact-checker's page gives a video or image, from its text; null when it is not such a page */
+export function mediaRatingOf(source: { isFactChecker: boolean; text: string }): string | null {
+  if (!source.isFactChecker || !mentionsMedia(source.text)) return null;
+  return mediaFactCheckRating(source.text);
+}
+
+/**
+ * The media-tie rule, for a post with an image or video, on every tier: a Contradicted or
+ * Misleading verdict (overall, or one of the media's own claims) that rests only on
+ * fact-checkers' pages rating a video or image needs at least one of them tied to this exact
+ * media (see MediaTieSource.tied). Otherwise it is made Unverified, and the same-clip warning
+ * lists those pages. `resting` are the numbers of the sources the verdict rests on, with whether
+ * each is social media (social media neither carries nor blocks it). A source that is not such a
+ * page (a report that contradicts the post's text itself) keeps the verdict. Returns the label to
+ * show (null: unchanged), why, the warning, and one line for the log.
+ */
+export function mediaTieRule(
+  label: string | null,
+  resting: Array<{ number: number; social: boolean }>,
+  sources: MediaTieSource[]
+): {
+  label: "Unverified" | null;
+  reason: string | null;
+  warning: { text: string; links: Array<{ url: string; title: string | null; publisher: string | null; rating: string }> } | null;
+  log: string;
+} {
+  const unchanged = (log: string) => ({ label: null, reason: null, warning: null, log });
+  if (label !== "Contradicted" && label !== "Misleading") return unchanged(`${label ?? "no verdict"}: the rule covers Contradicted and Misleading only`);
+  const decisive = resting.filter((r) => !r.social);
+  if (decisive.length === 0) return unchanged(`${label} rests on no source that is not social media`);
+  const byNumber = new Map(sources.map((s) => [s.number, s]));
+  const pages = decisive.map((r) => byNumber.get(r.number)).filter((s): s is MediaTieSource & { media_rating: string } => Boolean(s && s.media_rating !== null));
+  const list = (items: MediaTieSource[]) => items.map((s) => `[${s.number}] ${s.url}${s.tied ? " (tied)" : ""}`).join(", ");
+  if (pages.length < decisive.length) {
+    const others = decisive.filter((r) => !pages.some((p) => p.number === r.number)).map((r) => `[${r.number}]`);
+    return unchanged(`${label} kept: ${others.join(", ")} is not a fact-checker's page rating media${pages.length > 0 ? ` (media pages: ${list(pages)})` : ""}`);
+  }
+  const tied = pages.filter((p) => p.tied);
+  if (tied.length > 0) return unchanged(`${label} kept: it rests on fact-checkers' pages rating media, and ${list(tied)} is tied to this media`);
+  const reason = `${similarMediaWarning(pages[0].media_rating)} The verdict rested only on these fact-checks, and none names this post, carries its video or quotes its text.`;
+  return {
+    label: "Unverified",
+    reason,
+    warning: {
+      text: similarMediaWarning(pages[0].media_rating),
+      links: pages.map((p) => ({ url: p.url, title: p.title, publisher: p.publisher, rating: p.media_rating })),
+    },
+    log: `${label} changed to Unverified: it rests only on fact-checkers' pages rating media, none tied to this media: ${list(pages)}`,
+  };
+}
+
+/** Two same-clip warnings as one box: the later text, and every link once (the later's first) */
+export function mergeSameClipWarnings<W extends { text: string; links: Array<{ url: string }> }>(earlier: W | null, later: W | null): W | null {
+  if (!earlier || !later) return later ?? earlier;
+  const links = [...later.links, ...earlier.links.filter((l) => !later.links.some((x) => x.url === l.url))];
+  return { ...later, links } as W;
+}
+
 // ------------------------------------------------------------------------------
 // The detector's reading, in the report's key findings
 // ------------------------------------------------------------------------------

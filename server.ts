@@ -167,6 +167,9 @@ import {
   siteKey,
   mediaFactCheckQuery,
   mediaFactCheckRating,
+  mediaRatingOf,
+  mediaTieRule,
+  mergeSameClipWarnings,
   sameClipRule,
   sameClipTie,
   specificEventTerms,
@@ -175,6 +178,7 @@ import {
   sightengineFinding,
   withSightengineFinding,
   type MediaFactCheck,
+  type MediaTieSource,
 } from "./server/mediaFactCheck";
 import { describeClaimText, describeNotesContent, describeTextLines, LOG_USER_TEXT, quotedOrLength } from "./server/logContent";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
@@ -4437,6 +4441,12 @@ interface Citation {
   // of its own post (see server/outletPost.ts). Such a source ties the media whichever source
   // the model names.
   about_post_itself?: boolean;
+  // Whether it is tied to this exact media: it names the post's URL or account, carries its video
+  // or post ID, or quotes the post's text (see mediaTieRule)
+  tied_to_post?: boolean;
+  // The rating it gives a video or image when it is a fact-checker's page rating media (see
+  // mediaRatingOf); null otherwise
+  media_rating?: string | null;
   // The video claims whose group search or fact-check lookup found it, and the claim whose
   // shown article it is
   video_claims?: string[];
@@ -4824,6 +4834,24 @@ function formatVerificationResponse(
 
   // The video's claims (see applyVideoClaimAnswers): each rating under the same evidence rule,
   // with the numbers of the sources found for it in the tier that answered
+  // For the media-tie rule (see mediaTieRule): every numbered source with its media rating and
+  // whether it is tied to this exact media, for a post with an image or video
+  const mediaTieApplies = Boolean(extras.answeredBy) && !mediaCheckOnly && (Boolean(extras.postPresentsMedia) || Boolean(isMedia && mediaBuffer));
+  const mediaTieSources: MediaTieSource[] = (extras.evidenceGiven?.citations ?? []).map((c) => {
+    // A page the fact-checkers' sites search found for the media keeps the tie and rating read then
+    const found = (extras.mediaFactChecks ?? []).find((fc) => urlKey(fc.url) === urlKey(c.url));
+    return {
+      number: c.number,
+      url: c.url,
+      title: c.title,
+      publisher: c.publisher,
+      media_rating: c.media_rating ?? found?.rating ?? null,
+      tied: Boolean(c.tied_to_post) || found?.tie === "names_post",
+    };
+  });
+  const mediaTieResting = (numbers: number[]) =>
+    numbers.map((n) => ({ number: n, social: (extras.evidenceGiven?.citations ?? []).find((c) => c.number === n)?.source_type === "social media" }));
+  let mediaTieWarning: ReturnType<typeof mediaTieRule>["warning"] = null;
   const speech = extras.videoSpeech ?? null;
   let videoVerdicts: string[] = [];
   if (speech) {
@@ -4870,6 +4898,20 @@ function formatVerificationResponse(
           .map((c) => `${c.id} ${c.verdict ?? "not rated"}${c.relevant_sources.length > 0 ? ` [${c.relevant_sources.join(", ")}]` : ""}${c.verdict_note ? ` (${clipText(c.verdict_note, 80)})` : ""}`)
           .join(", ")}.`
       );
+    }
+  }
+  // Media-tie rule on each of the media's own claims (see mediaTieRule): a Contradicted or
+  // Misleading claim resting only on fact-checkers' pages that rate media needs one tied to it
+  if (speech && mediaTieApplies) {
+    for (const claim of speech.claims) {
+      if (claim.verdict !== "Contradicted" && claim.verdict !== "Misleading") continue;
+      const rule = mediaTieRule(claim.verdict, mediaTieResting(claim.relevant_sources), mediaTieSources);
+      console.log(`[Evidence] Media tie check (media claim ${claim.id}): ${rule.log}.`);
+      if (rule.label && rule.reason) {
+        claim.verdict = rule.label;
+        claim.verdict_note = rule.reason;
+        mediaTieWarning = mergeSameClipWarnings(mediaTieWarning, rule.warning);
+      }
     }
   }
   delete data.video_claims;
@@ -5064,6 +5106,24 @@ function formatVerificationResponse(
       console.log(`[Evidence] Same-clip warning shown: ${rule.warning.text}`);
     }
   }
+  // Media-tie rule on the overall verdict (see mediaTieRule), on every tier: the sources the
+  // answer says refute the claim (or cites, when it gave no stances)
+  if (mediaTieApplies) {
+    const stances = (Array.isArray(data.sources) ? data.sources : [])
+      .map((e: any) => ({ n: Number(String(e?.n ?? e?.number ?? "").replace(/[^\d]/g, "")), stance: typeof e?.stance === "string" ? e.stance.trim().toLowerCase() : "" }))
+      .filter((e: { n: number }) => Number.isInteger(e.n) && e.n > 0);
+    const resting: number[] = stances.some((e: { stance: string }) => e.stance) ? stances.filter((e: { stance: string }) => e.stance === "refutes").map((e: { n: number }) => e.n) : [...citedSourceNumbers(data)];
+    const rule = mediaTieRule(reportedVerdict.verdict_label, mediaTieResting(resting), mediaTieSources);
+    console.log(`[Evidence] Media tie check (overall verdict): ${rule.log}.`);
+    if (rule.label && rule.reason) {
+      const original = reportedVerdict.verdict_label;
+      verdictAdjustment = { original_verdict: verdictAdjustment?.original_verdict ?? original, reason: rule.reason };
+      reportedVerdict.verdict_label = rule.label;
+      mediaTieWarning = mergeSameClipWarnings(mediaTieWarning, rule.warning);
+      console.warn(`[Evidence] Verdict changed from ${original} to ${rule.label}: ${rule.reason}`);
+    }
+  }
+  sameClipWarningOut = mergeSameClipWarnings(sameClipWarningOut, mediaTieWarning);
 
   // Time-match rule, on every tier: for a post published at least 30 days before this run, a
   // Supported, Contradicted or Misleading verdict needs a source the answer relied on, with that
@@ -8096,6 +8156,16 @@ async function verifyClaimCascade(
     isSocialPost &&
     classifySourceType(src.url) !== "social media" &&
     (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
+  // Whether a source is tied to this exact media (see mediaTieRule): it names the post's URL or
+  // account, carries its video or post ID, or quotes the post's text
+  const postQuoteText = isSocialPost && unfurled ? captionQueryText(unfurled.verbatimContent) : null;
+  const tiedToPost = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
+    isSocialPost &&
+    Boolean(unfurled) &&
+    ((Boolean(unfurled?.canonicalUrl) && text.includes(unfurled!.canonicalUrl)) ||
+      namesAccount(text, unfurled?.authorHandle) ||
+      aboutPostItself(text, src) ||
+      (Boolean(postQuoteText) && quotesCaption(text, postQuoteText as string)));
   const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
   // The other searches' sources with those about the post itself first (see aboutPostFirst), so
   // a tier given only the first few still sees them
@@ -8710,6 +8780,8 @@ async function verifyClaimCascade(
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
           about_post_itself: aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
+          tied_to_post: tiedToPost(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
+          media_rating: mediaRatingOf({ isFactChecker: sourceTypeOf(src) === "fact-checker", text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}` }),
           // How much of it the model saw (see shownSourceText)
           seen_chars: shownSourceText(src, limits).seen,
           trimmed: shownSourceText(src, limits).trimmed,
@@ -8731,6 +8803,8 @@ async function verifyClaimCascade(
             source_type: classifySourceType(fc.url, true),
             can_tie_media: tieCheck(text, true, asResult),
             about_post_itself: aboutPostItself(text, asResult),
+            tied_to_post: tiedToPost(text, asResult),
+            media_rating: mediaRatingOf({ isFactChecker: true, text }),
             date: fc.review_date ?? null,
             // Found by these video claims' own lookups
             ...((fc as any).video_claims ? { video_claims: (fc as any).video_claims } : {}),
