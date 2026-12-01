@@ -195,3 +195,29 @@ export function tiktokDateFromId(id: string | null | undefined): Date | null {
     return null;
   }
 }
+
+/**
+ * When Reddit refuses a post's .json (it answered HTTP 403 from some addresses, whatever the
+ * User-Agent), its oEmbed endpoint may still give the post's title and author. The post is then
+ * read from its title alone, and the report says so (see REDDIT_TITLE_ONLY_NOTE).
+ */
+export const REDDIT_OEMBED_USER_AGENT = "web:truth-weaver:v1.0";
+export const REDDIT_TITLE_ONLY_NOTE =
+  "Reddit refused to give this post's details, so only its title and author were read (through Reddit's oEmbed): its body, images, link and date were not.";
+
+/** Reddit's oEmbed address for a post */
+export function redditOembedUrl(postUrl: string): string {
+  return `https://www.reddit.com/oembed?url=${encodeURIComponent(postUrl)}`;
+}
+
+/** The title and author an oEmbed answer gives; null without a title */
+export function redditOembedPost(json: any): { title: string; author: string | null } | null {
+  const title = str(json?.title);
+  return title ? { title, author: str(json?.author_name) } : null;
+}
+
+/** The subreddit a post's address names ("r/news"); null when it names none */
+export function subredditOf(postUrl: string): string | null {
+  const match = postUrl.match(/reddit\.com\/r\/([A-Za-z0-9_]+)\//i);
+  return match ? `r/${match[1]}` : null;
+}

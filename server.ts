@@ -81,7 +81,7 @@ import { daysBetween, isoDay, matchShownArticle, readPublishedDate } from "./ser
 import { dateQueryTerm, pageDate, publishedPromptLines, withDateTerm, youTubePublishedDay } from "./server/postDate";
 import { xPostUnavailableReason } from "./server/postUnavailable";
 import { articleBody } from "./server/articleBody";
-import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, isRedditMediaUrl, redditImageUrls, redditLinkedPage, redditPostDate, tiktokDateFromId, xAltTexts, xFirstLink, xPhotoUrls, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
+import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, REDDIT_OEMBED_USER_AGENT, REDDIT_TITLE_ONLY_NOTE, isRedditMediaUrl, redditOembedPost, redditOembedUrl, subredditOf, redditImageUrls, redditLinkedPage, redditPostDate, tiktokDateFromId, xAltTexts, xFirstLink, xPhotoUrls, xQuotedPost, xReplyParent, xReplyParentId } from "./server/postExtras";
 import {
   CHECKED_CONTENT_LIMITS_BACKUP,
   CHECKED_CONTENT_LIMITS_FULL,
@@ -326,6 +326,9 @@ export interface UnfurledPost {
   // Set when verbatimContent is the words of the URL's slug and not text from the page:
   // says why (the page could not be fetched, or it gave no usable headline)
   urlOnlyReason?: string;
+  // Set when only the post's title and author could be read (a Reddit post whose details Reddit
+  // refused, read through its oEmbed): says so, for the report and the answering model
+  titleOnlyNote?: string;
   // The first image of a social post that has no video. It is sent to answering models that
   // accept images, and is the one image Sightengine and Lens check.
   postImageUrl?: string;
@@ -1063,6 +1066,32 @@ async function unfurlUrlContent(rawUrl: string): Promise<UnfurledPost | null> {
         }
       } else {
         console.warn(`[Unfurl] Reddit answered HTTP ${rResp.status} for ${jsonUrl}`);
+        await rResp.body?.cancel().catch(() => {});
+        // Refused: Reddit's oEmbed may still give the title and author (see REDDIT_TITLE_ONLY_NOTE)
+        if (rResp.status === 403) {
+          const postUrl = cleanUrl.split("?")[0];
+          const oResp = await safeFetch(redditOembedUrl(postUrl), {
+            headers: { "User-Agent": REDDIT_OEMBED_USER_AGENT },
+            signal: AbortSignal.timeout(5000),
+          });
+          const found = oResp.ok ? redditOembedPost(await oResp.json()) : null;
+          if (!oResp.ok) await oResp.body?.cancel().catch(() => {});
+          console.log(`[Unfurl] Reddit oEmbed ${found ? `gave the title and author (u/${found.author ?? "not given"}); the post is read from its title only` : `answered HTTP ${oResp.status} with no title`}.`);
+          if (found) {
+            return {
+              isSocialOrWeb: true,
+              platform: "Reddit",
+              authorName: found.author ? `u/${found.author}` : "Reddit User",
+              authorHandle: subredditOf(postUrl) ?? undefined,
+              verbatimContent: found.title,
+              mediaUrls: [],
+              isVideo: false,
+              canonicalUrl: cleanUrl,
+              extractedSearchQuery: found.title.slice(0, 140),
+              titleOnlyNote: REDDIT_TITLE_ONLY_NOTE,
+            };
+          }
+        }
       }
     } catch (e: any) {
       console.warn(`[Unfurl] Reddit fetch failed: ${e?.message}`);
@@ -5399,7 +5428,7 @@ function formatVerificationResponse(
       // Set when that text is the words in the URL, not text read from the page
       content_note: unfurled.urlOnlyReason
         ? `${unfurled.urlOnlyReason} The text shown is the words in its URL, not the page's own text.`
-        : undefined,
+        : unfurled.titleOnlyNote ?? undefined,
       post_url: unfurled.canonicalUrl,
       media_preview_url: isVideo ? (videoThumbnail || videoUrl) : (unfurled.mediaUrls?.[0] || mediaPreviewUri),
       video_url: videoUrl,
@@ -8546,6 +8575,7 @@ async function verifyClaimCascade(
         `- URL: ${unfurled.canonicalUrl}\n` +
         (unfurled.authorName ? `- Author / Publisher: ${unfurled.authorName} (${unfurled.authorHandle || ""})\n` : "") +
         (unfurled.publishedDate ? publishedPromptLines(unfurled.publishedDate) : "") +
+        (unfurled.titleOnlyNote ? `- Read: TITLE ONLY. ${unfurled.titleOnlyNote} Do not state or imply what the post's body says.\n` : "") +
         (unfurled.urlOnlyReason
           ? `- Page text: NOT READ. ${unfurled.urlOnlyReason}\n` +
             `- Claim, taken from the words in the URL: "${unfurled.verbatimContent}"\n`

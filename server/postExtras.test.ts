@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, isOpenableLink, redditPostDate, tiktokDateFromId, isProfileLink, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xPhotoUrls, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
+import { POST_IMAGES_MAX, REDDIT_BODY_MAX_CHARS, REDDIT_TITLE_ONLY_NOTE, redditOembedPost, redditOembedUrl, subredditOf, isOpenableLink, redditPostDate, tiktokDateFromId, isProfileLink, isRedditMediaUrl, redditImageUrls, redditLinkedPage, xAltTexts, xPhotoUrls, xFirstLink, xQuotedPost, xReplyParent, xReplyParentId } from "./postExtras";
 
 // FxTwitter's answer for a post, in the shape its API gives
 const tweet = (extra: Record<string, unknown> = {}) => ({
@@ -142,4 +142,16 @@ test("a Reddit post's date is read from created_utc, and its body is kept to 1,5
   assert.equal(redditPostDate({}), null);
   assert.equal(redditPostDate({ created_utc: Date.now() / 1000 + 30 * 86_400 }), null);
   assert.equal(REDDIT_BODY_MAX_CHARS, 1_500);
+});
+
+test("a Reddit post Reddit refuses is read from its oEmbed title and author", () => {
+  const post = "https://www.reddit.com/r/somesub/comments/abc123/some_title/";
+  assert.equal(redditOembedUrl(post), "https://www.reddit.com/oembed?url=https%3A%2F%2Fwww.reddit.com%2Fr%2Fsomesub%2Fcomments%2Fabc123%2Fsome_title%2F");
+  assert.deepEqual(redditOembedPost({ type: "rich", title: "  A post's title ", author_name: "someone", provider_name: "reddit" }), { title: "A post's title", author: "someone" });
+  assert.deepEqual(redditOembedPost({ title: "A title" }), { title: "A title", author: null });
+  assert.equal(redditOembedPost({ author_name: "someone" }), null);
+  assert.equal(redditOembedPost(null), null);
+  assert.equal(subredditOf(post), "r/somesub");
+  assert.equal(subredditOf("https://www.reddit.com/user/someone/"), null);
+  assert.match(REDDIT_TITLE_ONLY_NOTE, /only its title and author were read/);
 });
