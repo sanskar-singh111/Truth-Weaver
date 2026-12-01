@@ -99,3 +99,27 @@ test("when every model hangs, the tier gives up after each one's limit, not the 
   assert.ok(cooldowns.active("test", "a", 0));
   assert.ok(cooldowns.active("test", "b", 0));
 });
+
+test("a query-writer timeout cools that model for the query writer only: the answer tier still uses the same model", async () => {
+  const { DIRECT_CALL_TIMEOUT_COOLDOWN_MS, coolAfterDirectTimeout, directCallCooling } = await import("./callTimeout");
+  const cooldowns = createCooldowns();
+  const runTier = createTierRunner({ cooldowns, overloadCooldownMs: 600_000 });
+  // The query writer's call to "shared-model" timed out
+  coolAfterDirectTimeout(cooldowns, "groq", "query writer", "shared-model", 1);
+  // The query writer skips it for about a minute; other purposes and the answer tier do not
+  const own = directCallCooling(cooldowns, "groq", "query writer", "shared-model", 0);
+  assert.ok(own && own.secondsLeft <= DIRECT_CALL_TIMEOUT_COOLDOWN_MS / 1000 && own.secondsLeft > 0);
+  assert.equal(directCallCooling(cooldowns, "groq", "verifier", "shared-model", 0), null);
+  assert.equal(cooldowns.active("groq", "shared-model", 0), null);
+  const { value, lines } = await logged(() =>
+    runTier({
+      ...spec(async () => ({ kind: "ok", parsed: { verdict: "answered" } }), ["shared-model"]),
+      provider: "groq",
+    })
+  );
+  assert.equal(value?.model, "shared-model");
+  assert.ok(!lines.some((l) => l.includes("skipped")), lines.join("\n"));
+  // A 429 is a quota, shared by every purpose
+  cooldowns.set("groq", "shared-model", 0, 60_000, "HTTP 429");
+  assert.ok(directCallCooling(cooldowns, "groq", "verifier", "shared-model", 0));
+});

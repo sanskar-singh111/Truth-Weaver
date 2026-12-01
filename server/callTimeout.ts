@@ -61,3 +61,47 @@ export function withCallTimeout<T>(limitMs: number, call: (signal: AbortSignal) 
 export function timeoutDetail(limitMs: number, elapsedMs: number): string {
   return `timed out: limit ${seconds(limitMs)}, ${seconds(elapsedMs)} elapsed`;
 }
+
+// ------------------------------------------------------------------------------
+// Cooldowns by purpose. A timeout in a direct call (the query writer, the verifier, the visual
+// notes, a transcription) says the model was slow for that job, not that the answer cascade
+// should skip it: the same model (gemini-3.5-flash-lite writes the visual notes and is the
+// cascade's reliable model) stays available to the answer tiers. The timeout cools the model for
+// that purpose only, for DIRECT_CALL_TIMEOUT_COOLDOWN_MS. A 429 is a quota and stays shared.
+// ------------------------------------------------------------------------------
+
+export type DirectCallPurpose = "query writer" | "verifier" | "visual notes" | "transcription";
+export const DIRECT_CALL_TIMEOUT_COOLDOWN_MS = 60_000;
+
+interface CooldownStore {
+  set(provider: string, model: string, keyIdx: number, ms: number, reason: string): void;
+  active(provider: string, model: string, keyIdx: number): { secondsLeft: number; reason: string } | null;
+}
+
+/** The cooldown store's provider name for one purpose's own cooldowns */
+export function purposeProvider(provider: string, purpose: DirectCallPurpose): string {
+  return `${provider}#${purpose}`;
+}
+
+/** Cools `model` on every key for `purpose` only, after a timeout in that purpose's call */
+export function coolAfterDirectTimeout(
+  cooldowns: CooldownStore,
+  provider: string,
+  purpose: DirectCallPurpose,
+  model: string,
+  numKeys: number,
+  ms: number = DIRECT_CALL_TIMEOUT_COOLDOWN_MS
+): void {
+  for (let k = 0; k < numKeys; k++) cooldowns.set(purposeProvider(provider, purpose), model, k, ms, `a timeout in the ${purpose}`);
+}
+
+/** The cooldown that keeps a direct call off this model and key: a shared one (a 429), or its purpose's own */
+export function directCallCooling(
+  cooldowns: CooldownStore,
+  provider: string,
+  purpose: DirectCallPurpose,
+  model: string,
+  keyIdx: number
+): { secondsLeft: number; reason: string } | null {
+  return cooldowns.active(provider, model, keyIdx) ?? cooldowns.active(purposeProvider(provider, purpose), model, keyIdx);
+}

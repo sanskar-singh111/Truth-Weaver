@@ -20,7 +20,7 @@ import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbna
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
 import { createTierRunner, type AttemptOutcome, type TierSpec } from "./server/tierRunner";
-import { CallTimeoutError, withCallTimeout } from "./server/callTimeout";
+import { CallTimeoutError, DIRECT_CALL_TIMEOUT_COOLDOWN_MS, coolAfterDirectTimeout, directCallCooling, withCallTimeout, type DirectCallPurpose } from "./server/callTimeout";
 import { CHECK_TOO_LONG_MESSAGE, CheckTooLongError, checkAborted, checkDeadlineMs, checkSignal, runWithCheckDeadline, withCheckSignal } from "./server/checkDeadline";
 import {
   atomicConsistency,
@@ -3451,10 +3451,10 @@ let firstGroqAudioLimitsLogged = false;
  */
 function transcriptionUnavailableReason(noun: string = "video"): string | null {
   if (!groqPool.hasKeys()) return `No Groq key is set on this server, so the ${noun}'s speech was not transcribed.`;
-  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", TRANSCRIBE_MODEL, i));
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "groq", "transcription", TRANSCRIBE_MODEL, i));
   if (keyIdx === -1) {
-    const cooling = activeCooldown("groq", TRANSCRIBE_MODEL, 0);
-    return `Groq's speech model is resting after a rate limit${cooling ? ` (${cooling.secondsLeft}s left)` : ""}, so the ${noun}'s speech was not transcribed.`;
+    const cooling = directCallCooling(cooldowns, "groq", "transcription", TRANSCRIBE_MODEL, 0);
+    return `Groq's speech model is resting after ${cooling?.reason === "HTTP 429" || !cooling ? "a rate limit" : "a timeout"}${cooling ? ` (${cooling.secondsLeft}s left)` : ""}, so the ${noun}'s speech was not transcribed.`;
   }
   return null;
 }
@@ -3482,7 +3482,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
     result.reason = `The audio is ${(audio.bytes / 1024 / 1024).toFixed(1)} MB, over Groq's 25 MB limit, so it was not transcribed.`;
     return;
   }
-  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", TRANSCRIBE_MODEL, i));
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "groq", "transcription", TRANSCRIBE_MODEL, i));
   if (keyIdx === -1) {
     result.status = "failed";
     result.reason = transcriptionUnavailableReason();
@@ -3494,7 +3494,7 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   const whisper = async (language?: string): Promise<{ body: any; seconds: number } | { error: string }> => {
     const callStartedAt = Date.now();
     // One call under our own timer (see timedModelCall); a timeout is reported as no answer
-    return timedModelCall("Speech", "groq", TRANSCRIBE_MODEL, groqPool.keys.length, TRANSCRIBE_TIMEOUT_MS, TRANSCRIBE_TIMEOUT_MS, async (signal): Promise<{ body: any; seconds: number } | { error: string }> => {
+    return timedModelCall("transcription", "groq", TRANSCRIBE_MODEL, groqPool.keys.length, TRANSCRIBE_TIMEOUT_MS, async (signal): Promise<{ body: any; seconds: number } | { error: string }> => {
       const form = new FormData();
       form.append("file", new Blob([audioBytes], { type: audio.mime }), path.basename(audio.path));
       form.append("model", TRANSCRIBE_MODEL);
@@ -5718,7 +5718,7 @@ function envMs(name: string, fallback: number): number {
 // inside these; a call that takes longer is treated as a timeout and the next model is tried.
 // Every call is also capped by the time left in the request budget.
 // Gemini's are never under its 10-second minimum deadline (see server/geminiDeadline.ts).
-const GEMINI_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_CALL_TIMEOUT_MS", 20_000));
+const GEMINI_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_CALL_TIMEOUT_MS", 25_000));
 // A call that carries media (an uploaded file, frames from a linked video, or a post's image)
 // takes Gemini longer to answer, so it gets more time. Each call is still cut to the time left
 // in the tier and the request.
@@ -5751,28 +5751,25 @@ async function describeLlmHttpError(resp: globalThis.Response): Promise<string> 
 
 // A direct model call (the query writer, the verifier, the visual notes, a transcription: any
 // call outside the cascade's tiers) under our own per-call timer (see server/callTimeout.ts).
-// When its limit passes the call is aborted and logged with the limit and the time it took, the
-// model is cooled down as the cascade cools a model that timed out (when the call was given its
-// full limit, or at least 15 s of it), and the CallTimeoutError goes to the caller.
+// When its limit passes the call is aborted and logged with the limit and the time it took, and
+// the model is cooled down for this purpose only, for DIRECT_CALL_TIMEOUT_COOLDOWN_MS: the answer
+// cascade can still use it (see coolAfterDirectTimeout). The CallTimeoutError goes to the caller.
 async function timedModelCall<T>(
-  label: string,
+  purpose: DirectCallPurpose,
   provider: "gemini" | "groq" | "openrouter",
   model: string,
   numKeys: number,
   limitMs: number,
-  fullLimitMs: number,
   call: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
   try {
     return await withCallTimeout(limitMs, call);
   } catch (err) {
     if (err instanceof CallTimeoutError) {
-      const realChance = limitMs >= Math.min(fullLimitMs, 15_000);
-      const policy = provider === "gemini"
-        ? { maxMs: MODEL_OVERLOAD_COOLDOWN_MS, overload: { firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS } }
-        : { maxMs: MODEL_OVERLOAD_COOLDOWN_MS };
-      const cooled = realChance && numKeys > 0 ? cooldowns.coolAfterFailure(provider, model, numKeys, "timeout", "a timeout", policy) : null;
-      console.warn(`[${label}] ${model}: ${err.message}${cooled ? `; cooling ${model} down on all ${numKeys} key(s) for ${Math.round(cooled.ms / 1000)}s` : ""}.`);
+      coolAfterDirectTimeout(cooldowns, provider, purpose, model, numKeys);
+      console.warn(
+        `[Model call] ${purpose} | ${model}: ${err.message}; skipping ${model} for the ${purpose} for ${DIRECT_CALL_TIMEOUT_COOLDOWN_MS / 1000}s (the answer tiers can still use it).`
+      );
     }
     throw err;
   }
@@ -6207,7 +6204,7 @@ async function askQuickModelLive(
   const groqModel = options.groqModel ?? GROQ_MODELS[GROQ_MODELS.length - 1];
   const geminiModel = GEMINI_MODELS[GEMINI_MODELS.length - 1];
   const usableKey = (pool: AccountKeyPool, provider: string, model: string) =>
-    pool.keys.findIndex((_key, i) => !activeCooldown(provider, model, i));
+    pool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, provider, "query writer", model, i));
   const groqKey = options.skipGroq ? -1 : usableKey(groqPool, "groq", groqModel);
   const geminiKey = usableKey(geminiPool, "gemini", geminiModel);
 
@@ -6217,7 +6214,7 @@ async function askQuickModelLive(
       who = `Groq (${groqModel})`;
       const estimated = estimateTokens(instruction + input);
       console.info(`[Groq] Call to ${groqModel}: ~${estimated} prompt tokens estimated + ${options.maxTokens} output = ~${estimated + options.maxTokens} (limit ${GROQ_TPM_LIMIT} tokens/min).`);
-      return await timedModelCall("Quick model", "groq", groqModel, groqPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+      return await timedModelCall("query writer", "groq", groqModel, groqPool.keys.length, timeoutMs, async (signal) => {
         const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${groqPool.keys[groqKey]}`, "Content-Type": "application/json" },
@@ -6249,7 +6246,7 @@ async function askQuickModelLive(
     if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
       // Gemini is given its minimum deadline; a shorter wait of ours is ended here by the abort signal
-      return await timedModelCall("Quick model", "gemini", geminiModel, geminiPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+      return await timedModelCall("query writer", "gemini", geminiModel, geminiPool.keys.length, timeoutMs, async (signal) => {
         const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
         const response = await ai.models.generateContent({
           model: geminiModel,
@@ -6297,7 +6294,7 @@ async function verifyCheckedClaims(
 ): Promise<{ outcome: VerifyOutcome; parts: QuotedPart[] }> {
   const failed = (why: string, who: string | null = null) => ({ outcome: { kind: "failed" as const, why, who }, parts: [] });
   if (!groqPool.hasKeys()) return failed("no Groq key is set for it");
-  const usableKey = (model: string) => groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", model, i));
+  const usableKey = (model: string) => groqPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "groq", "verifier", model, i));
   // A video-claim prompt skips the models its answer skips (see GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS)
   const order = verifyModelOrder(GROQ_MODELS, answered.provider === "groq" ? answered.model : "", BACKUP_VERIFY_PREFERRED_MODEL, ratesVideoClaims ? GROQ_MODELS_SHORT_FOR_VIDEO_CLAIMS : [], BACKUP_VERIFY_AFTER_PREFERRED_MODEL);
   const model = order.find((m) => usableKey(m) !== -1);
@@ -6318,7 +6315,7 @@ async function verifyCheckedClaims(
     const keyIdx = Math.max(0, usableKey(model));
     try {
       // One call under our own timer (see timedModelCall): its answer, or a wait before one more try
-      const step = await timedModelCall("Backup check", "groq", model, groqPool.keys.length, timeoutMs, BACKUP_VERIFY_TIMEOUT_MS, async (signal) => {
+      const step = await timedModelCall("verifier", "groq", model, groqPool.keys.length, timeoutMs, async (signal) => {
         const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
@@ -6555,7 +6552,7 @@ const VISUAL_NOTES_MODEL = "gemini-3.5-flash-lite";
 // Gemini's minimum deadline: it refuses a shorter one. Each claim frame adds
 // VISUAL_NOTES_MS_PER_CLAIM_FRAME: with 4 sampled frames and 7 claim frames the call took more
 // than the minimum, and every reading of the screen was lost.
-const VISUAL_NOTES_TIMEOUT_MS = GEMINI_MIN_DEADLINE_MS;
+const VISUAL_NOTES_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("VISUAL_NOTES_TIMEOUT_MS", 15_000));
 const VISUAL_NOTES_MS_PER_CLAIM_FRAME = 1_500;
 // Longest the search waits for the media the notes are written from (the post's image, or
 // frames cut from its video); after that it goes ahead without notes
@@ -6788,7 +6785,7 @@ async function writeVisualNotesWithGroq(
   const outputRoom = groqVisionOutputRoom({ promptTokens, images: images.length, tpmLimit: GROQ_TPM_LIMIT, margin: GROQ_TOKEN_MARGIN, maxTokens: VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS });
   const requestBytes = images.reduce((sum, i) => sum + Math.ceil(i.buffer.length / 3) * 4, 0) + Buffer.byteLength(instruction);
   const skip = groqVisionSkipReason({ media, images: images.length, requestBytes, outputRoom });
-  const keyIdx = groqPool.keys.findIndex((_key, i) => !activeCooldown("groq", GROQ_VISION_MODEL, i));
+  const keyIdx = groqPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "groq", "visual notes", GROQ_VISION_MODEL, i));
   if (skip || keyIdx === -1) {
     notes.error = skip ?? `every Groq key is cooling down for ${GROQ_VISION_MODEL}`;
     return notes;
@@ -6802,7 +6799,7 @@ async function writeVisualNotesWithGroq(
   ]);
   content.push({ type: "text", text: ask });
   try {
-    return await timedModelCall("Visual notes", "groq", GROQ_VISION_MODEL, groqPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+    return await timedModelCall("visual notes", "groq", GROQ_VISION_MODEL, groqPool.keys.length, timeoutMs, async (signal) => {
       const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
@@ -6850,7 +6847,7 @@ async function writeVisualNotesWithGemini(
     notes.error = `FORCE_TIER=${FORCE_TIER} skips Gemini (testing switch)`;
     return notes;
   }
-  const keyIdx = geminiPool.keys.findIndex((_key, i) => !activeCooldown("gemini", VISUAL_NOTES_MODEL, i));
+  const keyIdx = geminiPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "gemini", "visual notes", VISUAL_NOTES_MODEL, i));
   if (keyIdx === -1) {
     notes.error = geminiPool.hasKeys() ? `every Gemini key is cooling down for ${VISUAL_NOTES_MODEL}` : "no Gemini key is set";
     return notes;
@@ -6859,7 +6856,7 @@ async function writeVisualNotesWithGemini(
   const startedAt = Date.now();
   const timeoutMs = visualNotesTimeoutMs(media, claimFrameIds);
   try {
-    return await timedModelCall("Visual notes", "gemini", VISUAL_NOTES_MODEL, geminiPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+    return await timedModelCall("visual notes", "gemini", VISUAL_NOTES_MODEL, geminiPool.keys.length, timeoutMs, async (signal) => {
       const contents: any[] = [];
       for (const image of images) {
         contents.push(image.label);
@@ -6910,7 +6907,7 @@ async function writeVisualNotesWithOpenRouter(
   ]);
   content.push({ type: "text", text: "List what is visible in the images above, as instructed." });
   for (const model of VISUAL_NOTES_FALLBACK_MODELS) {
-    const keyIdx = openrouterPool.keys.findIndex((_key, i) => !activeCooldown("openrouter", model, i));
+    const keyIdx = openrouterPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "openrouter", "visual notes", model, i));
     if (keyIdx === -1) {
       failures.push(`${model}: cooling down`);
       continue;
@@ -6926,7 +6923,7 @@ async function writeVisualNotesWithOpenRouter(
     const calledAt = Date.now();
     try {
       // One call under our own timer (see timedModelCall): the notes, or null to try the next model
-      const answered = await timedModelCall("Visual notes", "openrouter", model, openrouterPool.keys.length, timeoutMs, visualNotesTimeoutMs(media, claimFrameIds), async (signal) => {
+      const answered = await timedModelCall("visual notes", "openrouter", model, openrouterPool.keys.length, timeoutMs, async (signal) => {
         const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
           headers: {

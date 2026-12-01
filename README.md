@@ -148,7 +148,7 @@ If nothing is retrieved and no media is attached, **no model is asked**. The res
 The server tries each model in turn and falls through to the next when a tier has no key, a
 call fails, times out or is rate-limited. Each provider has one key; a model that answers 429,
 5xx or times out is put on a cooldown and skipped, and the next model is tried. Gemini gets
-one retry after a 5xx other than 504; a 504 or a timeout (20 seconds per attempt, 40 with an
+one retry after a 5xx other than 504; a 504 or a timeout (25 seconds per attempt, 40 with an
 uploaded file) is not retried, and the model's cooldown doubles each time in a row (60 s,
 120 s, ...). A Gemini 429 is read for the quota it names: a per-minute limit skips the model
 for a minute, and a per-day limit for an hour before it is tried again, while the next model
@@ -268,7 +268,8 @@ is logged at startup.
 | `FFMPEG_PATH`, `FFPROBE_PATH` | Only when the tools are not on `PATH` |
 | `UPLOAD_MAX_MB`, `FFMPEG_THREADS`, `VIDEO_FRAME_CONCURRENCY`, `HEIC_MAX_DECODE_MEGAPIXELS` | Memory settings for a small server (upload size, ffmpeg threads and processes, HEIC decoding); unset, ffmpeg uses one thread and HEIC images are not decoded, and the other two are not limited. `FFMPEG_THREADS=0` leaves the threads to ffmpeg and `HEIC_MAX_DECODE_MEGAPIXELS=any` lifts the HEIC limit, for a larger server. A value that cannot be read keeps the default and is reported in the log |
 | `CLAIM_FRAME_LIMIT` | Frames cut, and the screen read, at this many of a video's most important claims (default 5, at most 15; 0 cuts none) |
-| `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts |
+| `GEMINI_CALL_TIMEOUT_MS`, `GEMINI_MEDIA_CALL_TIMEOUT_MS`, `GROQ_CALL_TIMEOUT_MS`, `OPENROUTER_CALL_TIMEOUT_MS` | Per-call timeouts (defaults 25000, 40000, 30000, 45000), each enforced by the server's own timer |
+| `VISUAL_NOTES_TIMEOUT_MS` | The visual notes' Gemini call, before the time each claim frame adds (default 15000) |
 | `GEMINI_LITE_RESERVE_MS` | Time of the Gemini tier kept for gemini-3.5-flash-lite (default 25000); the models before it get the rest |
 | `GEMINI_JSON_SCHEMA_MODELS` | Gemini models given the verdict JSON schema (comma-separated; empty for none) |
 | `LOG_MODEL_PROMPTS` | Testing switch: log each answering prompt, sources included |
