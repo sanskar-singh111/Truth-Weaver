@@ -19,6 +19,8 @@ import { screenFigureConflict } from "./server/indianNumbers";
 import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
+import { createTierRunner, type AttemptOutcome, type TierSpec } from "./server/tierRunner";
+import { CallTimeoutError, withCallTimeout } from "./server/callTimeout";
 import { CHECK_TOO_LONG_MESSAGE, CheckTooLongError, checkAborted, checkDeadlineMs, checkSignal, runWithCheckDeadline, withCheckSignal } from "./server/checkDeadline";
 import {
   atomicConsistency,
@@ -3491,38 +3493,44 @@ async function transcribeAudioLive(audio: { path: string; bytes: number; mime: s
   // One Whisper call, with the language set when `language` is given (ISO-639-1, such as "hi")
   const whisper = async (language?: string): Promise<{ body: any; seconds: number } | { error: string }> => {
     const callStartedAt = Date.now();
-    const form = new FormData();
-    form.append("file", new Blob([audioBytes], { type: audio.mime }), path.basename(audio.path));
-    form.append("model", TRANSCRIBE_MODEL);
-    form.append("response_format", "verbose_json");
-    form.append("timestamp_granularities[]", "segment");
-    form.append("temperature", "0");
-    if (language) form.append("language", language);
-    let resp: globalThis.Response;
-    try {
-      resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}` },
-        body: form,
-        signal: AbortSignal.any([stage.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
-      });
-    } catch (err: any) {
-      if (stage.signal.aborted) throw err;
-      return { error: `Groq's speech-to-text did not answer (${describeLlmError(err, TRANSCRIBE_TIMEOUT_MS)}).` };
-    }
-    const limits: GroqLimits | null = readGroqLimits(resp.headers);
-    if (limits) result.groq_limits = limits;
-    if (!firstGroqAudioLimitsLogged && limits) {
-      firstGroqAudioLimitsLogged = true;
-      console.log(`[Speech] Groq limits reported by the first transcription since the server started (${TRANSCRIBE_MODEL}): ${describeGroqLimits(limits)}.`);
-    }
-    if (resp.status !== 200) {
-      const error = await describeLlmHttpError(resp);
-      if (resp.status === 429) setCooldown("groq", TRANSCRIBE_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429");
-      console.warn(`[Speech] Transcription${language ? ` (language ${language})` : ""} failed after ${secondsSince(callStartedAt)}s: ${error}. Limits: ${describeGroqLimits(limits)}.`);
-      return { error: `Groq's speech-to-text refused the audio (${error}).` };
-    }
-    return { body: await resp.json(), seconds: Number(secondsSince(callStartedAt)) };
+    // One call under our own timer (see timedModelCall); a timeout is reported as no answer
+    return timedModelCall("Speech", "groq", TRANSCRIBE_MODEL, groqPool.keys.length, TRANSCRIBE_TIMEOUT_MS, TRANSCRIBE_TIMEOUT_MS, async (signal): Promise<{ body: any; seconds: number } | { error: string }> => {
+      const form = new FormData();
+      form.append("file", new Blob([audioBytes], { type: audio.mime }), path.basename(audio.path));
+      form.append("model", TRANSCRIBE_MODEL);
+      form.append("response_format", "verbose_json");
+      form.append("timestamp_granularities[]", "segment");
+      form.append("temperature", "0");
+      if (language) form.append("language", language);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}` },
+          body: form,
+          signal: AbortSignal.any([stage.signal, signal]),
+        });
+      } catch (err: any) {
+        if (stage.signal.aborted) throw err;
+        return { error: `Groq's speech-to-text did not answer (${describeLlmError(err, TRANSCRIBE_TIMEOUT_MS)}).` };
+      }
+      const limits: GroqLimits | null = readGroqLimits(resp.headers);
+      if (limits) result.groq_limits = limits;
+      if (!firstGroqAudioLimitsLogged && limits) {
+        firstGroqAudioLimitsLogged = true;
+        console.log(`[Speech] Groq limits reported by the first transcription since the server started (${TRANSCRIBE_MODEL}): ${describeGroqLimits(limits)}.`);
+      }
+      if (resp.status !== 200) {
+        const error = await describeLlmHttpError(resp);
+        if (resp.status === 429) setCooldown("groq", TRANSCRIBE_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429");
+        console.warn(`[Speech] Transcription${language ? ` (language ${language})` : ""} failed after ${secondsSince(callStartedAt)}s: ${error}. Limits: ${describeGroqLimits(limits)}.`);
+        return { error: `Groq's speech-to-text refused the audio (${error}).` };
+      }
+      return { body: await resp.json(), seconds: Number(secondsSince(callStartedAt)) };
+    }).catch((err: unknown) => {
+      if (err instanceof CallTimeoutError && !stage.signal.aborted) return { error: `Groq's speech-to-text did not answer (${err.message}).` };
+      throw err;
+    });
   };
 
   const first = await whisper();
@@ -5741,8 +5749,39 @@ async function describeLlmHttpError(resp: globalThis.Response): Promise<string> 
   return `HTTP ${resp.status}${detail ? `: ${detail}` : ""}`;
 }
 
+// A direct model call (the query writer, the verifier, the visual notes, a transcription: any
+// call outside the cascade's tiers) under our own per-call timer (see server/callTimeout.ts).
+// When its limit passes the call is aborted and logged with the limit and the time it took, the
+// model is cooled down as the cascade cools a model that timed out (when the call was given its
+// full limit, or at least 15 s of it), and the CallTimeoutError goes to the caller.
+async function timedModelCall<T>(
+  label: string,
+  provider: "gemini" | "groq" | "openrouter",
+  model: string,
+  numKeys: number,
+  limitMs: number,
+  fullLimitMs: number,
+  call: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  try {
+    return await withCallTimeout(limitMs, call);
+  } catch (err) {
+    if (err instanceof CallTimeoutError) {
+      const realChance = limitMs >= Math.min(fullLimitMs, 15_000);
+      const policy = provider === "gemini"
+        ? { maxMs: MODEL_OVERLOAD_COOLDOWN_MS, overload: { firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS } }
+        : { maxMs: MODEL_OVERLOAD_COOLDOWN_MS };
+      const cooled = realChance && numKeys > 0 ? cooldowns.coolAfterFailure(provider, model, numKeys, "timeout", "a timeout", policy) : null;
+      console.warn(`[${label}] ${model}: ${err.message}${cooled ? `; cooling ${model} down on all ${numKeys} key(s) for ${Math.round(cooled.ms / 1000)}s` : ""}.`);
+    }
+    throw err;
+  }
+}
+
 // Short summary of a thrown LLM call error (timeout, network failure, SDK ApiError)
 function describeLlmError(err: any, timeoutMs: number): string {
+  // Our own timer ended it (see server/callTimeout.ts): the limit and the time it took
+  if (err instanceof CallTimeoutError) return err.message;
   if (err?.name === "TimeoutError" || err?.name === "AbortError") {
     return `timed out after ${(timeoutMs / 1000).toFixed(1)}s`;
   }
@@ -5784,45 +5823,8 @@ const GEMINI_TIMEOUT_COOLDOWN_MS = envMs("GEMINI_TIMEOUT_COOLDOWN_MS", 10 * 60_0
 const cooldowns = createCooldowns();
 const setCooldown = cooldowns.set;
 const activeCooldown = cooldowns.active;
-
-// Result of one model call, reduced to what the cascade needs to decide its next step
-type AttemptOutcome =
-  | { kind: "ok"; parsed: any; note?: string; meta?: any }
-  // `cooldown`, when set, is how long to skip the model after a 429, decided by the tier
-  | { kind: "http"; status: number; detail: string; retryAfterMs?: number | null; cooldown?: { ms: number; why: string } }
-  | { kind: "bad_json"; detail: string }
-  // The answer stopped before its JSON was complete (the output token cap was reached)
-  | { kind: "truncated"; detail: string }
-  | { kind: "timeout"; detail: string }
-  | { kind: "network"; detail: string };
-
-interface TierSpec<M> {
-  label: string;
-  provider: string;
-  // Tried in this order; each model is tried on every key before the next model
-  models: M[];
-  modelId: (model: M) => string;
-  keys: string[];
-  // The tier's per-call timeout, before the request budget caps it
-  callTimeoutMs: number;
-  // Time available for one call; zero or less means the tier is out of time
-  // Time the next call of this model may take; a tier can give its models different shares
-  timeLeft: (model: M) => number;
-  // When set, a call is made only with at least this much time available (Gemini refuses a
-  // deadline under 10 s); with less, the tier stops as out of time
-  callFits?: (timeLeftMs: number) => boolean;
-  // Cooldown after a 429 that carries no retry delay
-  rateLimitCooldownMs: number;
-  // How this tier treats an overloaded model. When set, a 5xx is retried once after
-  // retryDelayMs, and the cooldown that follows a failed retry starts at firstCooldownMs and
-  // doubles each time; a timeout cools the model for timeoutCooldownMs when that is set, else
-  // as a 5xx does. When not set, nothing is retried and every overload cooldown is
-  // MODEL_OVERLOAD_COOLDOWN_MS.
-  overload?: { retryDelayMs: number; firstCooldownMs: number; timeoutCooldownMs?: number };
-  // `shorter` is true once an answer in this tier was cut off: the tier then asks for a
-  // shorter answer. Only a tier that can return "truncated" needs to read it.
-  attempt: (model: M, key: string, timeoutMs: number, shorter: boolean) => Promise<AttemptOutcome>;
-}
+// Runs a tier of the cascade with these cooldowns (see server/tierRunner.ts)
+const runTier = createTierRunner({ cooldowns, overloadCooldownMs: MODEL_OVERLOAD_COOLDOWN_MS });
 
 // What the report shows when the Know more call fails
 const KNOW_MORE_FAILED = "Background points couldn't be loaded right now.";
@@ -5853,7 +5855,7 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
     callFits: geminiCallFits,
     rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
     overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },
-    attempt: async (model, key, timeoutMs) => {
+    attempt: async (model, key, timeoutMs, _shorter, signal) => {
       try {
         const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
         const response = await ai.models.generateContent({
@@ -5865,6 +5867,7 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
             maxOutputTokens: KNOW_MORE_MAX_OUTPUT_TOKENS,
             responseMimeType: "application/json",
             responseJsonSchema: KNOW_MORE_SCHEMA,
+            abortSignal: signal,
           },
         });
         const text = response.text || "";
@@ -5972,182 +5975,6 @@ const REJECTED_ANSWER_LOG_CHARS = 4_000;
 function logRejectedAnswer(label: string, model: string, text: string) {
   const flat = text.replace(/\s+/g, " ").trim();
   console.info(`[Cascade] ${label} | ${model} | rejected answer (${flat.length} chars): ${flat ? clipText(flat, REJECTED_ANSWER_LOG_CHARS) : "(empty)"}`);
-}
-
-/**
- * Runs one provider tier, model first: each model is tried on every key before the next
- * model. Each provider has one key (see AccountKeyPool), so in practice each model is tried
- * on that key, and wherever the list below says "the next key", the tier moves to the next
- * model. Every failure is routed by what it says about the key or the model:
- *   429            this key is out of quota for this model: cool that pair down, try the next key
- *   401 / 402 / 403  the key is bad: skip it for every model in this request
- *   5xx / timeout  the model is overloaded: cool it down on all keys, go to the next model.
- *                  A tier with `overload` set first retries a 5xx other than 504 once, on the
- *                  next usable key (the same key when there is no other), and cools the model
- *                  down only if that fails too. A 504 or a timeout is never retried: the call
- *                  already used its whole time, so the model goes on the cooldown ladder and
- *                  the next model is tried.
- *   404, or a 400 about the model: the model is unavailable: go to the next model
- *   200 with an answer that was cut off: retry the same model once, asking for a shorter
- *                  answer, on the next usable key (a provider can limit output tokens per
- *                  minute and key). Every later attempt in the tier asks for the shorter
- *                  answer too; a second cut-off answer goes to the next model.
- *   200 without usable JSON, or any other rejection of the request: go to the next model
- * One line is logged per attempt with the status and what happens next.
- */
-async function runTier<M>(spec: TierSpec<M>): Promise<{ model: M; keyIdx: number; parsed: any; meta?: any } | null> {
-  const rejectedKeys = new Set<number>();
-  const numKeys = spec.keys.length;
-  // Set by the first cut-off answer, for the rest of the tier
-  let shorter = false;
-
-  for (let m = 0; m < spec.models.length; m++) {
-    const model = spec.models[m];
-    const id = spec.modelId(model);
-    const nextModel = m < spec.models.length - 1 ? `next model (${spec.modelId(spec.models[m + 1])})` : "no models left in this tier";
-    // A 5xx is retried at most once per model in a request
-    let retriedAfter5xx = false;
-
-    keys: for (let k = 0; k < numKeys; k++) {
-      const nextKey = k < numKeys - 1 ? `same model on key #${k + 2}` : `no keys left for this model; ${nextModel}`;
-      const log = (status: string, next: string) =>
-        console.info(`[Cascade] ${spec.label} | ${id} | key #${k + 1} | ${status} | ${next}`);
-
-      if (rejectedKeys.has(k)) {
-        log("skipped: key was rejected earlier in this request", nextKey);
-        continue;
-      }
-      const cooldown = activeCooldown(spec.provider, id, k);
-      if (cooldown) {
-        log(`skipped: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`, nextKey);
-        continue;
-      }
-      const timeoutMs = spec.timeLeft(model);
-      // A later model may have a larger share of the time (see geminiModelDeadline)
-      const laterMayFit = spec.models.slice(m + 1).some((later) => {
-        const left = spec.timeLeft(later);
-        return left > 0 && (!spec.callFits || spec.callFits(left));
-      });
-      if (timeoutMs <= 0) {
-        log("not tried: out of time", laterMayFit ? nextModel : "leaving this tier");
-        if (laterMayFit) break keys;
-        return null;
-      }
-      if (spec.callFits && !spec.callFits(timeoutMs)) {
-        log(`not tried: only ${(timeoutMs / 1000).toFixed(1)}s of the budget left, less than a call to this provider needs`, laterMayFit ? nextModel : "leaving this tier");
-        if (laterMayFit) break keys;
-        return null;
-      }
-
-      const outcome = await spec.attempt(model, spec.keys[k], timeoutMs, shorter);
-      // A key that is already cooling down for longer (a 429 with a long retry delay) keeps that
-      // cooldown, so it is not tried again as soon as this one ends (see server/cooldowns.ts)
-      const coolAllKeys = (reason: string, kind: "overload" | "timeout" = "overload") => {
-        const { ms, inARow } = cooldowns.coolAfterFailure(spec.provider, id, numKeys, kind, reason, { maxMs: MODEL_OVERLOAD_COOLDOWN_MS, overload: spec.overload });
-        const step = spec.overload ? ` (cooldown ${inARow} in a row for this model)` : "";
-        return `cooling ${id} down on all ${numKeys} key(s) for ${Math.round(ms / 1000)}s after ${reason}${step}`;
-      };
-
-      switch (outcome.kind) {
-        case "ok":
-          cooldowns.answered(spec.provider, id);
-          log(`200 OK${outcome.note ? ` ${outcome.note}` : ""}`, "answered");
-          return { model, keyIdx: k, parsed: outcome.parsed, meta: outcome.meta };
-
-        case "bad_json":
-          log(`200 but ${outcome.detail}`, nextModel);
-          break keys;
-
-        case "truncated": {
-          if (shorter) {
-            log(`cut off again, with the shorter output spec: ${outcome.detail}`, nextModel);
-            break keys;
-          }
-          shorter = true;
-          // The next key that can be used, wrapping round; this key again when there is no other
-          let retryKey = k;
-          for (let step = 1; step < numKeys; step++) {
-            const i = (k + step) % numKeys;
-            if (!rejectedKeys.has(i) && !activeCooldown(spec.provider, id, i)) {
-              retryKey = i;
-              break;
-            }
-          }
-          log(`cut off: ${outcome.detail}`, `retrying ${id} once with the shorter output spec on ${retryKey === k ? "the same key (no other key is usable)" : `key #${retryKey + 1}`}`);
-          k = retryKey - 1;
-          continue;
-        }
-
-        case "timeout": {
-          // A call that only timed out because the request's budget was nearly spent says
-          // nothing about the model, so only a call given a real chance counts as overload
-          const hitTierLimit = timeoutMs >= spec.callTimeoutMs;
-          const hadRealChance = timeoutMs >= Math.min(spec.callTimeoutMs, 15_000);
-          const action = hadRealChance ? `${coolAllKeys("a timeout", "timeout")}; ` : "";
-          log(
-            `TIMEOUT: ${outcome.detail} (${
-              hitTierLimit
-                ? `the ${spec.callTimeoutMs / 1000}s per-call limit for this tier`
-                : `cut short: only ${(timeoutMs / 1000).toFixed(1)}s of the request budget was left`
-            })`,
-            `${action}${nextModel}`
-          );
-          break keys;
-        }
-
-        case "network":
-          log(`network error: ${outcome.detail}`, nextModel);
-          break keys;
-
-        case "http": {
-          const { status, detail } = outcome;
-          if (status === 429) {
-            const fromApi = typeof outcome.retryAfterMs === "number" && outcome.retryAfterMs > 0;
-            const ms = outcome.cooldown
-              ? outcome.cooldown.ms
-              : Math.min(24 * 60 * 60_000, Math.max(1000, fromApi ? outcome.retryAfterMs! : spec.rateLimitCooldownMs));
-            const why = outcome.cooldown ? outcome.cooldown.why : fromApi ? "retry delay from the API" : "default";
-            setCooldown(spec.provider, id, k, ms, "HTTP 429");
-            log(detail, `cooling this model on this key for ${Math.round(ms / 1000)}s (${why}); ${nextKey}`);
-            continue;
-          }
-          if (status === 401 || status === 402 || status === 403) {
-            rejectedKeys.add(k);
-            log(detail, `key rejected: skipping key #${k + 1} for every model in this request; ${nextKey}`);
-            continue;
-          }
-          if (status >= 500 || status === 408) {
-            // One more try on the next key that is usable, or on this key when no other is.
-            // Skipped for a 504 (a gateway timeout: the call already used its time), and when
-            // the tier has no time left for the wait and a call after it.
-            if (spec.overload && status >= 500 && status !== 504 && !retriedAfter5xx && spec.timeLeft(model) > spec.overload.retryDelayMs) {
-              retriedAfter5xx = true;
-              let retryKey = k;
-              for (let i = k + 1; i < numKeys; i++) {
-                if (!rejectedKeys.has(i) && !activeCooldown(spec.provider, id, i)) {
-                  retryKey = i;
-                  break;
-                }
-              }
-              log(detail, `retrying ${id} once in ${spec.overload.retryDelayMs / 1000}s on ${retryKey === k ? "the same key" : `key #${retryKey + 1}`}`);
-              await new Promise((resolve) => setTimeout(resolve, spec.overload!.retryDelayMs));
-              k = retryKey - 1;
-              continue;
-            }
-            log(detail, `${coolAllKeys(`HTTP ${status}`)}; ${nextModel}`);
-            break keys;
-          }
-          if (status === 404 || (status === 400 && /model/i.test(detail))) {
-            log(detail, `model unavailable: skipping it on all keys; ${nextModel}`);
-            break keys;
-          }
-          log(detail, `request rejected; ${nextModel}`);
-          break keys;
-        }
-      }
-    }
-  }
-  return null;
 }
 
 // How much retrieved evidence goes into a prompt
@@ -6390,49 +6217,53 @@ async function askQuickModelLive(
       who = `Groq (${groqModel})`;
       const estimated = estimateTokens(instruction + input);
       console.info(`[Groq] Call to ${groqModel}: ~${estimated} prompt tokens estimated + ${options.maxTokens} output = ~${estimated + options.maxTokens} (limit ${GROQ_TPM_LIMIT} tokens/min).`);
-      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${groqPool.keys[groqKey]}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: groqModel,
-          messages: [
-            { role: "system", content: instruction },
-            { role: "user", content: input },
-          ],
-          temperature: 0,
-          // Groq samples "deterministically" on a best-effort basis when a seed is set
-          ...(options.seed !== undefined ? { seed: options.seed } : {}),
-          max_completion_tokens: options.maxTokens,
-          ...(options.json ? { response_format: { type: "json_object" } } : {}),
-          ...groqReasoningParams(groqModel),
-        }),
-        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
+      return await timedModelCall("Quick model", "groq", groqModel, groqPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+        const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${groqPool.keys[groqKey]}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: groqModel,
+            messages: [
+              { role: "system", content: instruction },
+              { role: "user", content: input },
+            ],
+            temperature: 0,
+            // Groq samples "deterministically" on a best-effort basis when a seed is set
+            ...(options.seed !== undefined ? { seed: options.seed } : {}),
+            max_completion_tokens: options.maxTokens,
+            ...(options.json ? { response_format: { type: "json_object" } } : {}),
+            ...groqReasoningParams(groqModel),
+          }),
+          signal,
+        });
+        if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
+        const body = await resp.json();
+        const usage = body.usage || {};
+        return {
+          who: who as string,
+          text: body.choices?.[0]?.message?.content || "",
+          detail: `finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}", ${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens`,
+        };
       });
-      if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
-      const body = await resp.json();
-      const usage = body.usage || {};
-      return {
-        who,
-        text: body.choices?.[0]?.message?.content || "",
-        detail: `finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}", ${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens`,
-      };
     }
     if (geminiKey !== -1) {
       who = `Gemini (${geminiModel})`;
       // Gemini is given its minimum deadline; a shorter wait of ours is ended here by the abort signal
-      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
-      const response = await ai.models.generateContent({
-        model: geminiModel,
-        contents: [input],
-        config: {
-          systemInstruction: instruction,
-          temperature: 0,
-          ...(options.seed !== undefined ? { seed: options.seed } : {}),
-          ...(options.json ? { responseMimeType: "application/json" } : {}),
-          abortSignal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
-        },
+      return await timedModelCall("Quick model", "gemini", geminiModel, geminiPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+        const ai = new GoogleGenAI({ apiKey: geminiPool.keys[geminiKey], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
+        const response = await ai.models.generateContent({
+          model: geminiModel,
+          contents: [input],
+          config: {
+            systemInstruction: instruction,
+            temperature: 0,
+            ...(options.seed !== undefined ? { seed: options.seed } : {}),
+            ...(options.json ? { responseMimeType: "application/json" } : {}),
+            abortSignal: signal,
+          },
+        });
+        return { who: who as string, text: response.text || "" };
       });
-      return { who, text: response.text || "" };
     }
     return { who: null, error: "no Groq or Gemini lite key is available for it" };
   } catch (err: any) {
@@ -6486,42 +6317,47 @@ async function verifyCheckedClaims(
     if (timeoutMs < 2_000) return failed("the request's time budget is used up", who);
     const keyIdx = Math.max(0, usableKey(model));
     try {
-      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: VERIFY_INSTRUCTION },
-            { role: "user", content: built.input },
-          ],
-          temperature: 0,
-          max_completion_tokens: VERIFY_OUTPUT_MAX_TOKENS,
-          response_format: { type: "json_object" },
-          ...groqReasoningParams(model),
-        }),
-        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
+      // One call under our own timer (see timedModelCall): its answer, or a wait before one more try
+      const step = await timedModelCall("Backup check", "groq", model, groqPool.keys.length, timeoutMs, BACKUP_VERIFY_TIMEOUT_MS, async (signal) => {
+        const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: "system", content: VERIFY_INSTRUCTION },
+              { role: "user", content: built.input },
+            ],
+            temperature: 0,
+            max_completion_tokens: VERIFY_OUTPUT_MAX_TOKENS,
+            response_format: { type: "json_object" },
+            ...groqReasoningParams(model),
+          }),
+          signal,
+        });
+        if (resp.status === 429) {
+          const detail = await describeLlmHttpError(resp);
+          const resetMs = groqResetMs(resp.headers, detail);
+          setCooldown("groq", model, keyIdx, Math.max(1000, resetMs ?? RATE_LIMIT_COOLDOWN_MS), "HTTP 429");
+          const wait = attempt === 1 ? groqRetryWait([{ model, waitMs: resetMs }], { maxWaitMs: GROQ_RETRY_MAX_WAIT_MS, budgetLeftMs: deadlineAt - Date.now(), minCallMs: 5_000 }) : null;
+          if (wait === null) return { done: failed(detail, who) };
+          return { retryAfterMs: wait };
+        }
+        if (resp.status !== 200) return { done: failed(await describeLlmHttpError(resp), who) };
+        const body = await resp.json();
+        const usage = body.usage || {};
+        const content = String(body.choices?.[0]?.message?.content ?? "");
+        const usageNote = `${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"`;
+        if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) return { done: failed(`its answer was cut off at ${VERIFY_OUTPUT_MAX_TOKENS} output tokens (${usageNote})`, who) };
+        const parts = readVerifyAnswer(content);
+        if (!parts) return { done: failed(`its answer was not the JSON asked for (${usageNote})`, who) };
+        console.info(`[Backup check] ${who} answered: ${parts.length} part(s) (${usageNote}).`);
+        return { done: { outcome: { kind: "answered" as const, who }, parts } };
       });
-      if (resp.status === 429) {
-        const detail = await describeLlmHttpError(resp);
-        const resetMs = groqResetMs(resp.headers, detail);
-        setCooldown("groq", model, keyIdx, Math.max(1000, resetMs ?? RATE_LIMIT_COOLDOWN_MS), "HTTP 429");
-        const wait = attempt === 1 ? groqRetryWait([{ model, waitMs: resetMs }], { maxWaitMs: GROQ_RETRY_MAX_WAIT_MS, budgetLeftMs: deadlineAt - Date.now(), minCallMs: 5_000 }) : null;
-        if (wait === null) return failed(detail, who);
-        console.warn(`[Backup check] ${who} answered 429; waiting ${(wait / 1000).toFixed(1)}s for its reset, then trying once more.`);
-        await new Promise((resolve) => setTimeout(resolve, wait + 250));
-        continue;
-      }
-      if (resp.status !== 200) return failed(await describeLlmHttpError(resp), who);
-      const body = await resp.json();
-      const usage = body.usage || {};
-      const content = String(body.choices?.[0]?.message?.content ?? "");
-      const usageNote = `${usage.prompt_tokens ?? "?"} prompt + ${usage.completion_tokens ?? "?"} output tokens, finish_reason "${body.choices?.[0]?.finish_reason ?? "not given"}"`;
-      if (body.choices?.[0]?.finish_reason === "length" || jsonEndsEarly(content)) return failed(`its answer was cut off at ${VERIFY_OUTPUT_MAX_TOKENS} output tokens (${usageNote})`, who);
-      const parts = readVerifyAnswer(content);
-      if (!parts) return failed(`its answer was not the JSON asked for (${usageNote})`, who);
-      console.info(`[Backup check] ${who} answered: ${parts.length} part(s) (${usageNote}).`);
-      return { outcome: { kind: "answered", who }, parts };
+      if ("done" in step) return step.done;
+      console.warn(`[Backup check] ${who} answered 429; waiting ${(step.retryAfterMs / 1000).toFixed(1)}s for its reset, then trying once more.`);
+      await new Promise((resolve) => setTimeout(resolve, step.retryAfterMs + 250));
+      continue;
     } catch (err: any) {
       return failed(describeLlmError(err, timeoutMs), who);
     }
@@ -6966,35 +6802,37 @@ async function writeVisualNotesWithGroq(
   ]);
   content.push({ type: "text", text: ask });
   try {
-    const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: GROQ_VISION_MODEL,
-        messages: [
-          { role: "system", content: instruction },
-          { role: "user", content },
-        ],
-        temperature: 0,
-        max_completion_tokens: outputRoom,
-        response_format: { type: "json_object" },
-        ...groqReasoningParams(GROQ_VISION_MODEL),
-      }),
-      signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
-    });
-    notes.seconds = Number(secondsSince(startedAt));
-    if (resp.status !== 200) {
-      if (resp.status === 429) setCooldown("groq", GROQ_VISION_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
-      notes.error = await describeLlmHttpError(resp);
+    return await timedModelCall("Visual notes", "groq", GROQ_VISION_MODEL, groqPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${groqPool.keys[keyIdx]}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: GROQ_VISION_MODEL,
+          messages: [
+            { role: "system", content: instruction },
+            { role: "user", content },
+          ],
+          temperature: 0,
+          max_completion_tokens: outputRoom,
+          response_format: { type: "json_object" },
+          ...groqReasoningParams(GROQ_VISION_MODEL),
+        }),
+        signal,
+      });
+      notes.seconds = Number(secondsSince(startedAt));
+      if (resp.status !== 200) {
+        if (resp.status === 429) setCooldown("groq", GROQ_VISION_MODEL, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
+        notes.error = await describeLlmHttpError(resp);
+        return notes;
+      }
+      const body = await resp.json();
+      const usage = body.usage || {};
+      if (typeof usage.prompt_tokens === "number") {
+        notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
+      }
+      readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds);
       return notes;
-    }
-    const body = await resp.json();
-    const usage = body.usage || {};
-    if (typeof usage.prompt_tokens === "number") {
-      notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
-    }
-    readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds);
-    return notes;
+    });
   } catch (err: any) {
     notes.seconds = Number(secondsSince(startedAt));
     notes.error = describeLlmError(err, timeoutMs);
@@ -7021,30 +6859,33 @@ async function writeVisualNotesWithGemini(
   const startedAt = Date.now();
   const timeoutMs = visualNotesTimeoutMs(media, claimFrameIds);
   try {
-    const contents: any[] = [];
-    for (const image of images) {
-      contents.push(image.label);
-      contents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
-    }
-    contents.push("List what is visible in the images above, as instructed.");
-    const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
-    const response = await ai.models.generateContent({
-      model: VISUAL_NOTES_MODEL,
-      contents,
-      config: {
-        systemInstruction: visualNotesInstruction(media, claimFrameIds),
-        temperature: 0,
-        responseMimeType: "application/json",
-      },
+    return await timedModelCall("Visual notes", "gemini", VISUAL_NOTES_MODEL, geminiPool.keys.length, timeoutMs, timeoutMs, async (signal) => {
+      const contents: any[] = [];
+      for (const image of images) {
+        contents.push(image.label);
+        contents.push({ inlineData: { mimeType: image.mime, data: image.buffer.toString("base64") } });
+      }
+      contents.push("List what is visible in the images above, as instructed.");
+      const ai = new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
+      const response = await ai.models.generateContent({
+        model: VISUAL_NOTES_MODEL,
+        contents,
+        config: {
+          systemInstruction: visualNotesInstruction(media, claimFrameIds),
+          temperature: 0,
+          responseMimeType: "application/json",
+          abortSignal: signal,
+        },
+      });
+      notes.seconds = Number(secondsSince(startedAt));
+      const usage: any = response.usageMetadata ?? {};
+      const count = (n: unknown) => (typeof n === "number" ? n : null);
+      if (typeof usage.promptTokenCount === "number") {
+        notes.tokens = { prompt: count(usage.promptTokenCount), output: count(usage.candidatesTokenCount), thinking: count(usage.thoughtsTokenCount) };
+      }
+      readNotesAnswer(notes, response.text || "", claimFrameIds);
+      return notes;
     });
-    notes.seconds = Number(secondsSince(startedAt));
-    const usage: any = response.usageMetadata ?? {};
-    const count = (n: unknown) => (typeof n === "number" ? n : null);
-    if (typeof usage.promptTokenCount === "number") {
-      notes.tokens = { prompt: count(usage.promptTokenCount), output: count(usage.candidatesTokenCount), thinking: count(usage.thoughtsTokenCount) };
-    }
-    readNotesAnswer(notes, response.text || "", claimFrameIds);
-    return notes;
   } catch (err: any) {
     notes.seconds = Number(secondsSince(startedAt));
     notes.error = describeLlmError(err, timeoutMs);
@@ -7084,45 +6925,50 @@ async function writeVisualNotesWithOpenRouter(
     last = notes;
     const calledAt = Date.now();
     try {
-      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openrouterPool.keys[keyIdx]}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": "http://localhost:3000",
-          "X-Title": "Truth Weaver OSINT",
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: visualNotesInstruction(media, claimFrameIds) },
-            { role: "user", content },
-          ],
-          temperature: 0,
-          response_format: { type: "json_object" },
-          max_tokens: media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
-        }),
-        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
+      // One call under our own timer (see timedModelCall): the notes, or null to try the next model
+      const answered = await timedModelCall("Visual notes", "openrouter", model, openrouterPool.keys.length, timeoutMs, visualNotesTimeoutMs(media, claimFrameIds), async (signal) => {
+        const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openrouterPool.keys[keyIdx]}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": "http://localhost:3000",
+            "X-Title": "Truth Weaver OSINT",
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: "system", content: visualNotesInstruction(media, claimFrameIds) },
+              { role: "user", content },
+            ],
+            temperature: 0,
+            response_format: { type: "json_object" },
+            max_tokens: media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
+          }),
+          signal,
+        });
+        notes.seconds = Number(secondsSince(calledAt));
+        if (resp.status !== 200) {
+          const detail = await describeLlmHttpError(resp);
+          if (resp.status === 429) setCooldown("openrouter", model, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
+          failures.push(`${model}: ${detail}`);
+          return null;
+        }
+        const body = await resp.json();
+        // OpenRouter can report an upstream provider failure inside a 200 response
+        if (body?.error) {
+          failures.push(`${model}: HTTP ${Number(body.error.code) || 502}: ${clipText(body.error.message ?? "upstream error", 200)}`);
+          return null;
+        }
+        const usage = body.usage || {};
+        if (typeof usage.prompt_tokens === "number") {
+          notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
+        }
+        if (readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds)) return notes;
+        failures.push(notes.error ?? `${model}: no usable answer`);
+        return null;
       });
-      notes.seconds = Number(secondsSince(calledAt));
-      if (resp.status !== 200) {
-        const detail = await describeLlmHttpError(resp);
-        if (resp.status === 429) setCooldown("openrouter", model, keyIdx, retryAfterHeaderMs(resp) ?? RATE_LIMIT_COOLDOWN_MS, "HTTP 429 on the visual notes");
-        failures.push(`${model}: ${detail}`);
-        continue;
-      }
-      const body = await resp.json();
-      // OpenRouter can report an upstream provider failure inside a 200 response
-      if (body?.error) {
-        failures.push(`${model}: HTTP ${Number(body.error.code) || 502}: ${clipText(body.error.message ?? "upstream error", 200)}`);
-        continue;
-      }
-      const usage = body.usage || {};
-      if (typeof usage.prompt_tokens === "number") {
-        notes.tokens = { prompt: usage.prompt_tokens, output: typeof usage.completion_tokens === "number" ? usage.completion_tokens : null, thinking: null };
-      }
-      if (readNotesAnswer(notes, String(body.choices?.[0]?.message?.content ?? ""), claimFrameIds)) return notes;
-      failures.push(notes.error ?? `${model}: no usable answer`);
+      if (answered) return answered;
     } catch (err: any) {
       notes.seconds = Number(secondsSince(calledAt));
       failures.push(`${model}: ${describeLlmError(err, timeoutMs)}`);
@@ -9130,7 +8976,7 @@ async function verifyClaimCascade(
       callFits: geminiCallFits,
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },
-      attempt: async (model, key, timeoutMs) => {
+      attempt: async (model, key, timeoutMs, _shorter, signal) => {
         const withSchema = GEMINI_JSON_SCHEMA_MODELS.includes(model);
         try {
           const ai = new GoogleGenAI({ apiKey: key, httpOptions: { timeout: geminiDeadlineMs(timeoutMs) } });
@@ -9143,7 +8989,8 @@ async function verifyClaimCascade(
               responseMimeType: "application/json",
               ...(withSchema ? { responseJsonSchema: GEMINI_ANSWER_SCHEMA } : {}),
               // Ends the call when the check's overall deadline passes (see server/checkDeadline.ts)
-              ...(checkSignal() ? { abortSignal: checkSignal() } : {}),
+              // Aborted by the runner's own timer at the call's limit, or at the check's deadline
+              abortSignal: signal,
             },
           });
           const text = response.text || "";
@@ -9264,7 +9111,7 @@ async function verifyClaimCascade(
       callTimeoutMs: GROQ_CALL_TIMEOUT_MS,
       timeLeft: () => callTimeout(GROQ_CALL_TIMEOUT_MS),
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
-      attempt: async (model, key, timeoutMs, shorter) => {
+      attempt: async (model, key, timeoutMs, shorter, signal) => {
         try {
           // After a cut-off answer: the same evidence, with the shorter output spec added
           const prompt = shorter ? buildUserPrompt("none", groqEvidence, { hindiTakeawayOnly: true, shorter: true, contentLimits: CHECKED_CONTENT_LIMITS_BACKUP }) : groqPrompt;
@@ -9291,7 +9138,7 @@ async function verifyClaimCascade(
               max_completion_tokens: maxCompletion,
               ...groqReasoningParams(model),
             }),
-            signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
+            signal,
           });
 
           if (resp.status !== 200) {
@@ -9402,7 +9249,7 @@ async function verifyClaimCascade(
       callTimeoutMs: OPENROUTER_CALL_TIMEOUT_MS,
       timeLeft: () => callTimeout(OPENROUTER_CALL_TIMEOUT_MS),
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
-      attempt: async (model, key, timeoutMs) => {
+      attempt: async (model, key, timeoutMs, _shorter, signal) => {
         const mediaInput = openrouterInput(model.vision);
         const prompt = buildUserPrompt(mediaInput, DEFAULT_EVIDENCE_LIMITS, { contentLimits: CHECKED_CONTENT_LIMITS_BACKUP });
         // Support multimodal image verification in OpenRouter
@@ -9438,7 +9285,7 @@ async function verifyClaimCascade(
               // and answers 402 when the key's credit does not cover that
               max_tokens: OPENROUTER_MAX_OUTPUT_TOKENS,
             }),
-            signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
+            signal,
           });
 
           if (resp.status !== 200) {
