@@ -19,6 +19,7 @@ import { screenFigureConflict } from "./server/indianNumbers";
 import { CLAIM_FRAME_THUMBNAIL_WIDTH, capResponseMedia, jpegDataUrl, makeThumbnail, responseBytes, uploadedMediaPreview, RESPONSE_MAX_BYTES, withThumbnailPreview } from "./server/responseMedia";
 import { INSTAGRAM_NOTICE, INSTAGRAM_PHONE_STEPS, firstInstagramUrl, isInstagramUrl, withoutInstagramUrls } from "./src/lib/instagram";
 import { safeFetch, BlockedUrlError } from "./server/safeFetch";
+import { CHECK_TOO_LONG_MESSAGE, CheckTooLongError, checkAborted, checkDeadlineMs, checkSignal, runWithCheckDeadline, withCheckSignal } from "./server/checkDeadline";
 import {
   atomicConsistency,
   attributionTied,
@@ -1415,7 +1416,7 @@ async function runTavilySearchLive(
             : {}),
           ...(includeDomains ? { include_domains: includeDomains } : {}),
         }),
-        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
+        signal: withCheckSignal(AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel])),
       });
 
       if (resp.status === 200) {
@@ -1518,7 +1519,7 @@ async function runSerpApiSearchLive(
       url.searchParams.set("num", String(maxResults));
 
       const resp = await fetch(url.toString(), {
-        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel]),
+        signal: withCheckSignal(AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel])),
       });
       if (resp.status === 200) {
         const data = await resp.json();
@@ -5721,6 +5722,8 @@ const OPENROUTER_CALL_TIMEOUT_MS = envMs("OPENROUTER_CALL_TIMEOUT_MS", 45_000);
 const OPENROUTER_MAX_OUTPUT_TOKENS = envMs("OPENROUTER_MAX_OUTPUT_TOKENS", 4000);
 // Total time budget for one verification, measured from the start of the cascade
 const VERIFY_BUDGET_MS = envMs("VERIFY_BUDGET_MS", 120_000);
+// The overall deadline of one check, past which it answers "took too long" (see server/checkDeadline.ts)
+const CHECK_DEADLINE_MS = checkDeadlineMs(process.env.CHECK_DEADLINE_MS);
 
 // Short "HTTP <status>: <message>" summary of a failed LLM response, for logs
 async function describeLlmHttpError(resp: globalThis.Response): Promise<string> {
@@ -6403,7 +6406,7 @@ async function askQuickModelLive(
           ...(options.json ? { response_format: { type: "json_object" } } : {}),
           ...groqReasoningParams(groqModel),
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
       });
       if (resp.status !== 200) throw new Error(await describeLlmHttpError(resp));
       const body = await resp.json();
@@ -6426,7 +6429,7 @@ async function askQuickModelLive(
           temperature: 0,
           ...(options.seed !== undefined ? { seed: options.seed } : {}),
           ...(options.json ? { responseMimeType: "application/json" } : {}),
-          abortSignal: AbortSignal.timeout(timeoutMs),
+          abortSignal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
         },
       });
       return { who, text: response.text || "" };
@@ -6497,7 +6500,7 @@ async function verifyCheckedClaims(
           response_format: { type: "json_object" },
           ...groqReasoningParams(model),
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
       });
       if (resp.status === 429) {
         const detail = await describeLlmHttpError(resp);
@@ -6977,7 +6980,7 @@ async function writeVisualNotesWithGroq(
         response_format: { type: "json_object" },
         ...groqReasoningParams(GROQ_VISION_MODEL),
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
     });
     notes.seconds = Number(secondsSince(startedAt));
     if (resp.status !== 200) {
@@ -7099,7 +7102,7 @@ async function writeVisualNotesWithOpenRouter(
           response_format: { type: "json_object" },
           max_tokens: media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
       });
       notes.seconds = Number(secondsSince(calledAt));
       if (resp.status !== 200) {
@@ -8861,7 +8864,8 @@ async function verifyClaimCascade(
 
   // Every LLM call gets min(its tier's per-call timeout, time left before `until`)
   const callTimeout = (perCallMs: number, until: number = deadline) => Math.min(perCallMs, until - Date.now());
-  const budgetLeft = () => deadline - Date.now();
+  // Nothing is left once the check's overall deadline has passed (see server/checkDeadline.ts)
+  const budgetLeft = () => (checkAborted() ? 0 : deadline - Date.now());
 
   // A backup tier's Supported, Contradicted and Misleading claims, checked part by part (see
   // server/backupCheck.ts): one verify call to another backup model lists each claim's parts with
@@ -9138,6 +9142,8 @@ async function verifyClaimCascade(
               temperature: 0.1,
               responseMimeType: "application/json",
               ...(withSchema ? { responseJsonSchema: GEMINI_ANSWER_SCHEMA } : {}),
+              // Ends the call when the check's overall deadline passes (see server/checkDeadline.ts)
+              ...(checkSignal() ? { abortSignal: checkSignal() } : {}),
             },
           });
           const text = response.text || "";
@@ -9285,7 +9291,7 @@ async function verifyClaimCascade(
               max_completion_tokens: maxCompletion,
               ...groqReasoningParams(model),
             }),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
           });
 
           if (resp.status !== 200) {
@@ -9432,7 +9438,7 @@ async function verifyClaimCascade(
               // and answers 402 when the key's credit does not cover that
               max_tokens: OPENROUTER_MAX_OUTPUT_TOKENS,
             }),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: withCheckSignal(AbortSignal.timeout(timeoutMs)),
           });
 
           if (resp.status !== 200) {
@@ -9977,8 +9983,11 @@ async function startServer() {
           return swapped.response;
         };
         // Sources' preview images are fetched while the request runs and put on its sources at the end
+        // The whole check runs under its overall deadline (see server/checkDeadline.ts)
         const verify = () =>
-          withSourceImages(sourceImageDeps, () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname), (line) => console.log(line));
+          runWithCheckDeadline(CHECK_DEADLINE_MS, () =>
+            withSourceImages(sourceImageDeps, () => verifyClaimCascade(claimText, targetUrl, isMedia, req.file?.buffer, req.file?.mimetype, req.file?.originalname), (line) => console.log(line))
+          );
         // The eval runner may ask for this request's searches to be recorded to a tape, or played
         // back from one (see server/evalTape.ts); only with EVAL_TAPES_ENABLED
         const recordTo = EVAL_TAPES_ENABLED ? req.get("x-eval-record") : undefined;
@@ -10054,6 +10063,11 @@ async function startServer() {
         }
         return res.json(guardResponseSize(await send(result)));
       } catch (err: any) {
+        // The check's overall deadline passed: a message to try again, never a verdict
+        if (err instanceof CheckTooLongError) {
+          console.warn(`[Cascade] Stopped: the check's overall deadline of ${err.deadlineMs / 1000}s passed; what was still running was cancelled, and no verdict is returned.`);
+          return res.status(504).json({ detail: CHECK_TOO_LONG_MESSAGE, check_too_long: true });
+        }
         console.error("[Server Error]", err);
         const safeFallback = formatVerificationResponse(
           crypto.createHash("sha256").update(`err-${Date.now()}`).digest("hex"),
