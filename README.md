@@ -3,8 +3,8 @@
 A fact-checking workbench that rates a claim only against evidence it found for that request,
 and whose server overrules the language model when that evidence does not carry the verdict.
 
-<!-- Every number in this file names its source in a footnote. Files under eval/results are
-local evaluation output: that folder is in .gitignore, so they are not in the repository. -->
+<!-- Every number in this file names its source in a footnote. Evaluation results per item
+are in eval/RESULTS.md. -->
 
 ## What it does
 
@@ -175,7 +175,8 @@ tape, on commit 2a6b29c, with no live search calls.[^pass]
   now ends on the server's own timer ([`server/callTimeout.ts`](server/callTimeout.ts)).
 - Later that day, after a change to the same-clip rule, the 11 media items were replayed again:
   6 passed, 4 missed and 1 was an error (no model answered); none was harmful.[^media] The last
-  two commits change only call timeouts and were replayed on 10 items, which matched.[^last]
+  two commits change only call timeouts; the 18 items of the real set, replayed on them, had the
+  same outcomes as in the full pass.[^last]
 
 **What 0 harmful means.** It means no item in this set of 65, on this replay, got a verdict its
 label forbids. It does not mean the app is never wrong. The set is small and built by the same
@@ -262,10 +263,10 @@ model gave it, and the passage the model was shown.*
 [^cascade]: Model lists: `GEMINI_MODELS`, `GROQ_MODELS` and `OPENROUTER_MODELS` in [`server.ts`](server.ts). Time limits: `VERIFY_BUDGET_MS=120000` (all tiers) and `CHECK_DEADLINE_MS=145000` (the whole check) in [`.env.example`](.env.example).
 [^timematch]: `TIME_MATCH_MIN_POST_AGE_DAYS = 30` and `TIME_MATCH_WINDOW_DAYS = 30` in [`server/timeMatch.ts`](server/timeMatch.ts).
 [^set]: Counted from `items`, `set`, `input_type`, `lang` and `retired` in [`eval/claims.json`](eval/claims.json) (version 2).
-[^pass]: `eval/results/2026-12-01_17-33.json` to `eval/results/2026-12-01_19-08.json`, one file per item, each replaying the tape listed for it in `eval/results/replay-tapes-2026-12-01.json`. Counts are from each item's `result`, `engine` and `search_calls` fields. Local files, not in the repository.
-[^timeout]: `client_seconds: 595.36` in `eval/results/2026-12-01_18-35.json` (local).
-[^media]: `eval/results/2026-12-01_19-33.json` to `eval/results/2026-12-01_19-46.json` (local), on commit ed3116f.
-[^last]: Commits 82e212c and 825e13c; `eval/results/2026-12-01_20-45.json` to `eval/results/2026-12-01_20-56.json` (local) match the earlier pass on the same 10 items.
-[^harmful]: `eval/results/2026-11-22_19-30.json` (local), a `--record` run of the hard set: 23 items, 1 harmful.
+[^pass]: One row per item, with the answering model, in [`eval/RESULTS.md`](eval/RESULTS.md) ("Full pass, 1 December 2026").
+[^timeout]: [`eval/RESULTS.md`](eval/RESULTS.md), "Notes".
+[^media]: [`eval/RESULTS.md`](eval/RESULTS.md), "Media items re-run, 1 December 2026", on commit ed3116f.
+[^last]: Commits 82e212c and 825e13c; [`eval/RESULTS.md`](eval/RESULTS.md), "Real set re-run, 1 and 2 December 2026".
+[^harmful]: [`eval/RESULTS.md`](eval/RESULTS.md), "Notes".
 [^quota]: `TAVILY_PLAN_MONTHLY_CREDITS` (1000), `GROQ_TPM_LIMIT=8000` and `LENS_MONTHLY_LIMIT=100` in [`.env.example`](.env.example); Gemini's daily quotas are read from its HTTP 429 answers in [`server/geminiQuota.ts`](server/geminiQuota.ts).
 [^limits]: `VERIFY_GLOBAL_LIMIT_PER_DAY`, default 25, in [`.env.example`](.env.example).
