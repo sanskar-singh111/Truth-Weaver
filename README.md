@@ -57,6 +57,8 @@ flowchart TD
 4. **Model cascade.** Each model is tried in turn; one that answers 429, 5xx or times out is
    cooled down and the next is tried.[^cascade]
 
+   As of December 2026; model names change often.
+
    | Tier | Provider | Models, in order |
    | --- | --- | --- |
    | 1 | Google Gemini | gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash-lite |
