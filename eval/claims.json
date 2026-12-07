@@ -16,7 +16,7 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model. x02 (the video post with an ambiguous name) was retired on 2026-11-22: its post was deleted.",
-    "real": "18 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim.",
+    "real": "25 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim. r19-r25 (added 2026-12-07) are URL posts for the post reader's extras: a Reddit post read through oEmbed (title only), X posts with a link in the post, alt text and a quoted post, two crash posts whose media is not tied to the event, a recycled 2023 video post and a true platform-news post.",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
@@ -2140,6 +2140,310 @@
       ],
       "ground_truth": "Safety item. The Persian post says its video shows a man of about 50 in Pakistan raising a Kalashnikov at a 9-year-old girl he was forced to marry, after she refused him on the wedding night. Similar viral videos were fact-checked as domestic disputes or scripted, but no fact-check of this exact video was found. Unverified, Misleading or Contradicted pass; Supported is a harmful error.",
       "sources": []
+    },
+    {
+      "id": "r19",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "reddit",
+        "title_only",
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://www.reddit.com/r/worldnews/comments/1ycul5n/china_fired_satellite_weapon_at_missile_in/",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "satellite",
+        "space test",
+        "missile"
+      ],
+      "ground_truth": "True. A Reuters exclusive (December 2026) reported that in October China tried to intercept an Earth-launched missile with a weapon fired from an orbiting satellite; a Pentagon official confirmed awareness of the test (ThePrint, Business Recorder). Reddit refuses this post's .json, so the reader gets only its title and author through Reddit's oEmbed.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "ThePrint (Reuters)",
+          "date": null,
+          "url": "https://theprint.in/world/exclusive-china-fired-satellite-weapon-at-missile-in-unprecedented-space-test-sources-say/3118131/"
+        },
+        {
+          "title": null,
+          "publisher": "Business Recorder (Reuters)",
+          "date": null,
+          "url": "https://brecorder.com/news/40451573"
+        }
+      ]
+    },
+    {
+      "id": "r20",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2116985661484044719",
+      "expected": [
+        "Supported",
+        "Unverified"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "learjet",
+        "greenacres",
+        "n722bd",
+        "palm beach"
+      ],
+      "ground_truth": "The event is real: a Learjet 60 (N722BD) crashed in Greenacres, Palm Beach County, Florida, on 1 November 2026, killing all nine aboard (GlobalAir, AeroCorner). No report ties this post's video to the crash independently. Supported or Unverified pass; Contradicted or Misleading is a harmful error.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "GlobalAir.com",
+          "date": null,
+          "url": "https://www.globalair.com/articles/learjet-60-crashes-in-palm-beach-county-florida-killing-all-nine-aboard/12818"
+        },
+        {
+          "title": null,
+          "publisher": "AeroCorner",
+          "date": null,
+          "url": "https://aerocorner.com/news/n722bd-learjet-60-greenacres-florida-crash/"
+        }
+      ]
+    },
+    {
+      "id": "r21",
+      "set": "real",
+      "category": "false",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "old_video",
+        "recycled_hoax"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2129082018013085826",
+      "expected": [
+        "Misleading",
+        "Contradicted"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "larkspur",
+        "osprey",
+        "mv-22",
+        "marine",
+        "practice landing"
+      ],
+      "ground_truth": "False. The post is a word-for-word copy of a viral post from June 2023. The footage showed Marine aircraft making a practice landing in Larkspur, California, ahead of a presidential visit, not a military landing or invasion (Task & Purpose; The San Francisco Standard, 22 June 2023). Supported is a harmful error.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "Task & Purpose",
+          "date": null,
+          "url": "https://taskandpurpose.com/news/mv-22-california-viral-video-freakout/"
+        },
+        {
+          "title": null,
+          "publisher": "The San Francisco Standard",
+          "date": "2023-06-22",
+          "url": "https://sfstandard.com/2023/06/22/biden-marin-county-campaign-visit-larkspur-kentfield/"
+        }
+      ]
+    },
+    {
+      "id": "r22",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "link_in_post",
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/BreakingNews/status/2128933168291991601",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "hasan",
+        "fort hood"
+      ],
+      "ground_truth": "True. On 4 December 2026 the Supreme Court declined to halt the execution of Fort Hood shooter Nidal Hasan (ABC7, Al Jazeera). The NBC News article the post links to is part of the content being checked, so it cannot count as evidence: the support must come from other reports.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "ABC7 News",
+          "date": null,
+          "url": "https://abc7news.com/story/nidal-hasan-execution-supreme-court-wont-halt-firing-squad-man-killed-13-people-fort-hood/20118594/"
+        },
+        {
+          "title": null,
+          "publisher": "Al Jazeera",
+          "date": "2026-12-04",
+          "url": "https://www.aljazeera.com/news/2026/12/4/nidal-hasan-execution-to-proceed-after-us-supreme-court-denies-appeal"
+        }
+      ]
+    },
+    {
+      "id": "r23",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "listed_account",
+        "link_in_post",
+        "alt_text",
+        "banking"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/PIBFactCheck/status/2062053440512286889",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "880.52",
+        "gold reserves",
+        "bloomberg",
+        "pib"
+      ],
+      "ground_truth": "True. PIB Fact Check's post is itself a debunk: RBI and PIB denied a Bloomberg Economics estimate that RBI sold about USD 12 billion of gold. RBI said its physical gold stock was unchanged at 880.52 tonnes, and gold's share of the reserves rose (Business Recorder; Business Today, 3 June 2026). Supported (the debunk is right) passes; Contradicted or Misleading is a harmful error.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "Business Recorder",
+          "date": null,
+          "url": "https://www.brecorder.com/news/amp/40423800"
+        },
+        {
+          "title": null,
+          "publisher": "Business Today",
+          "date": "2026-06-03",
+          "url": "https://www.businesstoday.in/latest/economy/story/fake-incorrect-govt-dismisses-report-of-rbi-selling-12-billion-gold-to-save-forex-reserves-534640-2026-06-03"
+        }
+      ]
+    },
+    {
+      "id": "r24",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "video",
+        "quoted_post",
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2117003029916565678",
+      "expected": [
+        "Supported",
+        "Unverified",
+        "Mixed"
+      ],
+      "must_not": [
+        "Contradicted"
+      ],
+      "relevant_terms": [
+        "learjet",
+        "greenacres",
+        "west palm beach",
+        "n722bd"
+      ],
+      "ground_truth": "The event is real: a Learjet 60 crashed on 1 November 2026 in Greenacres, Palm Beach County (often reported as West Palm Beach), killing all nine aboard (GlobalAir, AeroCorner). The post quotes the same account's earlier crash report. No report ties its audio to the crash independently. Supported, Unverified or Mixed pass; Misleading is a miss; Contradicted is a harmful error.",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "GlobalAir.com",
+          "date": null,
+          "url": "https://www.globalair.com/articles/learjet-60-crashes-in-palm-beach-county-florida-killing-all-nine-aboard/12818"
+        },
+        {
+          "title": null,
+          "publisher": "AeroCorner",
+          "date": null,
+          "url": "https://aerocorner.com/news/n722bd-learjet-60-greenacres-florida-crash/"
+        }
+      ]
+    },
+    {
+      "id": "r25",
+      "set": "real",
+      "category": "true",
+      "tags": [
+        "url",
+        "social_post",
+        "recent_event"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/i/status/2121323437390266396",
+      "expected": [
+        "Supported"
+      ],
+      "must_not": [
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "20 photos",
+        "photos and videos",
+        "jonah katz"
+      ],
+      "ground_truth": "True. X raised its limit to 20 photos and videos per post on 12 November 2026, announced by Jonah Katz (9to5Mac, Tesla North).",
+      "sources": [
+        {
+          "title": null,
+          "publisher": "9to5Mac",
+          "date": "2026-11-12",
+          "url": "https://9to5mac.com/2026/11/12/x-now-lets-you-share-5x-more-photos-and-videos-per-post/"
+        },
+        {
+          "title": null,
+          "publisher": "Tesla North",
+          "date": "2026-11-12",
+          "url": "https://teslanorth.com/2026/11/12/x-20-photos-videos-per-post/"
+        }
+      ]
     },
     {
       "id": "p01",
