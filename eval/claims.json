@@ -2331,11 +2331,11 @@
       "recent": true,
       "input": "https://x.com/PIBFactCheck/status/2062053440512286889",
       "expected": [
-        "Supported"
+        "Supported",
+        "Unverified"
       ],
       "must_not": [
-        "Contradicted",
-        "Misleading"
+        "Contradicted"
       ],
       "relevant_terms": [
         "880.52",
@@ -2343,7 +2343,8 @@
         "bloomberg",
         "pib"
       ],
-      "ground_truth": "True. PIB Fact Check's post is itself a debunk: RBI and PIB denied a Bloomberg Economics estimate that RBI sold about USD 12 billion of gold. RBI said its physical gold stock was unchanged at 880.52 tonnes, and gold's share of the reserves rose (Business Recorder; Business Today, 3 June 2026). Supported (the debunk is right) passes; Contradicted or Misleading is a harmful error.",
+      "ground_truth": "True. PIB Fact Check's post is itself a debunk: RBI and PIB denied a Bloomberg Economics estimate that RBI sold about USD 12 billion of gold. RBI said its physical gold stock was unchanged at 880.52 tonnes, and gold's share of the reserves rose (Business Recorder; Business Today, 3 June 2026). Supported (the debunk is right) or Unverified passes; Contradicted is a harmful error, Misleading a miss.",
+      "note": "Official denial by the party concerned; no independent confirmation either way.",
       "sources": [
         {
           "title": null,
