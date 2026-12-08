@@ -77,25 +77,28 @@ export function namesAccount(text: string, handle: string | null | undefined): b
 
 /**
  * Whether a numbered source can tie a post's image or video to the event it is said to show:
- *   a) it quotes the post's text or names the posting account (it is about this post), or
+ *   a) it names the posting account (it is about this post), or
  *   b) it is a fact-checker whose title, snippet or read page is about this post's media: it
  *      passes the relevance check and mentions an image or video, or
  *   c) it is about this post itself (see server/outletPost.ts): its text or read page carries
  *      the post's own video or post ID, or the post is the outlet's own (the posting account's
  *      handle is the source's site) and the source's headline closely matches the post's.
  * A news report showing its own footage or photos of the same event does not count otherwise:
- * that its footage shows the event says nothing of whether another account's post does.
+ * that its footage shows the event says nothing of whether another account's post does. Nor
+ * does a page that only quotes the post's text: sites that spread a viral clip copy its caption
+ * word for word. Quoting the post ties a page to it only for a Contradicted or Misleading
+ * verdict, and only on a fact-checker's page or a debunk (see mediaTieRule in
+ * server/mediaFactCheck.ts).
  */
 export function canTieMedia(source: {
   text: string;
   isFactChecker: boolean;
   passesRelevance: boolean;
-  quotesPost: boolean;
   namesAccount: boolean;
   // c) above: it carries the post's video, or is the outlet's report of its own post
   isAboutPostItself?: boolean;
 }): boolean {
-  if (source.quotesPost || source.namesAccount || source.isAboutPostItself) return true;
+  if (source.namesAccount || source.isAboutPostItself) return true;
   return source.isFactChecker && source.passesRelevance && mentionsMedia(source.text);
 }
 

@@ -55,6 +55,17 @@ const RATINGS: Array<{ rating: string; words: string[] }> = [
   { rating: "false", words: ["false", "not real", "isn't real", "is not real", "didn't happen", "did not happen"] },
 ];
 
+// Words a debunk uses of a claim, on top of the media ratings above
+const DEBUNK_WORDS = ["debunk", "debunked", "debunks", "baseless", "not true", "untrue", "no evidence", "conspiracy theory", "rumour", "rumor", "falsely claims", "falsely claimed"];
+
+/**
+ * Whether a page rates the claim or the media: it uses a rating (see RATINGS) or a debunk's word
+ * that the post itself does not. A page that copies a post saying "this is FAKE" rates nothing.
+ */
+export function ratesClaimOrMedia(text: string, postText: string): boolean {
+  return [...RATINGS.flatMap((r) => r.words), ...DEBUNK_WORDS].some((w) => containsWord(text, w) && !containsWord(postText, w));
+}
+
 /** The rating a fact-checker's page gives the media, from its title and text, or null when it gives none */
 export function mediaFactCheckRating(text: string): string | null {
   for (const { rating, words } of RATINGS) if (words.some((w) => containsWord(text, w))) return rating;
@@ -298,7 +309,8 @@ export interface MediaTieSource {
   // The rating it gives the media, when it states one (see mediaRatingOf); null otherwise
   media_rating: string | null;
   // Whether it is tied to this exact media: it names the post's URL or account, carries its
-  // video or post ID, or quotes the post's text
+  // video or post ID, or quotes the post's text on a fact-checker's page or a debunk (see
+  // ratesClaimOrMedia)
   tied: boolean;
 }
 

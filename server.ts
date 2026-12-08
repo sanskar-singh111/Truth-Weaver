@@ -173,6 +173,7 @@ import {
   mediaFactCheckRating,
   aboutMediaPage,
   mediaRatingOf,
+  ratesClaimOrMedia,
   mediaTieRule,
   mergeSameClipWarnings,
   sameClipRule,
@@ -4522,7 +4523,7 @@ interface Citation {
   // the model names.
   about_post_itself?: boolean;
   // Whether it is tied to this exact media: it names the post's URL or account, carries its video
-  // or post ID, or quotes the post's text (see mediaTieRule)
+  // or post ID, or quotes the post's text on a fact-checker's page or a debunk (see mediaTieRule)
   tied_to_post?: boolean;
   // The rating it gives a video or image when it is a fact-checker's page rating media (see
   // mediaRatingOf); null otherwise
@@ -8129,18 +8130,21 @@ async function verifyClaimCascade(
     isSocialPost &&
     classifySourceType(src.url) !== "social media" &&
     (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
-  // Whether a source is tied to this exact media (see mediaTieRule): it names the post's URL or
-  // account, carries its video or post ID, or quotes the post's text (four words in a row of its
-  // first words, or of the phrase the exact-text search used)
+  // Whether a source is tied to this exact media (see mediaTieRule, which covers Contradicted and
+  // Misleading only): it names the post's URL or account, carries its video or post ID, or
+  // quotes the post's text (four words in a row of its first words, or of the phrase the
+  // exact-text search used) on a fact-checker's page or a page that rates the claim or the media
+  // (see ratesClaimOrMedia). A page that only copies the caption is not tied: sites that spread
+  // a viral clip copy it word for word.
   const postQuoteText = isSocialPost && unfurled ? captionQueryText(unfurled.verbatimContent) : null;
-  const tiedToPost = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
+  const tiedToPost = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }, isFactChecker: boolean) =>
     isSocialPost &&
     Boolean(unfurled) &&
     ((Boolean(unfurled?.canonicalUrl) && text.includes(unfurled!.canonicalUrl)) ||
       namesAccount(text, unfurled?.authorHandle) ||
       aboutPostItself(text, src) ||
-      (Boolean(postQuoteText) && quotesCaption(text, postQuoteText as string)) ||
-      (Boolean(exactSpan) && quotesCaption(text, exactSpan as string)));
+      (((Boolean(postQuoteText) && quotesCaption(text, postQuoteText as string)) || (Boolean(exactSpan) && quotesCaption(text, exactSpan as string))) &&
+        (isFactChecker || ratesClaimOrMedia(text, unfurled?.verbatimContent ?? ""))));
   const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
   // The other searches' sources with those about the post itself first (see aboutPostFirst), so
   // a tier given only the first few still sees them
@@ -8719,7 +8723,6 @@ async function verifyClaimCascade(
       text,
       isFactChecker,
       passesRelevance: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
-      quotesPost: Boolean(captionText) && quotesCaption(text, captionText as string),
       namesAccount: namesAccount(text, unfurled?.authorHandle),
       isAboutPostItself: aboutPostItself(text, asResult),
     });
@@ -8756,7 +8759,7 @@ async function verifyClaimCascade(
           source_type: sourceTypeOf(src),
           can_tie_media: tieCheck(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, sourceTypeOf(src) === "fact-checker", src),
           about_post_itself: aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
-          tied_to_post: tiedToPost(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src),
+          tied_to_post: tiedToPost(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src, sourceTypeOf(src) === "fact-checker"),
           media_rating: mediaRatingOf({ isFactChecker: sourceTypeOf(src) === "fact-checker", text: `${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}` }),
           about_media: aboutMediaPage({
             isFactChecker: sourceTypeOf(src) === "fact-checker",
@@ -8785,7 +8788,7 @@ async function verifyClaimCascade(
             source_type: classifySourceType(fc.url, true),
             can_tie_media: tieCheck(text, true, asResult),
             about_post_itself: aboutPostItself(text, asResult),
-            tied_to_post: tiedToPost(text, asResult),
+            tied_to_post: tiedToPost(text, asResult, classifySourceType(fc.url, true) === "fact-checker"),
             media_rating: mediaRatingOf({ isFactChecker: true, text }),
             about_media: aboutMediaPage({ isFactChecker: true, onListedFactChecker: onListedFactChecker(fc.url), text, titleOrDescription: text }),
             date: fc.review_date ?? null,

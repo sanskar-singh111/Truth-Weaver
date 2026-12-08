@@ -29,6 +29,7 @@ import {
   lensFactCheckLookups,
   lensPageReturned,
   lensTitleQuery,
+  ratesClaimOrMedia,
 } from "./mediaFactCheck";
 import { FACT_CHECK_DOMAINS, classifySourceType } from "./sourceType";
 
@@ -335,4 +336,14 @@ test("two same-clip warnings merge into one box, each link once", () => {
   assert.equal(mergeSameClipWarnings(null, b), b);
   assert.equal(mergeSameClipWarnings(a, null), a);
   assert.equal(mergeSameClipWarnings(null, null), null);
+});
+
+test("a page rates the claim or the media only with a rating or debunk word the post itself does not use", () => {
+  const post = "Tanks rolling through Oakvale right now, this is NOT a drill, the news calls it fake!";
+  // A page that copies the post, "fake" included, rates nothing
+  assert.equal(ratesClaimOrMedia(`Viral: ${post}`, post), false);
+  // A debunk of it does
+  assert.equal(ratesClaimOrMedia(`The viral clip of tanks in Oakvale is an AI-generated video. ${post}`, post), true);
+  assert.equal(ratesClaimOrMedia("Claims of tanks rolling through Oakvale are baseless, officials say", post), true);
+  assert.equal(ratesClaimOrMedia("Oakvale residents film convoy passing through town", post), false);
 });

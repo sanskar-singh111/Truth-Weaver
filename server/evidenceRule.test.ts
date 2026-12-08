@@ -94,12 +94,11 @@ test("media rule: only Supported verdicts of posts that present media are checke
 
 test("a source ties a post's media only when it is about this post, or is a fact-checker about its media", () => {
   const source = (text: string, extra: Partial<Parameters<typeof canTieMedia>[0]> = {}) =>
-    canTieMedia({ text, isFactChecker: false, passesRelevance: true, quotesPost: false, namesAccount: false, ...extra });
+    canTieMedia({ text, isFactChecker: false, passesRelevance: true, namesAccount: false, ...extra });
   // Different footage of the same event: a news report with its own video does not count
   assert.equal(source("Video obtained by reporters shows smoke rising over the Lakeview market on Monday."), false);
   assert.equal(source("Photos: floodwater fills the Lakeview market", { passesRelevance: true }), false);
-  // A source that quotes the post or names the account that posted it
-  assert.equal(source("The post says the market flooded this morning.", { quotesPost: true }), true);
+  // A source that names the account that posted it
   assert.equal(source("A clip shared by @riverwatch is from 2019.", { namesAccount: true }), true);
   // A fact-checker about the media, on topic
   assert.equal(source("Fact check: the viral video of the Lakeview market flood is from 2019.", { isFactChecker: true }), true);
@@ -370,4 +369,18 @@ test("a claim a fact-check card rates is not Supported unless a cited source sta
   assert.equal(cardRatedClaimBreach({ ...fact, kind: "fact_check" }, [headline], []), null);
   assert.equal(cardRatedClaimBreach({ ...fact, claim: "The Harbor Union reported record cargo volumes this year." }, [headline], []), null);
   assert.equal(cardRatedClaimBreach(fact, [], []), null);
+});
+
+test("a page that is not a fact-check and quotes an AI video's caption word for word does not keep a Supported verdict", () => {
+  // Sites that spread a viral clip copy its caption: quoting the post says nothing of where the video is from
+  const caption = "Chaos at Northgate airport as every flight is grounded tonight, thousands stranded at the gates";
+  const spreader = canTieMedia({
+    text: `WATCH: ${caption}. Share this before it gets taken down!`,
+    isFactChecker: false,
+    passesRelevance: true,
+    namesAccount: false,
+  });
+  assert.equal(spreader, false);
+  const data = { overall_verdict: { verdict_label: "Supported" }, media_tied_by: 1 };
+  assert.deepEqual(mediaTieBreach("Supported", data, true, (n) => (n === 1 ? spreader : false)), { kind: "media_not_tied", named: 1 });
 });

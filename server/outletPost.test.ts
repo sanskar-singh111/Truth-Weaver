@@ -76,7 +76,7 @@ test("a look-alike channel named after an outlet does not tie to that outlet's r
 });
 
 test("a source about the post itself can tie its media, and keeps a Supported verdict the model named no source for", () => {
-  const base = { text: "Guards detain man at airport", isFactChecker: false, passesRelevance: true, quotesPost: false, namesAccount: false };
+  const base = { text: "Guards detain man at airport", isFactChecker: false, passesRelevance: true, namesAccount: false };
   assert.equal(canTieMedia(base), false);
   assert.equal(canTieMedia({ ...base, isAboutPostItself: true }), true);
   const data = { media_tied_by: 0 };
