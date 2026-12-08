@@ -95,6 +95,37 @@ test("prediction markets are never sources, on any of their subdomains", () => {
   }
 });
 
+test("review, listing, booking and coupon sites are never sources, in any country", () => {
+  for (const url of [
+    "https://www.yelp.com/biz/some-cafe-some-town",
+    "https://m.yelp.co.uk/biz/some-cafe",
+    "https://www.tripadvisor.com/Hotel_Review-g1-d2-Reviews-Some_Hotel.html",
+    "https://www.tripadvisor.co.uk/Restaurant_Review-g1-d2",
+    "https://www.tripadvisor.in/Attraction_Review-g1-d2",
+    "https://www.booking.com/hotel/us/some-hotel.html",
+    "https://www.expedia.com/Some-Hotel.h123.Hotel-Information",
+    "https://www.expedia.ca/Some-Hotel.h123",
+    "https://www.hotels.com/ho123/",
+    "https://www.groupon.com/deals/some-spa",
+    "https://www.groupon.de/deals/some-spa",
+    "https://www.retailmenot.com/view/some-shop.com",
+    "https://www.hotdeals.com/coupons/some-hotel-promo-codes",
+    "https://www.someshopcoupons.com/store/x",
+    "https://www.vouchercodes.co.uk/some-shop",
+    "https://www.promocodes.com/some-shop",
+  ]) {
+    assert.equal(notASourceReason(url), "a review, listing, booking or coupon site", url);
+  }
+  for (const url of [
+    "https://www.notyelp.com/biz/x",
+    "https://www.reuters.com/world/some-hotel-fire",
+    "https://www.example.com/booking-a-hotel-in-a-storm",
+    "https://www.bookingnews.org/story",
+  ]) {
+    assert.equal(notASourceReason(url), null, url);
+  }
+});
+
 test("a listed fact-checker's site or desk is told from a page that only says fact-check", () => {
   for (const url of ["https://factly.in/some-check", "https://english.factcrescendo.com/2026/01/01/x", "https://apnews.com/hub/ap-fact-check/some"]) {
     assert.equal(onListedFactChecker(url), true, url);

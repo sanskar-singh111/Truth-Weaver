@@ -129,10 +129,15 @@ export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = 
   return "other";
 }
 
+// Review, listing, booking and coupon sites: a business's reviews, a hotel's rates, a shop's
+// codes. A place's name in a query brings them up, and they report nothing about an event.
+const LISTING_SITE = "a review, listing, booking or coupon site";
+
 // Pages that are never kept as sources, whatever a search returns them for: a search
 // provider's own write-ups (Tavily's knowledge pages), and company-profile directories, which
-// list what a firm says of itself and report nothing, and prediction markets, whose odds are bets
-// on what may happen, not evidence of what did.
+// list what a firm says of itself and report nothing, prediction markets, whose odds are bets
+// on what may happen, not evidence of what did, and review, listing, booking and coupon sites
+// (see LISTING_SITE).
 const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = [
   { domain: "tavily.com", path: "/knowledge", why: "a search provider's own knowledge page" },
   ...[
@@ -142,7 +147,23 @@ const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = 
     "golden.com", "6sense.com", "lusha.com", "theorg.com",
   ].map((domain) => ({ domain, why: "a company-profile directory" })),
   ...["polymarket.com", "kalshi.com", "manifold.markets"].map((domain) => ({ domain, why: "a prediction market" })),
+  ...[
+    "booking.com", "hotels.com", "agoda.com", "priceline.com", "orbitz.com", "travelocity.com", "vrbo.com",
+    "yellowpages.com", "foursquare.com", "retailmenot.com", "slickdeals.net", "dealspotr.com", "knoji.com", "wethrift.com",
+    "offers.com", "dealnews.com", "hotdeals.com",
+  ].map((domain) => ({ domain, why: LISTING_SITE })),
 ];
+
+// Those with a site in many countries (tripadvisor.co.uk, expedia.ca, groupon.de), by name
+const LISTING_BRANDS = new Set(["yelp", "tripadvisor", "expedia", "groupon", "trivago", "kayak"]);
+// A coupon site's address names what it sells
+const COUPON_HOST = /coupon|promo-?codes?|voucher/;
+
+/** Whether the host is one of LISTING_BRANDS under a country or generic ending, or a coupon site */
+function onListingSite(host: string): boolean {
+  const brand = host.match(/(?:^|\.)([a-z0-9-]+)\.(?:(?:co|com)\.[a-z]{2}|[a-z]{2,3})$/)?.[1];
+  return (Boolean(brand) && LISTING_BRANDS.has(brand as string)) || COUPON_HOST.test(host);
+}
 
 /** Why a search result is never kept as a source (see NOT_SOURCE_PAGES), or null when it may be */
 export function notASourceReason(rawUrl: unknown): string | null {
@@ -158,5 +179,6 @@ export function notASourceReason(rawUrl: unknown): string | null {
   const page = NOT_SOURCE_PAGES.find(
     (p) => (host === p.domain || host.endsWith(`.${p.domain}`)) && (!p.path || pathName === p.path || pathName.startsWith(`${p.path}/`))
   );
-  return page ? page.why : null;
+  if (page) return page.why;
+  return onListingSite(host) ? LISTING_SITE : null;
 }

@@ -5,7 +5,9 @@
 //   event words  what happened, as actions or objects, in both scripts, neutral words included
 // A result is relevant when it has an event word and either an unambiguous anchor or two
 // different ambiguous anchors (two spellings of one anchor count once). Without event words
-// the anchor part alone decides. Words are matched whole, without case, after NFC
+// the anchor part alone decides. An event word that is only part of a name with an anchor in it
+// does not count (see eventWordFound): a page about "Harbor Landing" in a city named Harbor is
+// not about a landing there. Words are matched whole, without case, after NFC
 // normalization of both sides (Hindi letters such as ड़ have two encodings).
 
 export interface Anchor {
@@ -46,13 +48,41 @@ function anchorFound(text: string, anchor: Anchor): boolean {
   return [anchor.en, anchor.hi].some((spelling) => Boolean(spelling) && containsWord(text, spelling as string));
 }
 
+// A term as a pattern for every place it appears, whole words, whatever the case
+const wordPattern = (term: string, flags: string) =>
+  new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escapeRegExp(term.normalize("NFC").trim().replace(/\s+/g, " ")).replace(/ /g, "\\s+")}(?![\\p{L}\\p{M}\\p{N}])`, flags);
+
+/**
+ * Whether `text` has the event word somewhere other than in a name with an anchor in it: inside
+ * the anchor itself ("Bay" in an anchor "Bay City"), or capitalized right next to it, with only a
+ * space between ("Larkmoor Landing", "Crash Creek Larkmoor"). A lower-case word next to an
+ * anchor ("larkmoor landing") and a capitalized one apart from it ("Landing in Larkmoor") count.
+ */
+export function eventWordFound(text: string, word: string, anchors: Anchor[]): boolean {
+  if (!word.trim()) return false;
+  const source = text.normalize("NFC");
+  const spellings = anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x && x.trim()));
+  const anchorSpans = spellings.flatMap((spelling) => [...source.matchAll(wordPattern(spelling, "giu"))].map((m) => [m.index as number, (m.index as number) + m[0].length]));
+  for (const m of source.matchAll(wordPattern(word, "giu"))) {
+    const start = m.index as number;
+    const end = start + m[0].length;
+    if (anchorSpans.some(([a, b]) => a <= start && end <= b)) continue;
+    if (/^\p{Lu}/u.test(m[0])) {
+      const nextToAnchor = anchorSpans.some(([a, b]) => (b <= start && /^[ \t]+$/.test(source.slice(b, start))) || (end <= a && /^[ \t]+$/.test(source.slice(end, a))));
+      if (nextToAnchor) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** Whether a result with this title and snippet is about the claim's event (see the top of this file). */
 export function isRelevantResult(source: { title?: unknown; snippet?: unknown }, terms: RelevanceTerms): boolean {
   const text = `${source.title ?? ""} ${source.snippet ?? ""}`;
   const found = terms.anchors.filter((anchor) => anchorFound(text, anchor));
   const anchorsOk = found.some((anchor) => !anchor.ambiguous) || found.filter((anchor) => anchor.ambiguous).length >= 2;
   if (!anchorsOk) return false;
-  return terms.eventWords.length === 0 || terms.eventWords.some((word) => containsWord(text, word));
+  return terms.eventWords.length === 0 || terms.eventWords.some((word) => eventWordFound(text, word, terms.anchors));
 }
 
 // Words for people or roles. They say who, not what happened, so they are never event words.

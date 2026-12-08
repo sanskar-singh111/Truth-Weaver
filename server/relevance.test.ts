@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, isRelevantResult, readRelevanceTerms, RelevanceTerms } from "./relevance";
+import { containsWord, eventWordFound, isRelevantResult, readRelevanceTerms, RelevanceTerms } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -84,4 +84,38 @@ test("drops event words that are anchors in any spelling, and words for people o
   });
   assert.deepEqual(read?.eventWords, ["fire", "smoke", "आग"]);
   assert.deepEqual(read?.dropped, ["Riverside", "लेकव्यू", "student", "Classmate", "police", "छात्र", "सहपाठी", "पुलिस", "teacher", "women"]);
+});
+
+// A made-up claim of a military landing in a town named Larkmoor, which also has a ferry
+// terminal and a hotel chain called "Larkmoor Landing"
+const landing: RelevanceTerms = {
+  anchors: [
+    { en: "Larkmoor", hi: "लार्कमूर", ambiguous: false },
+    { en: "Bay City", hi: null, ambiguous: false },
+  ],
+  eventWords: ["military", "landing", "drill", "सैन्य"],
+};
+
+test("an event word that is only part of a name with the anchor in it does not count", () => {
+  assert.equal(relevant("LARKMOOR LANDING SUITES - Updated 2026 - 217 Reviews - Book now", landing), false);
+  assert.equal(relevant("Larkmoor Landing Coupons: 35% off this month", landing), false);
+  assert.equal(relevant("Larkmoor Landing - Wikipedia", landing), false);
+  // An event word before the anchor, in the same name
+  assert.equal(relevant("Drill Larkmoor hardware store opening hours", landing), false);
+});
+
+test("an event word apart from the anchor's name, or in lower case next to it, still counts", () => {
+  assert.equal(relevant("Military landing in Larkmoor was a training flight, officials say", landing), true);
+  assert.equal(relevant("Larkmoor Military Landing Video Is Old Footage", landing), true);
+  assert.equal(relevant("Video of a larkmoor landing by helicopters circulates again", landing), true);
+  assert.equal(relevant("Larkmoor, Landing: residents describe the noise", landing), true);
+  assert.equal(relevant("लार्कमूर में सैन्य विमान उतरे", landing), true);
+});
+
+test("an event word inside a multi-word anchor does not count, whatever its case", () => {
+  const bay: RelevanceTerms = { anchors: [{ en: "Bay City", hi: null, ambiguous: false }], eventWords: ["city", "flood"] };
+  assert.equal(relevant("Bay City council meets on Tuesday", bay), false);
+  assert.equal(relevant("bay city flood waters recede", bay), true);
+  assert.equal(eventWordFound("bay city council", "city", bay.anchors), false);
+  assert.equal(eventWordFound("Bay City council moves to another city hall", "city", bay.anchors), true);
 });
