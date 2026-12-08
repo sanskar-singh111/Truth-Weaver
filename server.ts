@@ -50,6 +50,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
+import { exactPhraseQuery, exactPhraseSpan } from "./server/exactPhrase";
 import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
@@ -1356,9 +1357,15 @@ function withoutNonSources(provider: string, outcome: SearchOutcome): SearchOutc
 
 // A Tavily search through the evaluation tape (see server/evalTape.ts): recorded or replayed
 // when the eval runner asks, else simply run
-function runTavilySearch(query: string, maxResults: number, deadlineAt: number, cancel: AbortSignal, options: { news?: NewsWindow; includeDomains?: string[] } = {}): Promise<SearchOutcome> {
+function runTavilySearch(
+  query: string,
+  maxResults: number,
+  deadlineAt: number,
+  cancel: AbortSignal,
+  options: { news?: NewsWindow; includeDomains?: string[]; exactMatch?: boolean } = {}
+): Promise<SearchOutcome> {
   return taped(
-    `search|${searchCacheKey("Tavily", query, { maxResults, news: options.news, includeDomains: options.includeDomains })}`,
+    `search|${searchCacheKey("Tavily", query, { maxResults, news: options.news, includeDomains: options.includeDomains, exactMatch: options.exactMatch })}`,
     () => runTavilySearchLive(query, maxResults, deadlineAt, cancel, options),
     () => ({ results: [], error: "not on the replay tape" })
   ).then((outcome) => withoutNonSources("Tavily", outcome));
@@ -1374,16 +1381,18 @@ async function runTavilySearchLive(
     news?: NewsWindow;
     // Only results from these sites (Tavily's include_domains)
     includeDomains?: string[];
+    // Only pages that have the query's quoted phrase word for word (Tavily's exact_match)
+    exactMatch?: boolean;
   } = {}
 ): Promise<SearchOutcome> {
-  const { news, includeDomains } = options;
+  const { news, includeDomains, exactMatch } = options;
   if (!tavilyPool.hasKeys()) {
     return { results: [], error: "no key configured" };
   }
-  const cacheKey = searchCacheKey("Tavily", query, { maxResults, news, includeDomains });
+  const cacheKey = searchCacheKey("Tavily", query, { maxResults, news, includeDomains, exactMatch });
   const cached = searchCache.get<any[]>(cacheKey);
   if (cached) {
-    console.log(`[Search] Tavily ${news ? "news " : includeDomains ? "fact-checker sites " : ""}answer for "${clipText(query, 80)}" from the cache (${cached.length} result(s); no credit spent, not counted).`);
+    console.log(`[Search] Tavily ${news ? "news " : includeDomains ? "fact-checker sites " : exactMatch ? "exact-text " : ""}answer for "${clipText(query, 80)}" from the cache (${cached.length} result(s); no credit spent, not counted).`);
     return { results: cached, error: null };
   }
 
@@ -1417,6 +1426,7 @@ async function runTavilySearchLive(
             ? { topic: "news", ...("timeRange" in news ? { time_range: news.timeRange } : { start_date: news.startDate, end_date: news.endDate }) }
             : {}),
           ...(includeDomains ? { include_domains: includeDomains } : {}),
+          ...(exactMatch ? { exact_match: true } : {}),
         }),
         signal: withCheckSignal(AbortSignal.any([AbortSignal.timeout(timeoutMs), cancel])),
       });
@@ -1427,7 +1437,7 @@ async function runTavilySearchLive(
         tavilyRequestCount++;
         const month = tavilyMonth.add();
         console.log(
-          `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : includeDomains ? "fact-checker sites search " : ""}request ${tavilyRequestCount} since the server started ` +
+          `[Search] Tavily ${news ? `news search (${describeNewsWindow(news)}) ` : includeDomains ? "fact-checker sites search " : exactMatch ? "exact-text search " : ""}request ${tavilyRequestCount} since the server started ` +
             `(${month.count} in ${month.month}) ` +
             `returned ${results.length} result(s) for "${clipText(query, 80)}".`
         );
@@ -1815,6 +1825,10 @@ const MEDIA_READINGS_TRANSCRIPT_CHARS = 1_200;
 // Results of the caption search added on top of the other sources (see addOnTop in
 // server/sourceOrder.ts), in Tavily's own order. They never take a slot from another search.
 const CAPTION_SEARCH_MAX_ADDED = 2;
+// The exact-text search's results added on top of the other sources at most (see runTavilyExactSearch)
+const EXACT_SEARCH_MAX_ADDED = 3;
+// The platforms whose posts are searched by their exact text: posts there are copied word for word
+const EXACT_SEARCH_PLATFORMS = new Set(["X (Twitter)", "Reddit"]);
 // Results of the outlet site search (an outlet's own post looked up on its own site) added on
 // top of the other sources, the way the caption search's are
 const OUTLET_SITE_SEARCH_MAX_ADDED = 2;
@@ -1851,6 +1865,33 @@ async function runTavilyCaptionSearch(query: string, timeoutMs: number): Promise
   console.log(
     `[Search] Caption search returned ${results.length} fact-checker result(s) for "${clipText(query, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`
   );
+  return results;
+}
+
+/**
+ * Tavily search for the pages that have a copied post's or a typed claim's most distinctive
+ * phrase word for word (see server/exactPhrase.ts): the phrase in quotation marks, with Tavily's
+ * exact match on, on any site. One credit, through the cache and the tape like any Tavily
+ * search. An empty list when there is no Tavily key, this month's searches are used up, or the
+ * call fails.
+ */
+async function runTavilyExactSearch(span: string, timeoutMs: number): Promise<any[]> {
+  if (!tavilyPool.hasKeys()) return [];
+  const usedUp = searchQuota.usedUp("Tavily");
+  if (usedUp) {
+    console.warn(`[Search] No exact-text search: ${usedUp}.`);
+    return [];
+  }
+  const startedAt = Date.now();
+  const outcome = await runTavilySearch(exactPhraseQuery(span), TAVILY_RESULTS_REQUESTED, startedAt + Math.min(SEARCH_TIMEOUT_MS, timeoutMs), new AbortController().signal, {
+    exactMatch: true,
+  });
+  if (outcome.error && outcome.results.length === 0) {
+    console.warn(`[Search] Exact-text search failed (${outcome.error}) after ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+    return [];
+  }
+  const results = mergeSearchResults(outcome.results, [], outcome.results.length);
+  console.log(`[Search] Exact-text search returned ${results.length} result(s) for "${clipText(span, 80)}": ${results.map((r) => r.url).join(" | ") || "none"}`);
   return results;
 }
 
@@ -7625,6 +7666,15 @@ async function verifyClaimCascade(
     hasEvidenceQuery && isSocialPost && unfurled && (unfurled.isVideo || unfurled.mediaUrls.length > 0) ? captionQueryText(unfurled.verbatimContent) : null;
   const captionQuery = captionText && searchNow && tavilyPool.hasKeys() ? dated(`${captionText} fact check`) : null;
   if (captionQuery) searchQueries.push(`${captionQuery} [fact-checker sites]`);
+  // A copied X or Reddit post, or a typed claim, of EXACT_PHRASE_MIN_TEXT_WORDS words or more is
+  // also searched by its most distinctive phrase, word for word (see server/exactPhrase.ts): the
+  // pages that copy or quote it (a fact-check of a hoax, a report of an older event the post
+  // reuses) may share no words with a query written about the event. Its first
+  // EXACT_SEARCH_MAX_ADDED results that quote the text, not on social media, are added on top.
+  const exactSourceText =
+    isSocialPost && unfurled ? (EXACT_SEARCH_PLATFORMS.has(unfurled.platform) ? unfurled.verbatimContent : null) : !detectedUrl && !claimIsPlaceholder ? userText : null;
+  const exactSpan = exactSourceText && searchNow && tavilyPool.hasKeys() ? exactPhraseSpan(exactSourceText) : null;
+  if (exactSpan) searchQueries.push(`${exactPhraseQuery(exactSpan)} [exact text]`);
   // A claim that rests on media (a social post's video or image, or an upload sent with a claim)
   // is also looked up on the fact-checkers' sites by the event and the words fact-checkers rate
   // media with (see server/mediaFactCheck.ts). The visual notes' oddities are a clue for it only.
@@ -7645,7 +7695,7 @@ async function verifyClaimCascade(
       console.warn(`[Speech] The video's searches failed: ${err?.message || err}`);
       return noVideoSearch;
     }) : Promise.resolve(noVideoSearch);
-  const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup, mediaFactCheckResults] = await Promise.all([
+  const [mainSearchResults, secondReadingResults, englishSearchResults, captionResults, factCheckLookup, mediaFactCheckResults, exactResults] = await Promise.all([
     searchNow
       ? runLiveWebSearch(evidenceQuery, DEFAULT_EVIDENCE_LIMITS.maxSources, deadline - Date.now())
       : Promise.resolve([] as any[]),
@@ -7672,6 +7722,9 @@ async function verifyClaimCascade(
     ),
     mediaFactCheckSearch
       ? runTavilyMediaFactCheckSearch(mediaFactCheckSearch, mediaFactCheckNoun, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-fm` })))
+      : Promise.resolve([] as any[]),
+    exactSpan
+      ? runTavilyExactSearch(exactSpan, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-x` })))
       : Promise.resolve([] as any[]),
   ]);
 
@@ -7702,9 +7755,15 @@ async function verifyClaimCascade(
         `${firstSearchResults.filter((r) => String(r.id).endsWith("-r2")).length} from "${clipText(secondReadingQuery, 60)}".`
     );
   }
-  // A caption-search result that quotes the post (see quotesCaption), whatever language it is in
-  const quotesPost = (r: any) =>
-    String(r.id ?? "").endsWith("-c") && Boolean(captionText) && quotesCaption(`${r.title ?? ""} ${r.snippet ?? ""}`, captionText as string);
+  // A caption-search result that quotes the post (see quotesCaption), whatever language it is
+  // in, or an exact-text search result that quotes the post's or claim's phrase
+  const quotesPost = (r: any) => {
+    const id = String(r.id ?? "");
+    const text = `${r.title ?? ""} ${r.snippet ?? ""}`;
+    if (id.endsWith("-c")) return Boolean(captionText) && quotesCaption(text, captionText as string);
+    if (id.endsWith("-x")) return Boolean(exactSpan) && quotesCaption(text, exactSpan as string);
+    return false;
+  };
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
@@ -7714,7 +7773,11 @@ async function verifyClaimCascade(
   // Whether the extra searches may run (see extraSearchesAllowed): from what the first search
   // (with its second reading or English search), the caption search and the Fact Check API found
   const aboutEvent = (r: any) => (relevance ? isRelevantResult(r, relevance) : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
-  const foundSoFar = [...mergeSearches(firstSearchResults, englishSearchResults), ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r))];
+  const foundSoFar = [
+    ...mergeSearches(firstSearchResults, englishSearchResults),
+    ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r)),
+    ...exactResults.filter((r: any) => quotesPost(r) && classifySourceType(r.url) !== "social media"),
+  ];
   const relevantFactChecks = factCheckLookup.items.filter((fc) => aboutEvent({ title: fc.title ?? "", snippet: `${fc.claim_text ?? ""}` }));
   const relevantNonSocial = foundSoFar.filter((r) => classifySourceType(r.url) !== "social media" && aboutEvent(r)).length + relevantFactChecks.length;
   const hasFactCheckerSource = relevantFactChecks.length > 0 || foundSoFar.some((r) => sourceTypeOf(r) === "fact-checker" && (quotesPost(r) || aboutEvent(r)));
@@ -7879,6 +7942,32 @@ async function verifyClaimCascade(
       ? runTavilySiteSearch(outletSiteQuery, outletDomains, deadline - Date.now()).then((results) => results.map((r) => ({ ...r, id: `${r.id}-os` })))
       : Promise.resolve([]);
   if (outletSiteQuery && !outletPageFound) searchQueries.push(`${outletSiteQuery} [${outletDomains.join(", ")} only]`);
+  // Then the exact-text search's first results that quote the text and are not on social media
+  // (other copies of the post are not sources), in Tavily's order, on top of everything else
+  // and within MAX_SOURCES_IN_ALL in all
+  const exactUsable = exactResults.filter(notAFactCheck).filter((r: any) => {
+    if (classifySourceType(r.url) === "social media") {
+      console.log(`[Search] Dropped exact-text result ${r.url}: a copy on social media, not a source.`);
+      return false;
+    }
+    if (!quotesPost(r)) {
+      console.log(`[Search] Dropped exact-text result ${r.url}: its title and snippet do not quote the text.`);
+      return false;
+    }
+    return true;
+  });
+  const exactAdded = addOnTop(
+    [...assembled.kept, ...assembled.added],
+    exactUsable,
+    Math.max(0, Math.min(EXACT_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
+    isSameSource
+  );
+  if (exactSpan) {
+    console.log(
+      `[Search] Exact-text search: ${exactResults.length} result(s), ${exactUsable.length} quote the text off social media, ${exactAdded.length} added` +
+        `${exactAdded.length > 0 ? ` (${exactAdded.map((r: any) => r.url).join(" | ")})` : ""}.`
+    );
+  }
   // Then the caption search's first results that quote the post or pass the relevance check
   // (see captionResultsToAdd), in Tavily's order, on top of everything else and within
   // MAX_SOURCES_IN_ALL in all
@@ -7887,9 +7976,9 @@ async function verifyClaimCascade(
     console.log(`[Search] Dropped caption-search result ${r.url}: it neither quotes the post nor passes the relevance check.`);
   }
   const captionAdded = addOnTop(
-    [...assembled.kept, ...assembled.added],
+    [...assembled.kept, ...assembled.added, ...exactAdded],
     captionUsable.kept,
-    Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
+    Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length - exactAdded.length)),
     isSameSource
   );
   // Then the fact-checkers' pages the media search found that no other search did: those about
@@ -7902,7 +7991,7 @@ async function verifyClaimCascade(
   const ownId = isSocialPost && unfurled ? postMediaId(unfurled.canonicalUrl) ?? unfurled.tweetId ?? null : null;
   const aboutOutletPost = (r: any) =>
     headlinesMatch(unfurled?.postTitle ?? unfurled?.verbatimContent ?? "", String(r.title ?? "")) || carriesPostMedia(`${r.title ?? ""} ${r.snippet ?? ""}`, r.page_media_ids, ownId) || aboutEvent(r);
-  const beforeOutlet = [...assembled.kept, ...assembled.added, ...captionAdded];
+  const beforeOutlet = [...assembled.kept, ...assembled.added, ...exactAdded, ...captionAdded];
   const outletSiteUsable = outletSiteResults.filter(notAFactCheck).filter(aboutOutletPost);
   const outletSiteAdded = addOnTop(
     beforeOutlet,
@@ -7925,7 +8014,10 @@ async function verifyClaimCascade(
   const eventActionWords = specificEventWords(relevance?.eventWords);
   const aboutHere = (r: any) =>
     aboutThisEvent({
-      aboutEvent: (Boolean(captionText) && quotesCaption(String(r.title ?? ""), captionText as string)) || titleNamesEventMedia({ title: r.title ?? null }, eventTerms, eventActionWords),
+      aboutEvent:
+        (Boolean(captionText) && quotesCaption(String(r.title ?? ""), captionText as string)) ||
+        (Boolean(exactSpan) && quotesCaption(String(r.title ?? ""), exactSpan as string)) ||
+        titleNamesEventMedia({ title: r.title ?? null }, eventTerms, eventActionWords),
       pageDay: isoDay(r.date),
       postDay,
     });
@@ -7948,7 +8040,7 @@ async function verifyClaimCascade(
   // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
   // the mainstream fallback, the caption search and the media search
   const keptSources = assembled.kept;
-  const addedSources = [...assembled.added, ...captionAdded, ...outletSiteAdded, ...mediaFactCheckAdded];
+  const addedSources = [...assembled.added, ...exactAdded, ...captionAdded, ...outletSiteAdded, ...mediaFactCheckAdded];
   // Then what the video's searches found, on top as well. A result already listed is not added
   // twice: the listed source is tagged with the video claim instead.
   const videoSearch = await videoSearchWork;
@@ -7981,7 +8073,7 @@ async function verifyClaimCascade(
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
-      return id.endsWith("-os") ? "outlet site search" : id.endsWith("-fm") ? "fact-checkers' sites search for the media" : id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : "first search";
+      return id.endsWith("-os") ? "outlet site search" : id.endsWith("-fm") ? "fact-checkers' sites search for the media" : id.endsWith("-m") ? "mainstream fallback" : id.endsWith("-n") ? "news search" : id.endsWith("-b") ? "second search" : id.endsWith("-en") ? "English search" : id.endsWith("-r2") ? "second reading" : id.endsWith("-c") ? "caption search" : id.endsWith("-x") ? "exact-text search" : "first search";
     };
     const describe = (r: any, i: number) =>
       `[${i + 1}] ${sourceTypeOf(r)} ${siteOf(r.url)} (${via(r)}${relevance && passesRelevance?.(r) ? ", relevant" : ""}${quotesPost(r) ? ", quotes the post" : ""})`;
@@ -7989,6 +8081,7 @@ async function verifyClaimCascade(
       `[Search] Source order for the model: ${liveSources.map(describe).join(" | ") || "none"}` +
         (assembled.leftOut.length > 0 ? `; left out over the limit of ${keptSources.length}: ${assembled.leftOut.map((r) => siteOf(r.url)).join(", ")}` : "") +
         (mainstreamResults.length > 0 ? `; ${assembled.added.length} of ${mainstreamResults.length} mainstream fallback result(s) added on top` : "") +
+        (exactResults.length > 0 ? `; ${exactAdded.length} of ${exactResults.length} exact-text result(s) added on top` : "") +
         (captionResults.length > 0 ? `; ${captionAdded.length} of ${captionResults.length} caption-search result(s) added on top` : "")
     );
   }
@@ -7999,7 +8092,7 @@ async function verifyClaimCascade(
   // relevance check, or, without anchors, the stricter word test in aboutClaimWithoutAnchors.
   // Read while the media checks finish; awaited with them below.
   const isAboutClaim = (r: any) =>
-    String(r.id ?? "").endsWith("-c")
+    String(r.id ?? "").endsWith("-c") || String(r.id ?? "").endsWith("-x")
       ? quotesPost(r)
       : relevance
       ? isRelevantResult(r, relevance)
@@ -8037,7 +8130,8 @@ async function verifyClaimCascade(
     classifySourceType(src.url) !== "social media" &&
     (carriesPostMedia(text, src.page_media_ids, ownPostId) || outletOwnPost({ handle: unfurled?.authorHandle, headline: ownPostHeadline }, { url: src.url, title: src.title }));
   // Whether a source is tied to this exact media (see mediaTieRule): it names the post's URL or
-  // account, carries its video or post ID, or quotes the post's text
+  // account, carries its video or post ID, or quotes the post's text (four words in a row of its
+  // first words, or of the phrase the exact-text search used)
   const postQuoteText = isSocialPost && unfurled ? captionQueryText(unfurled.verbatimContent) : null;
   const tiedToPost = (text: string, src: { url?: unknown; title?: unknown; page_media_ids?: string[] }) =>
     isSocialPost &&
@@ -8045,7 +8139,8 @@ async function verifyClaimCascade(
     ((Boolean(unfurled?.canonicalUrl) && text.includes(unfurled!.canonicalUrl)) ||
       namesAccount(text, unfurled?.authorHandle) ||
       aboutPostItself(text, src) ||
-      (Boolean(postQuoteText) && quotesCaption(text, postQuoteText as string)));
+      (Boolean(postQuoteText) && quotesCaption(text, postQuoteText as string)) ||
+      (Boolean(exactSpan) && quotesCaption(text, exactSpan as string)));
   const isAboutPost = (src: any) => aboutPostItself(`${src.title ?? ""} ${src.snippet ?? ""} ${src.page_excerpt ?? ""}`, src);
   // The other searches' sources with those about the post itself first (see aboutPostFirst), so
   // a tier given only the first few still sees them
