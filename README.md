@@ -122,7 +122,8 @@ Two older rules sit beside these: a decisive verdict must cite a numbered source
 social media, and an overall Supported needs every part of the claim Supported
 ([`server/evidenceRule.ts`](server/evidenceRule.ts)).
 
-An official denial by the party concerned isn't treated as independent proof.
+An official denial or a fact-check counts against a claim only when a source quotes it word for
+word with a denial or rating word ([`server/backupCheck.ts`](server/backupCheck.ts)).
 
 ![The verdict banner reads Unverified, with a notice that the model's original answer was Supported and that sources confirm the event but none shows that this media is from it](docs/media-rule-verdict.png)
 
@@ -210,6 +211,9 @@ harmful error: a true news page from 2024 rated Contradicted.[^harmful]
   ([`server/reverseImage.ts`](server/reverseImage.ts)).
 - Detector scores (Sightengine, Resemble AI) are shown as signals, not proof, and are weaker on
   resized or re-shared media. Hindi is the only language besides English with its own handling.
+- The server doesn't yet tell a party's denial about its own conduct (which isn't independent
+  proof) from a denial about what that party itself said or issued (which is usually the best
+  evidence).
 
 ## Tech stack
 
