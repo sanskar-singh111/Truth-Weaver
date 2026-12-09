@@ -52,7 +52,10 @@ flowchart TD
 3. **Search.** A query writer names the people, places and event in the post. Tavily runs first,
    SerpAPI when Tavily fails or finds too little, and Google's Fact Check Tools in parallel. A
    result counts as relevant only when its title or snippet names the claim's anchors and an
-   event word ([`server/relevance.ts`](server/relevance.ts)). When nothing is retrieved and no
+   event word ([`server/relevance.ts`](server/relevance.ts)). For a copied X or Reddit post, or a
+   typed claim, of 12 or more words, one more search looks for its most distinctive 8-15 word
+   phrase in quotes, with Tavily's exact match, to find pages that quote the post word for word
+   ([`server/exactPhrase.ts`](server/exactPhrase.ts)). When nothing is retrieved and no
    media is attached, no model is asked and the result is Unverified.
 4. **Model cascade.** Each model is tried in turn; one that answers 429, 5xx or times out is
    cooled down and the next is tried.[^cascade]
@@ -118,6 +121,8 @@ dropped before the sources are numbered.
 Two older rules sit beside these: a decisive verdict must cite a numbered source that is not
 social media, and an overall Supported needs every part of the claim Supported
 ([`server/evidenceRule.ts`](server/evidenceRule.ts)).
+
+An official denial by the party concerned isn't treated as independent proof.
 
 ![The verdict banner reads Unverified, with a notice that the model's original answer was Supported and that sources confirm the event but none shows that this media is from it](docs/media-rule-verdict.png)
 
