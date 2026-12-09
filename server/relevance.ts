@@ -175,6 +175,24 @@ export function isRelevantResult(source: { title?: unknown; snippet?: unknown },
   return terms.eventWords.length === 0 || terms.eventWords.some((word) => eventWordFound(text, word, terms.anchors));
 }
 
+/** What pins a post's event down besides its anchors: the places it names and its month and year */
+export interface PostWhereWhen {
+  places?: string[];
+  month?: PostMonth | null;
+}
+
+// One text (a title, a snippet, a rated claim) under the strict rule: an event word by its stem,
+// and an anchor, a place the post names or the post's month and year. A place alone never counts.
+function strictlyAboutEvent(value: unknown, terms: RelevanceTerms, post: PostWhereWhen): boolean {
+  if (typeof value !== "string" || value.trim() === "") return false;
+  const text = value;
+  const eventOk = terms.eventWords.length === 0 || terms.eventWords.some((word) => eventStemFound(text, word, terms.anchors));
+  if (!eventOk) return false;
+  const found = terms.anchors.filter((anchor) => anchorFound(text, anchor));
+  const anchorsOk = found.some((anchor) => !anchor.ambiguous) || found.filter((anchor) => anchor.ambiguous).length >= 2;
+  return anchorsOk || (post.places ?? []).some((place) => containsWord(text, place)) || (post.month ? monthYearFound(text, post.month) : false);
+}
+
 /**
  * Whether a fact-checker's page is about the claim's event, judged from its title and the claim
  * it rates (when known), never from its snippet: a fact-checker's snippet is often its list of
@@ -184,20 +202,28 @@ export function isRelevantResult(source: { title?: unknown; snippet?: unknown },
  * month and year. A page whose own title is about something else is not relevant, and a page
  * about the same event that names the county rather than the town comes in by its date.
  */
-export function isRelevantFactCheckPage(
-  page: { title?: unknown; ratedClaim?: unknown },
-  terms: RelevanceTerms,
-  post: { places?: string[]; month?: PostMonth | null } = {}
-): boolean {
-  return [page.title, page.ratedClaim].some((value) => {
-    if (typeof value !== "string" || value.trim() === "") return false;
-    const text = value;
-    const eventOk = terms.eventWords.length === 0 || terms.eventWords.some((word) => eventStemFound(text, word, terms.anchors));
-    if (!eventOk) return false;
-    const found = terms.anchors.filter((anchor) => anchorFound(text, anchor));
-    const anchorsOk = found.some((anchor) => !anchor.ambiguous) || found.filter((anchor) => anchor.ambiguous).length >= 2;
-    return anchorsOk || (post.places ?? []).some((place) => containsWord(text, place)) || (post.month ? monthYearFound(text, post.month) : false);
-  });
+export function isRelevantFactCheckPage(page: { title?: unknown; ratedClaim?: unknown }, terms: RelevanceTerms, post: PostWhereWhen = {}): boolean {
+  return [page.title, page.ratedClaim].some((text) => strictlyAboutEvent(text, terms, post));
+}
+
+/**
+ * Whether a result of a news search (searched by place and event within days of the post) is
+ * about the claim's event: its title, or one sentence of its snippet, on its own, under the same
+ * rule as a fact-checker's title (see isRelevantFactCheckPage). A place's name in one part and a
+ * common event word in another does not count: "military bases" near a flat to rent in the town,
+ * or a research vehicle's seafloor "landing" in a long page that names the state elsewhere.
+ */
+export function isRelevantNewsResult(result: { title?: unknown; snippet?: unknown }, terms: RelevanceTerms, post: PostWhereWhen = {}): boolean {
+  return [result.title, ...snippetSentences(result.snippet)].some((text) => strictlyAboutEvent(text, terms, post));
+}
+
+// A snippet's sentences and lines: split after . ! ? or the Hindi danda before a space, and at
+// line breaks, list bullets and headings; a short piece after an abbreviation ("U.S.", "Jan.")
+// stays with the sentence it belongs to only when it starts in lower case or with a digit
+export function snippetSentences(snippet: unknown): string[] {
+  if (typeof snippet !== "string") return [];
+  const pieces = snippet.split(/\n+|\s+[-*•#]+\s+|(?<=[.!?।])\s+(?=[\p{Lu}\p{Lo}"“'‘(\[])/u);
+  return pieces.map((piece) => piece.trim()).filter(Boolean);
 }
 
 // Words for people or roles. They say who, not what happened, so they are never event words.

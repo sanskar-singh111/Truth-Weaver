@@ -45,7 +45,7 @@ import { collectSecrets, installConsoleRedaction, redactJson } from "./server/re
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
-import { MONTH_NAMES_EN, describeAnchors, isRelevantFactCheckPage, isRelevantResult, postMonthOf, postPlaceTerms, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
+import { MONTH_NAMES_EN, describeAnchors, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, postMonthOf, postPlaceTerms, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
@@ -7776,20 +7776,26 @@ async function verifyClaimCascade(
   // A fact-checker's page from the caption search is judged by its title and rated claim alone
   // (see isRelevantFactCheckPage): its snippet often lists its other fact-checks' headlines
   const captionFactCheck = (r: any) => String(r.id ?? "").endsWith("-c") && sourceTypeOf(r) === "fact-checker";
-  // Besides an anchor, such a page's title or rated claim may pin the event down by a place the
-  // post names or by the post's month and year (a page naming the county rather than the town)
-  const factCheckPost = {
-    places: relevance && captionText ? postPlaceTerms(writtenQuery?.neutralQuery, unfurled?.verbatimContent, relevance) : [],
+  // A news search's results are judged the same way, by title or snippet (see isRelevantNewsResult)
+  const newsResult = (r: any) => /-(n|m)$/.test(String(r.id ?? ""));
+  // Besides an anchor, the post's places and its month and year pin the event down for these
+  // (a fact-check page naming the county rather than the town)
+  const postWhereWhen = {
+    places: relevance ? postPlaceTerms(writtenQuery?.neutralQuery, unfurled?.verbatimContent || userText, relevance) : [],
     month: postMonthOf(unfurled?.publishedDate),
   };
-  if (relevance && captionText) {
+  if (relevance) {
     console.log(
-      `[Search] Caption-search fact-check pages are judged by title or rated claim: an event word and an anchor, ` +
-        `a place the post names (${factCheckPost.places.join(", ") || "none"}) or ${factCheckPost.month ? `${MONTH_NAMES_EN[factCheckPost.month.month]} ${factCheckPost.month.year}` : "no post month"}.`
+      `[Search] Caption-search fact-check pages and news-search results need an event word and an anchor, ` +
+        `a place the post names (${postWhereWhen.places.join(", ") || "none"}) or ${postWhereWhen.month ? `${MONTH_NAMES_EN[postWhereWhen.month.month]} ${postWhereWhen.month.year}` : "the post's month (none)"}.`
     );
   }
   const relevantResult = (r: any, terms: RelevanceTerms) =>
-    captionFactCheck(r) ? isRelevantFactCheckPage({ title: r.title, ratedClaim: r.claim_text }, terms, factCheckPost) : isRelevantResult(r, terms);
+    captionFactCheck(r)
+      ? isRelevantFactCheckPage({ title: r.title, ratedClaim: r.claim_text }, terms, postWhereWhen)
+      : newsResult(r)
+      ? isRelevantNewsResult(r, terms, postWhereWhen)
+      : isRelevantResult(r, terms);
   const aboutEvent = (r: any) =>
     relevance
       ? relevantResult(r, relevance)
@@ -7836,7 +7842,7 @@ async function verifyClaimCascade(
     // claim, else the first query plus "fact check". The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
-    const onTopic = (r: any) => isNotSocial(r) && (!relevance || isRelevantResult(r, relevance));
+    const onTopic = (r: any) => isNotSocial(r) && (!relevance || relevantResult(r, relevance));
     let usable = firstSearchResults.filter(onTopic).length;
     const counted = relevance
       ? `that are not social media and pass the relevance check, of ${firstSearchResults.filter(isNotSocial).length} that are not social media`

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantResult, monthYearFound, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms } from "./relevance";
+import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, monthYearFound, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms, snippetSentences } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -179,4 +179,27 @@ test("the post's month and year are found in full, short or Hindi form, with the
   assert.equal(monthYearFound("Crash in November 2030", when), false);
   assert.equal(monthYearFound("Crash in October 2031", when), false);
   assert.equal(monthYearFound("Crash on Nov 1", when), false);
+});
+
+test("a news-search result needs an event word and the post's name, place or month in its title or in one sentence of its snippet", () => {
+  // A made-up post: a military helicopter landing in the town of Fernhill, posted in May 2031
+  const terms: RelevanceTerms = { anchors: [{ en: "Fernhill", hi: null, ambiguous: false }, { en: "Westmark", hi: null, ambiguous: false }], eventWords: ["military", "landing", "helicopter"] };
+  const post = { places: ["Fernhill"], month: { month: 4, year: 2031 } };
+  // A flat to rent in the town, with "military bases" nearby in its snippet: the place alone never counts
+  const flat = { title: "10 Some Ave Unit 1, Fernhill, WM 00000 - Room for Rent", snippet: "10 Some Ave has 3 military bases within 15 miles. You May Also Like." };
+  assert.equal(isRelevantResult(flat, terms), true);
+  assert.equal(isRelevantNewsResult(flat, terms, post), false);
+  // A long page naming the state in one sentence and a seafloor landing in another
+  const lab = { title: "Lab introduces deep-sea vehicle", snippet: "Built with a lab in Southern Westmark, the vehicle maps the seafloor.\nSeafloor capabilities: Landing and sampling." };
+  assert.equal(isRelevantNewsResult(lab, terms, post), false);
+  // A report of the event, by its title or by one sentence of its snippet, with any form of the word
+  assert.equal(isRelevantNewsResult({ title: "Military helicopters landed in Fernhill on Tuesday", snippet: "" }, terms, post), true);
+  assert.equal(isRelevantNewsResult({ title: "Residents startled", snippet: "Officials said. Two military helicopters were landing near Westmark homes." }, terms, post), true);
+  assert.equal(isRelevantNewsResult({ title: "Helicopter landing drill in May 2031 alarms neighbours", snippet: "" }, terms, post), true);
+});
+
+test("a snippet is split into sentences and lines", () => {
+  assert.deepEqual(snippetSentences("One here. Two there!\nThree - Four"), ["One here.", "Two there!", "Three", "Four"]);
+  assert.deepEqual(snippetSentences("Up 3.5 per cent. Next"), ["Up 3.5 per cent.", "Next"]);
+  assert.deepEqual(snippetSentences(null), []);
 });
