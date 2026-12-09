@@ -50,7 +50,7 @@ import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type 
 import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, rankAboveNews, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
-import { exactPhraseQuery, exactPhraseSpan } from "./server/exactPhrase";
+import { exactPhraseQuery, exactPhraseSpan, splitExactMatches } from "./server/exactPhrase";
 import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
 import { isYouTubeThumbnailUrl, YOUTUBE_SPEECH_NOT_CHECKED, youTubeThumbnailUrl } from "./server/youTubeLink";
 import { factCheckQueries } from "./server/factCheckQuery";
@@ -94,6 +94,7 @@ import {
   isCheckedContentUrl,
   keepNumberedSources,
   type CheckedContentItem,
+  type EarlierCopy,
   type CheckedContentLimits,
 } from "./server/checkedContent";
 import { describeTimeMatch, sameTimeAs, timeMatchCheck, timeMatchPostDay, TIME_MATCH_NOTICE, TIME_MATCH_NOTICE_HINDI, type TimeMatchCheck, type TimeMatchSource } from "./server/timeMatch";
@@ -1828,6 +1829,8 @@ const MEDIA_READINGS_TRANSCRIPT_CHARS = 1_200;
 const CAPTION_SEARCH_MAX_ADDED = 2;
 // The exact-text search's results added on top of the other sources at most (see runTavilyExactSearch)
 const EXACT_SEARCH_MAX_ADDED = 3;
+// Earlier copies of the checked text shown to the model as content being checked, one per site
+const EARLIER_COPIES_MAX = 5;
 // The platforms whose posts are searched by their exact text: posts there are copied word for word
 const EXACT_SEARCH_PLATFORMS = new Set(["X (Twitter)", "Reddit"]);
 // Results of the outlet site search (an outlet's own post looked up on its own site) added on
@@ -7765,6 +7768,12 @@ async function verifyClaimCascade(
     if (id.endsWith("-x")) return Boolean(exactSpan) && quotesCaption(text, exactSpan as string);
     return false;
   };
+  // An exact-text match may be a numbered source only when it is a fact-check or a debunk: a
+  // fact-checker's page, or a page with a rating or debunk word the checked text does not use
+  // (the media rule's test, see ratesClaimOrMedia); every other match is a copy of the text,
+  // listed under the content being checked, never evidence (see splitExactMatches)
+  const checkedText = (isSocialPost && unfurled ? unfurled.verbatimContent : cleanClaim) ?? "";
+  const exactCheckOrDebunk = (r: any) => sourceTypeOf(r) === "fact-checker" || ratesClaimOrMedia(`${r.title ?? ""} ${r.snippet ?? ""}`, checkedText);
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
   let newsSearchRan = false;
@@ -7803,7 +7812,7 @@ async function verifyClaimCascade(
   const foundSoFar = [
     ...mergeSearches(firstSearchResults, englishSearchResults),
     ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r)),
-    ...exactResults.filter((r: any) => quotesPost(r) && classifySourceType(r.url) !== "social media"),
+    ...exactResults.filter((r: any) => quotesPost(r) && classifySourceType(r.url) !== "social media" && exactCheckOrDebunk(r)),
   ];
   const relevantFactChecks = factCheckLookup.items.filter((fc) => aboutEvent({ title: fc.title ?? "", snippet: `${fc.claim_text ?? ""}` }));
   const relevantNonSocial = foundSoFar.filter((r) => classifySourceType(r.url) !== "social media" && aboutEvent(r)).length + relevantFactChecks.length;
@@ -7988,15 +7997,17 @@ async function verifyClaimCascade(
   // outlet's pages, which the media rule's outlet tie needs, never give theirs up
   const yieldsSlot = (r: any) => Boolean(passesRelevance) && !passesRelevance!(r) && !(outletDomains.length > 0 && onOutletSite(r.url, outletDomains));
   const firmCount = [...assembled.kept, ...assembled.added].filter((r: any) => !yieldsSlot(r)).length;
+  const exactSplit = splitExactMatches(exactUsable, exactCheckOrDebunk);
   const exactAdded = addOnTop(
     [...assembled.kept, ...assembled.added],
-    exactUsable,
+    exactSplit.evidence,
     Math.max(0, Math.min(EXACT_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - firmCount)),
     isSameSource
   );
   if (exactSpan) {
     console.log(
-      `[Search] Exact-text search: ${exactResults.length} result(s), ${exactUsable.length} quote the text off social media, ${exactAdded.length} added` +
+      `[Search] Exact-text search: ${exactResults.length} result(s), ${exactUsable.length} quote the text off social media, ` +
+        `${exactSplit.evidence.length} of them a fact-check or debunk, ${exactSplit.copies.length} a copy of the text (never a source), ${exactAdded.length} added` +
         `${exactAdded.length > 0 ? ` (${exactAdded.map((r: any) => r.url).join(" | ")})` : ""}.`
     );
   }
@@ -8113,6 +8124,17 @@ async function verifyClaimCascade(
   // Relevant exact-text and fact-check pages rank above the news search's results (see rankAboveNews)
   const ranksAboveNews = (r: any) => (String(r.id ?? "").endsWith("-x") || sourceTypeOf(r) === "fact-checker") && (quotesPost(r) || aboutEvent(r));
   const liveSources = rankAboveNews([...keptSources, ...addedSources], ranksAboveNews, newsResult);
+  // The exact-text copies, one per site, that no other search made a source: shown to the model
+  // under the content being checked as earlier copies of the text, with their site and date
+  const earlierCopies: EarlierCopy[] = [];
+  for (const r of exactSplit.copies) {
+    const site = siteOf(r.url);
+    if (liveSources.some((s: any) => isSameSource(s, r)) || earlierCopies.some((c) => c.site === site)) continue;
+    if (earlierCopies.length < EARLIER_COPIES_MAX) earlierCopies.push({ site, date: isoDay(r.date) ?? null });
+  }
+  if (earlierCopies.length > 0) {
+    console.log(`[Search] Earlier copies of the text, shown as content being checked, not sources: ${earlierCopies.map((c) => `${c.site} (${c.date ?? "no date"})`).join(", ")}.`);
+  }
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
@@ -8580,7 +8602,7 @@ async function verifyClaimCascade(
         (unfurled.urlOnlyReason
           ? `\nTask: Check the claim taken from the URL against the numbered sources. You have not seen the page: do not state or imply what it says beyond those words, and say in "limitations" that the claim was read from the URL, not from the page.`
           : `\nTask: Rate what this post asserts, following WHAT TO RATE, and explain the factual context. That the post exists, who posted it and when go in "what_is_confirmed" and do not decide the verdict.`) +
-        checkedContentBlock(checkedContentOf(unfurled), output.contentLimits ?? CHECKED_CONTENT_LIMITS_FULL);
+        checkedContentBlock(checkedContentOf(unfurled), output.contentLimits ?? CHECKED_CONTENT_LIMITS_FULL, earlierCopies);
     } else if (isMedia) {
       const isVideo = mediaMime?.startsWith("video/");
       prompt += `PRIMARY SOURCE MULTIMODAL MEDIA FORENSIC INVESTIGATION:\n` +
@@ -8605,6 +8627,7 @@ async function verifyClaimCascade(
       if (detectedUrl) {
         prompt += `Associated URL: ${detectedUrl}\n`;
       }
+      prompt += checkedContentBlock([], output.contentLimits ?? CHECKED_CONTENT_LIMITS_FULL, earlierCopies);
     }
 
     if (isMedia || postHasMedia) {

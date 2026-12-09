@@ -2,7 +2,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EXACT_PHRASE_MAX_WORDS, EXACT_PHRASE_MIN_WORDS, exactPhraseQuery, exactPhraseSpan } from "./exactPhrase";
+import { EXACT_PHRASE_MAX_WORDS, EXACT_PHRASE_MIN_WORDS, exactPhraseQuery, exactPhraseSpan, splitExactMatches } from "./exactPhrase";
+import { CHECKED_CONTENT_LIMITS_FULL, checkedContentBlock } from "./checkedContent";
+import { evidenceRuleBreach } from "./evidenceRule";
+import { ratesClaimOrMedia } from "./mediaFactCheck";
+import { classifySourceType } from "./sourceType";
 
 const wordCount = (span: string | null) => (span ? span.split(" ").length : 0);
 
@@ -68,4 +72,32 @@ test("trims quotation marks and commas from the words it keeps", () => {
 
 test("the query is the phrase in double quotation marks", () => {
   assert.equal(exactPhraseQuery("tanks seen on Main Street"), '"tanks seen on Main Street"');
+});
+
+test("a false text claim found word for word on three sites that are not fact-checks never has a source to rest Supported on", () => {
+  // A made-up typed claim with no media, and the only pages found: three copies of its words
+  const claim = "The Glenmoor city council has voted to ban all bicycles from every road in the city starting next month";
+  const copies: Array<{ url: string; title: string; snippet: string; date: string | null }> = [
+    { url: "https://example-news-aggregator.com/a/1", title: "Glenmoor bans bicycles", snippet: claim, date: "2031-02-01" },
+    { url: "https://some-forum.example.org/t/99", title: "Did you hear?", snippet: `Shared: ${claim}`, date: null },
+    { url: "https://blog.example.net/post", title: "Big news for Glenmoor", snippet: claim, date: "2031-02-03" },
+  ];
+  type Match = { url: string; title: string; snippet: string; date: string | null };
+  const isCheckOrDebunk = (m: Match) =>
+    classifySourceType(m.url) === "fact-checker" || ratesClaimOrMedia(`${m.title} ${m.snippet}`, claim);
+  const split = splitExactMatches(copies, isCheckOrDebunk);
+  assert.equal(split.evidence.length, 0);
+  assert.equal(split.copies.length, 3);
+  // They reach the model only under the content being checked, with site and date and no number or address
+  const block = checkedContentBlock([], CHECKED_CONTENT_LIMITS_FULL, split.copies.map((c) => ({ site: new URL(c.url).hostname, date: c.date })));
+  assert.match(block, /Earlier copies of this text/);
+  assert.match(block, /example-news-aggregator\.com, dated 2031-02-01/);
+  assert.match(block, /some-forum\.example\.org, date not given/);
+  assert.doesNotMatch(block, /\[\d+\]|https?:\/\//);
+  // With no numbered source, a Supported answer breaks the evidence rule, so it is not shown as Supported
+  const answer = { overall_verdict: { verdict_label: "Supported", takeaway: "Several sites report the ban [1]." } };
+  assert.deepEqual(evidenceRuleBreach("Supported", answer, []), { kind: "no_sources" });
+  // A page that debunks the words is a fact-check or debunk, and may be a numbered source
+  const debunk: Match = { url: "https://example-news-aggregator.com/b/2", title: "Viral Glenmoor bicycle ban claim is false", snippet: claim, date: null };
+  assert.equal(splitExactMatches([debunk], isCheckOrDebunk).evidence.length, 1);
 });

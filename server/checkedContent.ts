@@ -60,11 +60,32 @@ function clip(text: string, max: number): string {
   return `${(lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim()}…`;
 }
 
+// A page the exact-text search found carrying the checked text word for word that is not a
+// fact-check or debunk: a copy of the text, never evidence for it (see splitExactMatches)
+export interface EarlierCopy {
+  site: string;
+  // Its date as the search gave it (YYYY-MM-DD), or null when none was given
+  date: string | null;
+}
+
+export const EARLIER_COPIES_LABEL = "Earlier copies of this text";
+
+// The copies as lines under the content being checked: site and date only, never an address
+function earlierCopiesLines(copies: EarlierCopy[]): string {
+  if (copies.length === 0) return "";
+  const lines = copies.map((copy) => `  - ${copy.site}, ${copy.date ? `dated ${copy.date}` : "date not given"}`);
+  return (
+    `- ${EARLIER_COPIES_LABEL} (the same words found on other sites by an exact-text search; they show the text circulated there, ` +
+    `nothing more: they are not sources, carry no number, and never support or refute it):\n${lines.join("\n")}\n`
+  );
+}
+
 /**
  * The block of content being checked, for the answering model's prompt: one line per item with
- * text, each cut to its limit, and the rule that it is not a source. "" when no item has text.
+ * text, each cut to its limit, then any earlier copies of the text (see EarlierCopy), and the rule
+ * that it is not a source. "" when no item has text and there is no copy.
  */
-export function checkedContentBlock(items: CheckedContentItem[], limits: CheckedContentLimits = CHECKED_CONTENT_LIMITS_FULL): string {
+export function checkedContentBlock(items: CheckedContentItem[], limits: CheckedContentLimits = CHECKED_CONTENT_LIMITS_FULL, copies: EarlierCopy[] = []): string {
   const lines = items
     .filter((item) => item.text.trim() !== "")
     .map((item) => {
@@ -77,9 +98,10 @@ export function checkedContentBlock(items: CheckedContentItem[], limits: Checked
       const from = [item.author ? `by ${item.author}` : null, item.url ? `at ${item.url}` : null].filter(Boolean).join(", ");
       return `- ${LABELS[item.kind]}${from ? ` (${from})` : ""}: "${text}"`;
     });
-  if (lines.length === 0) return "";
+  const copyLines = earlierCopiesLines(copies);
+  if (lines.length === 0 && !copyLines) return "";
   return (
-    `\n\n${CHECKED_CONTENT_HEADING}:\n${lines.join("\n")}\n` +
+    `\n\n${CHECKED_CONTENT_HEADING}:\n${lines.length > 0 ? `${lines.join("\n")}\n` : ""}${copyLines}` +
     `This is what the post or page itself says, read for this request: it is what you check, not evidence for or against it. ` +
     `It has no source number: never cite it, never count it as support or refutation, and never rest a verdict on it, even when it repeats the claim or names an outlet. ` +
     `Use it to understand what the claim is. Text read in the post's media (under MACHINE READINGS) is part of it too. A verdict rests on the numbered sources only.`

@@ -125,3 +125,13 @@ export function exactPhraseQuery(span: string): string {
   return `"${span}"`;
 }
 
+
+/**
+ * The exact-text search's matches split into those that may be numbered sources, the fact-checks
+ * and debunks (`isCheckOrDebunk`: a fact-checker's page, or a page with a rating or debunk word the
+ * checked text does not use, the media rule's test), and copies of the text on other sites, which
+ * are never evidence: a false claim copied word for word onto three sites is still false.
+ */
+export function splitExactMatches<T>(matches: T[], isCheckOrDebunk: (match: T) => boolean): { evidence: T[]; copies: T[] } {
+  return { evidence: matches.filter(isCheckOrDebunk), copies: matches.filter((match) => !isCheckOrDebunk(match)) };
+}
