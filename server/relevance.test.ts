@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, monthYearFound, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms, snippetSentences } from "./relevance";
+import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, monthYearFound, placeNameForms, placeNamesIn, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms, snippetSentences } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -139,7 +139,8 @@ test("a caption-search fact-check page needs an event word by its stem and the p
   // writer gave a person as the only anchor and named the places in its neutral query
   const terms: RelevanceTerms = { anchors: [{ en: "Dana Quill", hi: null, ambiguous: false }], eventWords: ["plane", "crashing"] };
   const places = postPlaceTerms("Millbrook Ostland plane crash", "NEW FOOTAGE Plane crashing in Millbrook Ostland moments ago", terms);
-  assert.deepEqual(places, ["Millbrook", "Ostland"]);
+  // The neutral query's places the post names, then the unambiguous anchors
+  assert.deepEqual(places, ["Millbrook", "Ostland", "Dana Quill"]);
   const month = postMonthOf("2031-03-14 09:20 UTC");
   assert.deepEqual(month, { month: 2, year: 2031 });
   const post = { places, month };
@@ -202,4 +203,23 @@ test("a snippet is split into sentences and lines", () => {
   assert.deepEqual(snippetSentences("One here. Two there!\nThree - Four"), ["One here.", "Two there!", "Three", "Four"]);
   assert.deepEqual(snippetSentences("Up 3.5 per cent. Next"), ["Up 3.5 per cent.", "Next"]);
   assert.deepEqual(snippetSentences(null), []);
+});
+
+test("place names are kept as one phrase, with their shorter forms, and taken from the anchors too", () => {
+  assert.deepEqual(placeNamesIn("Harlow Beach Kestria plane crash"), ["Harlow Beach", "Kestria"]);
+  assert.deepEqual(placeNamesIn("New Avonford Upper Marsh Pradesh market fire"), ["New Avonford", "Upper Marsh Pradesh"]);
+  assert.deepEqual(placeNameForms("West Harlow Beach"), ["West Harlow Beach", "Harlow Beach"]);
+  assert.deepEqual(placeNameForms("Harlow Beach County"), ["Harlow Beach County", "Harlow Beach"]);
+  assert.deepEqual(placeNameForms("New Avonford"), ["New Avonford"]);
+  // A made-up post: a jet crash in "West Harlow Beach", named by the anchors only
+  const terms: RelevanceTerms = { anchors: [{ en: "Skyjet", hi: null, ambiguous: false }, { en: "West Harlow Beach", hi: null, ambiguous: false }, { en: "Riverside", hi: null, ambiguous: true }], eventWords: ["crash"] };
+  const places = postPlaceTerms("Skyjet crash West Harlow Beach", "Jet goes down near West Harlow Beach", terms);
+  assert.deepEqual(places, ["West Harlow Beach", "Skyjet", "Harlow Beach"]);
+  // "Harlow" or "Beach" alone is no place, and an ambiguous anchor is not made one
+  assert.equal(places.includes("Harlow"), false);
+  assert.equal(places.includes("Riverside"), false);
+  // A fact-check naming "Harlow Beach County" comes in; one naming only another "Beach" does not
+  const post = { places, month: null };
+  assert.equal(isRelevantFactCheckPage({ title: "Fact check: pilot was not named in the crash in Harlow Beach County" }, terms, post), true);
+  assert.equal(isRelevantFactCheckPage({ title: "Fact check: old video of a crash on a beach" }, terms, post), false);
 });

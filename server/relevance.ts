@@ -144,24 +144,89 @@ export function monthYearFound(text: string, when: PostMonth): boolean {
 
 // Words that name a kind of place, not a place: one alone does not pin a place down
 const GENERIC_PLACE_WORDS = new Set(
-  "north south east west new old upper lower greater central county city state district village town park port mount lake river beach street road bay island valley hill hills saint st".split(" ")
+  "north south east west new old upper lower greater central county city state district village town park port mount lake river beach street road bay island valley hill hills saint st pradesh nagar province region".split(" ")
 );
+// Words that begin a place's name ("New Delhi", "West Palm Beach", "Los Angeles") and words that
+// end one ("Palm Beach", "Uttar Pradesh", "Jefferson County"): kept with the word they belong to
+const PLACE_PREFIXES = new Set("new north south east west upper lower greater central old san santa los las el la le al port fort saint st mount mt lake".split(" "));
+const PLACE_SUFFIXES = new Set("county city state district village town park beach bay island islands valley hill hills river lake street road pradesh nagar province region heights springs falls".split(" "));
+const DIRECTION_PREFIXES = new Set("north south east west upper lower greater central".split(" "));
+const ADMIN_SUFFIXES = new Set("county city state district province region".split(" "));
 
 /**
- * The places the post names, as the query writer's English neutral query has them (anchors first,
- * then what happened): each capitalized word there that the post's own text also has, other than
- * an event word, an anchor, a month name or a word for a kind of place (County, Beach, North).
+ * A place's name with the shorter forms a report may use: without a leading direction ("West
+ * Palm Beach" is also "Palm Beach") or a trailing administrative word ("Palm Beach County" is also
+ * "Palm Beach"), each kept only while it has two words or more.
+ */
+export function placeNameForms(name: string): string[] {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const forms = [words.join(" ")];
+  if (words.length >= 3 && DIRECTION_PREFIXES.has(normalize(words[0]))) forms.push(words.slice(1).join(" "));
+  if (words.length >= 3 && ADMIN_SUFFIXES.has(normalize(words[words.length - 1]))) forms.push(words.slice(0, -1).join(" "));
+  return [...new Set(forms)];
+}
+
+/**
+ * The place names in a run of text, each as one phrase: capitalized words joined with the words
+ * that begin or end a name ("New Delhi", "Palm Beach", "Uttar Pradesh"); two names side by side
+ * ("Greenacres Florida") stay two. A word for a kind of place alone ("Beach") is no name.
+ */
+export function placeNamesIn(text: string): string[] {
+  const names: string[] = [];
+  let current: string[] = [];
+  let hasCore = false;
+  const flush = () => {
+    if (hasCore) names.push(current.join(" "));
+    current = [];
+    hasCore = false;
+  };
+  for (const word of text.split(/[^\p{L}\p{M}\p{N}'.-]+/u).filter(Boolean)) {
+    const key = normalize(word).replace(/\.$/, "");
+    if (!/^\p{Lu}/u.test(word)) {
+      flush();
+      continue;
+    }
+    if (PLACE_SUFFIXES.has(key) && hasCore) {
+      current.push(word);
+    } else if (PLACE_PREFIXES.has(key)) {
+      if (hasCore) flush();
+      current.push(word);
+    } else {
+      if (hasCore) flush();
+      current.push(word);
+      hasCore = true;
+    }
+  }
+  flush();
+  return names;
+}
+
+/**
+ * The places the post names: those in the query writer's English neutral query (anchors first,
+ * then what happened) that the post's own text also has, each as one phrase (see placeNamesIn),
+ * and the unambiguous anchors with their shorter forms (see placeNameForms). An event word, a
+ * month name, a word for people, or a word for a kind of place alone is never one.
  */
 export function postPlaceTerms(neutralQuery: string | null | undefined, postText: string | null | undefined, terms: RelevanceTerms): string[] {
-  if (!neutralQuery || !postText) return [];
-  const anchorSpellings = new Set(terms.anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x)).map(normalize));
   const places: string[] = [];
-  for (const word of neutralQuery.split(/[^\p{L}\p{M}\p{N}'-]+/u)) {
-    const key = normalize(word);
-    if (key.length < 3 || !/^\p{Lu}/u.test(word) || places.some((p) => normalize(p) === key)) continue;
-    if (GENERIC_PLACE_WORDS.has(key) || MONTHS_EN.includes(key) || anchorSpellings.has(key) || PEOPLE_WORDS.has(key)) continue;
-    if (terms.eventWords.some((event) => eventStemFound(word, event, []))) continue;
-    if (containsWord(postText, word)) places.push(word);
+  const add = (place: string) => {
+    if (!places.some((p) => normalize(p) === normalize(place))) places.push(place);
+  };
+  const usable = (name: string) => {
+    const key = normalize(name);
+    if (key.length < 3 || GENERIC_PLACE_WORDS.has(key) || MONTHS_EN.includes(key) || PEOPLE_WORDS.has(key)) return false;
+    return !terms.eventWords.some((event) => eventStemFound(name, event, []));
+  };
+  if (neutralQuery && postText) {
+    for (const name of placeNamesIn(neutralQuery)) {
+      if (usable(name) && containsWord(postText, name)) add(name);
+    }
+  }
+  for (const anchor of terms.anchors) {
+    if (anchor.ambiguous) continue;
+    for (const spelling of [anchor.en, anchor.hi]) {
+      if (spelling) for (const form of placeNameForms(spelling)) if (usable(form)) add(form);
+    }
   }
   return places;
 }
