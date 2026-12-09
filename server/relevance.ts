@@ -60,10 +60,15 @@ const wordPattern = (term: string, flags: string) =>
  */
 export function eventWordFound(text: string, word: string, anchors: Anchor[]): boolean {
   if (!word.trim()) return false;
+  return foundOutsideNames(text, wordPattern(word, "giu"), anchors);
+}
+
+// Whether `pattern` matches `text` somewhere other than in a name with an anchor in it (see eventWordFound)
+function foundOutsideNames(text: string, pattern: RegExp, anchors: Anchor[]): boolean {
   const source = text.normalize("NFC");
   const spellings = anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x && x.trim()));
   const anchorSpans = spellings.flatMap((spelling) => [...source.matchAll(wordPattern(spelling, "giu"))].map((m) => [m.index as number, (m.index as number) + m[0].length]));
-  for (const m of source.matchAll(wordPattern(word, "giu"))) {
+  for (const m of source.matchAll(pattern)) {
     const start = m.index as number;
     const end = start + m[0].length;
     if (anchorSpans.some(([a, b]) => a <= start && end <= b)) continue;
@@ -74,6 +79,91 @@ export function eventWordFound(text: string, word: string, anchors: Anchor[]): b
     return true;
   }
   return false;
+}
+
+/**
+ * One English word as a pattern for its common forms: "crash", "crashed", "crashing" and "crashes"
+ * all match each other, "plane" matches "planes" but not "plan" or "planned", and "dropped"
+ * matches "drop". Words in other scripts, and words with digits, are matched as they are.
+ */
+export function stemPattern(word: string): string {
+  const w = normalize(word);
+  if (!/^[a-z]+$/.test(w)) return escapeRegExp(w);
+  const undouble = (base: string) => (/([b-df-hj-km-np-rt-y])\1$/.test(base) ? base.slice(0, -1) : base);
+  // A base that ends in y: fly, flies, flied, flying
+  const yForms = (base: string) => `${base.slice(0, -1)}(?:y|ys|ies|ied|ying|yed)`;
+  if (/(ies|ied)$/.test(w) && w.length >= 5) return yForms(`${w.slice(0, -3)}y`);
+  // A form with -ing or -ed: the base may have lost an "e" (collided, collide) or doubled its last letter (dropped)
+  const suffixed = w.length >= 6 && w.endsWith("ing") ? w.slice(0, -3) : w.length >= 5 && w.endsWith("ed") ? w.slice(0, -2) : null;
+  const anyForm = (base: string) => `${base}(?:${base.slice(-1)}?(?:ed|ing)|e|es|ed|ing|s)?`;
+  if (suffixed) return anyForm(undouble(suffixed));
+  let base = w;
+  if (/(s|x|z|ch|sh)es$/.test(base)) base = base.slice(0, -2);
+  else if (base.length >= 5 && base.endsWith("s") && !/(ss|us|is)$/.test(base)) base = base.slice(0, -1);
+  if (base.endsWith("y") && base.length >= 4 && !/[aeiou]y$/.test(base)) return yForms(base);
+  // A word that ends in e keeps it, so "plane" does not match "plan" or "planned"
+  if (base.length >= 4 && base.endsWith("e")) return `${base.slice(0, -1)}(?:e|es|ed|ing)`;
+  return `${base}(?:${base.slice(-1)}?(?:ed|ing)|es|ed|ing|s)?`;
+}
+
+/** Like eventWordFound, with each English word matched by its stem (see stemPattern) */
+export function eventStemFound(text: string, word: string, anchors: Anchor[]): boolean {
+  const words = normalize(word).split(" ").filter(Boolean);
+  if (words.length === 0) return false;
+  const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${words.map(stemPattern).join("\\s+")}(?![\\p{L}\\p{M}\\p{N}])`, "giu");
+  return foundOutsideNames(text, pattern, anchors);
+}
+
+export const MONTH_NAMES_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS_EN = MONTH_NAMES_EN.map((m) => m.toLowerCase());
+const MONTHS_HI = ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"];
+// Short English names that are not also everyday words ("may", "march" are matched only in full)
+const MONTHS_SHORT: Array<string | null> = ["jan", "feb", null, "apr", null, "jun", "jul", "aug", "sept|sep", "oct", "nov", "dec"];
+
+export interface PostMonth {
+  // 0 for January
+  month: number;
+  year: number;
+}
+
+/** The month and year of a post's date ("2026-11-01 14:05 UTC" or "2026-11-01"), or null */
+export function postMonthOf(publishedDate: string | null | undefined): PostMonth | null {
+  const match = publishedDate?.match(/^(\d{4})-(\d{2})-/);
+  if (!match) return null;
+  const month = Number(match[2]) - 1;
+  return month >= 0 && month <= 11 ? { month, year: Number(match[1]) } : null;
+}
+
+/** Whether `text` names the post's month (in English, in full or short, or in Hindi) and its year, as whole words */
+export function monthYearFound(text: string, when: PostMonth): boolean {
+  const year = new RegExp(`(?<![\\p{N}])${when.year}(?![\\p{N}])`, "u");
+  if (!year.test(text)) return false;
+  const names = [MONTHS_EN[when.month], MONTHS_HI[when.month], ...(MONTHS_SHORT[when.month]?.split("|") ?? [])];
+  return names.some((name) => containsWord(text, name) || (/^[a-z]+$/.test(name) && new RegExp(`(?<![\\p{L}])${name}\\.`, "iu").test(text)));
+}
+
+// Words that name a kind of place, not a place: one alone does not pin a place down
+const GENERIC_PLACE_WORDS = new Set(
+  "north south east west new old upper lower greater central county city state district village town park port mount lake river beach street road bay island valley hill hills saint st".split(" ")
+);
+
+/**
+ * The places the post names, as the query writer's English neutral query has them (anchors first,
+ * then what happened): each capitalized word there that the post's own text also has, other than
+ * an event word, an anchor, a month name or a word for a kind of place (County, Beach, North).
+ */
+export function postPlaceTerms(neutralQuery: string | null | undefined, postText: string | null | undefined, terms: RelevanceTerms): string[] {
+  if (!neutralQuery || !postText) return [];
+  const anchorSpellings = new Set(terms.anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x)).map(normalize));
+  const places: string[] = [];
+  for (const word of neutralQuery.split(/[^\p{L}\p{M}\p{N}'-]+/u)) {
+    const key = normalize(word);
+    if (key.length < 3 || !/^\p{Lu}/u.test(word) || places.some((p) => normalize(p) === key)) continue;
+    if (GENERIC_PLACE_WORDS.has(key) || MONTHS_EN.includes(key) || anchorSpellings.has(key) || PEOPLE_WORDS.has(key)) continue;
+    if (terms.eventWords.some((event) => eventStemFound(word, event, []))) continue;
+    if (containsWord(postText, word)) places.push(word);
+  }
+  return places;
 }
 
 /** Whether a result with this title and snippet is about the claim's event (see the top of this file). */
@@ -87,12 +177,27 @@ export function isRelevantResult(source: { title?: unknown; snippet?: unknown },
 
 /**
  * Whether a fact-checker's page is about the claim's event, judged from its title and the claim
- * it rates (when known) against the same anchors and event words, never from its snippet: a
- * fact-checker's snippet is often its list of other fact-checks, whose headlines name other
- * events in the same place. A page whose own title is about something else is not relevant.
+ * it rates (when known), never from its snippet: a fact-checker's snippet is often its list of
+ * other fact-checks, whose headlines name other events in the same place. One of the two must have
+ * an event word, matched by its stem ("crashing" matches "crashed"), and pin the event down: an
+ * anchor (as in isRelevantResult), a place the post names (see postPlaceTerms), or the post's
+ * month and year. A page whose own title is about something else is not relevant, and a page
+ * about the same event that names the county rather than the town comes in by its date.
  */
-export function isRelevantFactCheckPage(page: { title?: unknown; ratedClaim?: unknown }, terms: RelevanceTerms): boolean {
-  return [page.title, page.ratedClaim].some((text) => typeof text === "string" && text.trim() !== "" && isRelevantResult({ title: text }, terms));
+export function isRelevantFactCheckPage(
+  page: { title?: unknown; ratedClaim?: unknown },
+  terms: RelevanceTerms,
+  post: { places?: string[]; month?: PostMonth | null } = {}
+): boolean {
+  return [page.title, page.ratedClaim].some((value) => {
+    if (typeof value !== "string" || value.trim() === "") return false;
+    const text = value;
+    const eventOk = terms.eventWords.length === 0 || terms.eventWords.some((word) => eventStemFound(text, word, terms.anchors));
+    if (!eventOk) return false;
+    const found = terms.anchors.filter((anchor) => anchorFound(text, anchor));
+    const anchorsOk = found.some((anchor) => !anchor.ambiguous) || found.filter((anchor) => anchor.ambiguous).length >= 2;
+    return anchorsOk || (post.places ?? []).some((place) => containsWord(text, place)) || (post.month ? monthYearFound(text, post.month) : false);
+  });
 }
 
 // Words for people or roles. They say who, not what happened, so they are never event words.

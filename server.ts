@@ -45,7 +45,7 @@ import { collectSecrets, installConsoleRedaction, redactJson } from "./server/re
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
-import { describeAnchors, isRelevantFactCheckPage, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
+import { MONTH_NAMES_EN, describeAnchors, isRelevantFactCheckPage, isRelevantResult, postMonthOf, postPlaceTerms, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
@@ -7776,8 +7776,20 @@ async function verifyClaimCascade(
   // A fact-checker's page from the caption search is judged by its title and rated claim alone
   // (see isRelevantFactCheckPage): its snippet often lists its other fact-checks' headlines
   const captionFactCheck = (r: any) => String(r.id ?? "").endsWith("-c") && sourceTypeOf(r) === "fact-checker";
+  // Besides an anchor, such a page's title or rated claim may pin the event down by a place the
+  // post names or by the post's month and year (a page naming the county rather than the town)
+  const factCheckPost = {
+    places: relevance && captionText ? postPlaceTerms(writtenQuery?.neutralQuery, unfurled?.verbatimContent, relevance) : [],
+    month: postMonthOf(unfurled?.publishedDate),
+  };
+  if (relevance && captionText) {
+    console.log(
+      `[Search] Caption-search fact-check pages are judged by title or rated claim: an event word and an anchor, ` +
+        `a place the post names (${factCheckPost.places.join(", ") || "none"}) or ${factCheckPost.month ? `${MONTH_NAMES_EN[factCheckPost.month.month]} ${factCheckPost.month.year}` : "no post month"}.`
+    );
+  }
   const relevantResult = (r: any, terms: RelevanceTerms) =>
-    captionFactCheck(r) ? isRelevantFactCheckPage({ title: r.title, ratedClaim: r.claim_text }, terms) : isRelevantResult(r, terms);
+    captionFactCheck(r) ? isRelevantFactCheckPage({ title: r.title, ratedClaim: r.claim_text }, terms, factCheckPost) : isRelevantResult(r, terms);
   const aboutEvent = (r: any) =>
     relevance
       ? relevantResult(r, relevance)

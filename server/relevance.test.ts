@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, eventWordFound, isRelevantFactCheckPage, isRelevantResult, readRelevanceTerms, RelevanceTerms } from "./relevance";
+import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantResult, monthYearFound, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -132,4 +132,51 @@ test("a fact-checker's page is judged by its title and rated claim, never by a s
   // Its own title, or the claim it rates, naming the place and the event does
   assert.equal(isRelevantFactCheckPage({ title: "Video does not show the plane crash in Millbrook" }, crash), true);
   assert.equal(isRelevantFactCheckPage({ title: "Old clip shared out of context", ratedClaim: "Footage shows a plane crash in Millbrook" }, crash), true);
+});
+
+test("a caption-search fact-check page needs an event word by its stem and the post's place or month and year", () => {
+  // A made-up post: a plane crashing in the town of Millbrook, posted in March 2031; the query
+  // writer gave a person as the only anchor and named the places in its neutral query
+  const terms: RelevanceTerms = { anchors: [{ en: "Dana Quill", hi: null, ambiguous: false }], eventWords: ["plane", "crashing"] };
+  const places = postPlaceTerms("Millbrook Ostland plane crash", "NEW FOOTAGE Plane crashing in Millbrook Ostland moments ago", terms);
+  assert.deepEqual(places, ["Millbrook", "Ostland"]);
+  const month = postMonthOf("2031-03-14 09:20 UTC");
+  assert.deepEqual(month, { month: 2, year: 2031 });
+  const post = { places, month };
+  // An unrelated product's fact-check stays out, with the place and the date in its snippet or not
+  assert.equal(isRelevantFactCheckPage({ title: "Fact Check: No Evidence That Scented Candles Cause Illness" }, terms, post), false);
+  assert.equal(isRelevantFactCheckPage({ title: "Fact Check: Scented candles sold in Millbrook in March 2031 are safe" }, terms, post), false);
+  // A fact-check of the same crash naming the county instead of the town comes in by its month and year
+  const county = { title: "Fact Check: Pilot Was NOT Named In Plane That Crashed In Harlow County In March 2031" };
+  assert.equal(isRelevantFactCheckPage(county, terms, post), true);
+  assert.equal(isRelevantFactCheckPage(county, terms, { places, month: { month: 2, year: 2030 } }), false);
+  assert.equal(isRelevantFactCheckPage(county, terms, { places, month: null }), false);
+  // Or by a place the post names, or by the anchor
+  assert.equal(isRelevantFactCheckPage({ title: "Video of a plane crash in Ostland is real" }, terms, post), true);
+  assert.equal(isRelevantFactCheckPage({ title: "Dana Quill was not on the crashed plane" }, terms, post), true);
+  // An event word alone, or the place and date alone, are not enough
+  assert.equal(isRelevantFactCheckPage({ title: "Old video of a plane crash shared as new" }, terms, post), false);
+});
+
+test("event words match by stem in a fact-check page's title", () => {
+  const anchors: RelevanceTerms["anchors"] = [];
+  assert.equal(eventStemFound("Plane That Crashed In Harlow County", "crashing", anchors), true);
+  assert.equal(eventStemFound("Planes collide over the bay", "collided", anchors), true);
+  assert.equal(eventStemFound("Two trucks crash", "crashes", anchors), true);
+  assert.equal(eventStemFound("Supplies dropped by air", "drop", anchors), true);
+  // "plane" is not "plan" or "planned", and "crash" is not "crashpad"
+  assert.equal(eventStemFound("Council planned a new park", "plane", anchors), false);
+  assert.equal(eventStemFound("A crashpad review", "crash", anchors), false);
+  // Words in other scripts are matched as they are
+  assert.equal(eventStemFound("विमान दुर्घटना का वीडियो", "दुर्घटना", anchors), true);
+});
+
+test("the post's month and year are found in full, short or Hindi form, with the year", () => {
+  const when = { month: 10, year: 2031 };
+  assert.equal(monthYearFound("Crash on Nov. 1, 2031", when), true);
+  assert.equal(monthYearFound("Crash in November 2031", when), true);
+  assert.equal(monthYearFound("नवंबर 2031 में विमान दुर्घटना", when), true);
+  assert.equal(monthYearFound("Crash in November 2030", when), false);
+  assert.equal(monthYearFound("Crash in October 2031", when), false);
+  assert.equal(monthYearFound("Crash on Nov 1", when), false);
 });
