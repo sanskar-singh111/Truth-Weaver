@@ -47,7 +47,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { MONTH_NAMES_EN, describeAnchors, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, postMonthOf, postPlaceTerms, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
-import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
+import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, rankAboveNews, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { exactPhraseQuery, exactPhraseSpan } from "./server/exactPhrase";
@@ -8110,7 +8110,9 @@ async function verifyClaimCascade(
     listed.video_claims = [...new Set([...(listed.video_claims ?? []), ...fc.video_claims])];
     return false;
   });
-  const liveSources = [...keptSources, ...addedSources];
+  // Relevant exact-text and fact-check pages rank above the news search's results (see rankAboveNews)
+  const ranksAboveNews = (r: any) => (String(r.id ?? "").endsWith("-x") || sourceTypeOf(r) === "fact-checker") && (quotesPost(r) || aboutEvent(r));
+  const liveSources = rankAboveNews([...keptSources, ...addedSources], ranksAboveNews, newsResult);
   if (liveSources.length > 0 || assembled.leftOut.length > 0) {
     const via = (r: any) => {
       const id = String(r.id ?? "");
@@ -8220,6 +8222,7 @@ async function verifyClaimCascade(
       }
     }
     const factChecks = [...factCheckLookup.items.slice(0, limits.maxFactChecks), ...videoFactChecks.filter(forRated).slice(0, limits.maxVideoFactChecks)];
+    search = rankAboveNews(search, ranksAboveNews, newsResult);
     return { search, factChecks, firstFactCheckNumber: search.length + 1, ratedClaims: rated.size };
   };
 

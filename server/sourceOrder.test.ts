@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addOnTop, assembleSources, giveUpSlots, orderSources, pickPagesToRead, SourceType, keepWithReserved } from "./sourceOrder";
+import { addOnTop, assembleSources, giveUpSlots, orderSources, pickPagesToRead, SourceType, keepWithReserved, rankAboveNews } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -156,4 +156,17 @@ test("sources that fail the relevance check give their slots up to pages waiting
   assert.deepEqual(urls(giveUpSlots(listed, 9, 8, fails).kept), ["a", "c"]);
   // Nothing yields: nothing is dropped
   assert.deepEqual(giveUpSlots(listed, 9, 8, (_: Listed) => false).dropped, []);
+});
+
+test("relevant exact-text and fact-check pages rank above news-search results; nothing moves without one ahead", () => {
+  type Listed = { id: string; above: boolean };
+  const src = (id: string, above = false): Listed => ({ id, above });
+  const listed = [src("first-1"), src("news-1"), src("news-2"), src("first-2"), src("exact-1", true), src("factcheck-1", true)];
+  const isNews = (s: Listed) => s.id.startsWith("news");
+  const above = (s: Listed) => s.above;
+  assert.deepEqual(rankAboveNews(listed, above, isNews).map((s) => s.id), ["first-1", "exact-1", "factcheck-1", "news-1", "news-2", "first-2"]);
+  const noNews = [src("first-1"), src("exact-1", true), src("first-2")];
+  assert.deepEqual(rankAboveNews(noNews, above, isNews).map((s) => s.id), ["first-1", "exact-1", "first-2"]);
+  const alreadyAhead = [src("exact-1", true), src("news-1")];
+  assert.deepEqual(rankAboveNews(alreadyAhead, above, isNews).map((s) => s.id), ["exact-1", "news-1"]);
 });

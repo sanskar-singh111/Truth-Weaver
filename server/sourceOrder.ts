@@ -140,6 +140,19 @@ export function giveUpSlots<T>(listed: T[], addedOnTop: number, max: number, yie
 }
 
 /**
+ * `listed` with the sources that `ranksAbove` picks (relevant exact-text and fact-check pages)
+ * moved up to just before the first news-search result that comes ahead of them. Nothing moves
+ * when no news-search result is ahead of them; the order is otherwise kept.
+ */
+export function rankAboveNews<T>(listed: T[], ranksAbove: (source: T) => boolean, isNews: (source: T) => boolean): T[] {
+  const firstNews = listed.findIndex((source) => isNews(source) && !ranksAbove(source));
+  if (firstNews < 0) return [...listed];
+  const before = listed.slice(0, firstNews);
+  const after = listed.slice(firstNews);
+  return [...before, ...after.filter(ranksAbove), ...after.filter((source) => !ranksAbove(source))];
+}
+
+/**
  * The sources whose pages are read (see addPageExcerpts in server.ts): up to `max` that are
  * about the claim, fact-checkers first, then news, each in the order the model is shown them.
  * No other type is read, and snippet length plays no part.
