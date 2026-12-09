@@ -126,6 +126,23 @@ test("review, listing, booking and coupon sites are never sources, in any countr
   }
 });
 
+test("real-estate listing sites are never sources; a news page about housing is", () => {
+  for (const url of [
+    "https://www.apartments.com/10-some-ave-sometown-ca-unit-1/abc123",
+    "https://www.zillow.com/homedetails/1-Some-St-Sometown-CA-00000/1_zpid/",
+    "https://www.realtor.com/realestateandhomes-detail/1-Some-St_Sometown_CA_00000",
+    "https://www.99acres.com/some-flat-in-some-sector-ffid",
+    "https://www.magicbricks.com/propertyDetails/some-flat",
+    "https://housing.com/in/buy/resale/page/123-some-flat",
+    "https://m.trulia.com/home/1-some-st",
+  ]) {
+    assert.equal(notASourceReason(url), "a real-estate listing site", url);
+  }
+  for (const url of ["https://www.reuters.com/world/housing-market-slows", "https://www.affordablehousingnews.com/story", "https://www.notzillow.com/x"]) {
+    assert.equal(notASourceReason(url), null, url);
+  }
+});
+
 test("a listed fact-checker's site or desk is told from a page that only says fact-check", () => {
   for (const url of ["https://factly.in/some-check", "https://english.factcrescendo.com/2026/01/01/x", "https://apnews.com/hub/ap-fact-check/some"]) {
     assert.equal(onListedFactChecker(url), true, url);

@@ -132,12 +132,14 @@ export function classifySourceType(rawUrl: unknown, fromFactCheckApi: boolean = 
 // Review, listing, booking and coupon sites: a business's reviews, a hotel's rates, a shop's
 // codes. A place's name in a query brings them up, and they report nothing about an event.
 const LISTING_SITE = "a review, listing, booking or coupon site";
+// Real-estate listing sites: a home or flat for sale or rent; a place's name brings them up too
+const REAL_ESTATE_SITE = "a real-estate listing site";
 
 // Pages that are never kept as sources, whatever a search returns them for: a search
 // provider's own write-ups (Tavily's knowledge pages), and company-profile directories, which
 // list what a firm says of itself and report nothing, prediction markets, whose odds are bets
 // on what may happen, not evidence of what did, and review, listing, booking and coupon sites
-// (see LISTING_SITE).
+// (see LISTING_SITE), real-estate listing sites among them (see REAL_ESTATE_SITE).
 const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = [
   { domain: "tavily.com", path: "/knowledge", why: "a search provider's own knowledge page" },
   ...[
@@ -152,6 +154,13 @@ const NOT_SOURCE_PAGES: Array<{ domain: string; path?: string; why: string }> = 
     "yellowpages.com", "foursquare.com", "retailmenot.com", "slickdeals.net", "dealspotr.com", "knoji.com", "wethrift.com",
     "offers.com", "dealnews.com", "hotdeals.com",
   ].map((domain) => ({ domain, why: LISTING_SITE })),
+  ...[
+    "apartments.com", "zillow.com", "realtor.com", "realtor.ca", "trulia.com", "redfin.com", "redfin.ca", "homes.com",
+    "rent.com", "zumper.com", "apartmentlist.com", "hotpads.com", "apartmentguide.com", "rentcafe.com", "loopnet.com",
+    "movoto.com", "homesnap.com", "rightmove.co.uk", "zoopla.co.uk", "onthemarket.com", "realestate.com.au", "domain.com.au",
+    "99acres.com", "magicbricks.com", "housing.com", "nobroker.in", "commonfloor.com", "makaan.com", "squareyards.com",
+    "proptiger.com", "propertyfinder.ae", "bayut.com",
+  ].map((domain) => ({ domain, why: REAL_ESTATE_SITE })),
 ];
 
 // Those with a site in many countries (tripadvisor.co.uk, expedia.ca, groupon.de), by name
