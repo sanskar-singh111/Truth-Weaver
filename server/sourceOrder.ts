@@ -123,20 +123,22 @@ export function addOnTop<T>(listed: T[], candidates: T[], max: number, isSame: (
 }
 
 /**
- * Slots given up to pages waiting on top: when the `listed` sources and the `addedOnTop` pages
- * added after them come to more than `max`, listed sources for which `yields` is true (they
- * fail the relevance check) are dropped, the last first, until all fit or none is left. A
- * source that passes is never dropped. Returns what stays, in its order, and what was dropped.
+ * The sources cut to `max` when there are more: dropped by tier, the lowest first, and within a
+ * tier the last first, so the order of what stays is kept. Tiers (see `tierOf`): 0, a source that
+ * fails the relevance check; 1, any other source; 2, a fact-check page about the event, dropped
+ * last; 3, never dropped (the post's own outlet's pages, which the media rule's outlet tie needs).
  */
-export function giveUpSlots<T>(listed: T[], addedOnTop: number, max: number, yields: (source: T) => boolean): { kept: T[]; dropped: T[] } {
-  let over = listed.length + addedOnTop - max;
-  const dropped: T[] = [];
-  for (let i = listed.length - 1; i >= 0 && over > 0; i--) {
-    if (!yields(listed[i])) continue;
-    dropped.push(listed[i]);
-    over--;
+export function fitSourcesToLimit<T>(listed: T[], max: number, tierOf: (source: T) => 0 | 1 | 2 | 3): { kept: T[]; dropped: T[] } {
+  let over = listed.length - max;
+  const dropped = new Set<T>();
+  for (const tier of [0, 1, 2] as const) {
+    for (let i = listed.length - 1; i >= 0 && over > 0; i--) {
+      if (tierOf(listed[i]) !== tier || dropped.has(listed[i])) continue;
+      dropped.add(listed[i]);
+      over--;
+    }
   }
-  return { kept: listed.filter((source) => !dropped.includes(source)), dropped: dropped.reverse() };
+  return { kept: listed.filter((source) => !dropped.has(source)), dropped: listed.filter((source) => dropped.has(source)) };
 }
 
 /**

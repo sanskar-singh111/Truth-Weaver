@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addOnTop, assembleSources, giveUpSlots, orderSources, pickPagesToRead, SourceType, keepWithReserved, rankAboveNews } from "./sourceOrder";
+import { addOnTop, assembleSources, fitSourcesToLimit, orderSources, pickPagesToRead, SourceType, keepWithReserved, rankAboveNews } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -135,27 +135,30 @@ test("up to the reserved number of a post's own outlet's pages keep a place past
   assert.deepEqual(keepWithReserved(ordered, 6, own, 0).kept, ["a", "b", "c", "d", "e", "f"]);
 });
 
-test("sources that fail the relevance check give their slots up to pages waiting on top, the last first; passing ones never do", () => {
-  const listed = [
-    { url: "a", relevant: true },
-    { url: "b", relevant: false },
-    { url: "c", relevant: true },
-    { url: "d", relevant: false },
-    { url: "e", relevant: false },
+test("over the source limit, failing sources go first, then the others, and fact-check pages about the event last", () => {
+  type Listed = { url: string; tier: 0 | 1 | 2 | 3 };
+  const listed: Listed[] = [
+    { url: "news-a", tier: 1 },
+    { url: "failing-b", tier: 0 },
+    { url: "factcheck-c", tier: 2 },
+    { url: "outlet-d", tier: 3 },
+    { url: "other-e", tier: 1 },
+    { url: "factcheck-f", tier: 2 },
+    { url: "exact-g", tier: 1 },
   ];
-  type Listed = (typeof listed)[number];
-  const fails = (s: Listed) => !s.relevant;
-  const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
+  const urls = (xs: Listed[]) => xs.map((x) => x.url);
+  const tier = (s: Listed) => s.tier;
   // Everything fits: nothing is dropped
-  assert.deepEqual(urls(giveUpSlots(listed, 3, 8, fails).kept), ["a", "b", "c", "d", "e"]);
-  // Two pages too many: the last two failing sources go, in their order
-  const two = giveUpSlots(listed, 5, 8, fails);
-  assert.deepEqual(urls(two.kept), ["a", "b", "c"]);
-  assert.deepEqual(urls(two.dropped), ["d", "e"]);
-  // More waiting than failing sources: every failing one goes, the passing ones stay
-  assert.deepEqual(urls(giveUpSlots(listed, 9, 8, fails).kept), ["a", "c"]);
-  // Nothing yields: nothing is dropped
-  assert.deepEqual(giveUpSlots(listed, 9, 8, (_: Listed) => false).dropped, []);
+  assert.deepEqual(urls(fitSourcesToLimit(listed, 7, tier).kept), urls(listed));
+  // One too many: the failing source goes
+  assert.deepEqual(urls(fitSourcesToLimit(listed, 6, tier).dropped), ["failing-b"]);
+  // Three too many: then the other sources, the last first; the fact-checks stay
+  const three = fitSourcesToLimit(listed, 4, tier);
+  assert.deepEqual(urls(three.dropped), ["failing-b", "other-e", "exact-g"]);
+  assert.deepEqual(urls(three.kept), ["news-a", "factcheck-c", "outlet-d", "factcheck-f"]);
+  // Only when nothing else is left does a fact-check go, the last first; the outlet's page never
+  assert.deepEqual(urls(fitSourcesToLimit(listed, 2, tier).kept), ["factcheck-c", "outlet-d"]);
+  assert.deepEqual(urls(fitSourcesToLimit(listed, 0, tier).kept), ["outlet-d"]);
 });
 
 test("relevant exact-text and fact-check pages rank above news-search results; nothing moves without one ahead", () => {
