@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { emptyTape, nearestKey, queryOverlap, readTape, runWithTape, taped, tapedModel, tapePath, writeTape } from "./evalTape";
+import { emptyTape, latestTapes, nearestKey, queryOverlap, readTape, runWithTape, taped, tapedModel, tapePath, writeTape } from "./evalTape";
 
 // A stand-in for a search call that counts how often it really runs
 function counter(answer: unknown) {
@@ -142,4 +142,39 @@ test("a filling replay answers misses live within its Tavily allowance and adds 
   assert.deepEqual(plain.value.results, []);
   assert.equal(plain.fill, null);
   assert.equal(live, 2);
+});
+
+test("a filling replay's tape is saved with its live answers even when the check fails", async () => {
+  const tape = emptyTape();
+  const search = counter({ results: ["live"] });
+  let saved: unknown = null;
+  await assert.rejects(
+    runWithTape(
+      "replay",
+      tape,
+      async () => {
+        await taped("search|Tavily|some query|maxResults=10", search.fn, () => ({ results: [] }));
+        throw new Error("the check failed after the search");
+      },
+      1,
+      (t) => (saved = structuredClone(t))
+    )
+  );
+  assert.deepEqual((saved as any).entries["search|Tavily|some query|maxResults=10"], { results: ["live"] });
+  // A plain replay saves nothing
+  let plainSaved = false;
+  await runWithTape("replay", emptyTape(), async () => null, null, () => (plainSaved = true));
+  assert.equal(plainSaved, false);
+});
+
+test("each item's latest tape is the newest run's that saved one", () => {
+  const runs = [
+    { startedAt: 1, items: [{ id: "a1", tape: "old/a1.json" }, { id: "b1", tape: "old/b1.json" }] },
+    { startedAt: 3, items: [{ id: "a1", tape: "new/a1.json" }, { id: "b1", tape: "gone/b1.json" }] },
+    { startedAt: 2, items: [{ id: "b1", tape: "mid/b1.json", result: "wrong_server" }, { id: "c1" }] },
+  ];
+  const tapes = latestTapes(runs, (file) => !file.startsWith("gone/"));
+  assert.equal(tapes.get("a1"), "new/a1.json");
+  assert.equal(tapes.get("b1"), "old/b1.json");
+  assert.equal(tapes.has("c1"), false);
 });

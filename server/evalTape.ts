@@ -48,20 +48,45 @@ export function emptyTape(now: Date = new Date()): Tape {
   return { version: 1, recorded_at: now.toISOString(), entries: {} };
 }
 
-/** Runs `fn` with `tape` recording or replaying every taped call made inside it */
+/**
+ * Runs `fn` with `tape` recording or replaying every taped call made inside it. When recording,
+ * or when a replay fills misses live, `save` is given the tape at the end, also when `fn` fails:
+ * a search made live is always kept, so the next replay of the item reproduces it.
+ */
 export function runWithTape<T>(
   mode: TapeContext["mode"],
   tape: Tape,
   fn: () => Promise<T>,
   // For a replay: search live on a miss, within this many Tavily searches
-  fillTavilyLeft: number | null = null
+  fillTavilyLeft: number | null = null,
+  save: ((tape: Tape) => void) | null = null
 ): Promise<{ value: T; misses: string[]; approximate: string[]; calls: number; fill: TapeFill | null }> {
   const fill = mode === "replay" && fillTavilyLeft !== null ? { tavilyLeft: Math.max(0, Math.floor(fillTavilyLeft)), filled: [], refused: [] } : null;
   const context: TapeContext = { mode, tape, fill, misses: [], approximate: [], calls: 0 };
   return storage.run(context, async () => {
-    const value = await fn();
-    return { value, misses: context.misses, approximate: context.approximate, calls: context.calls, fill: context.fill };
+    try {
+      const value = await fn();
+      return { value, misses: context.misses, approximate: context.approximate, calls: context.calls, fill: context.fill };
+    } finally {
+      if (save && (mode === "record" || fill)) save(tape);
+    }
   });
+}
+
+/**
+ * For a replay of each item's latest tape: by item id, the tape of the most recent run that
+ * saved one for it (runs newest first by start time), as a path; an item whose result was
+ * answered by another program, or whose tape file is gone, falls back to an older run.
+ */
+export function latestTapes(runs: Array<{ startedAt: number; items: unknown[] }>, tapeExists: (file: string) => boolean): Map<string, string> {
+  const byId = new Map<string, string>();
+  for (const run of [...runs].sort((a, b) => b.startedAt - a.startedAt)) {
+    for (const item of run.items as any[]) {
+      if (typeof item?.id !== "string" || byId.has(item.id) || item.result === "wrong_server") continue;
+      if (typeof item.tape === "string" && tapeExists(item.tape)) byId.set(item.id, item.tape);
+    }
+  }
+  return byId;
 }
 
 // A search or fact-check key split into its kind (provider and options) and its query

@@ -9989,8 +9989,8 @@ async function startServer() {
           const tape: Tape | null = recordTo && !filling ? emptyTape() : readTape(file);
           if (!tape) return res.status(400).json({ detail: `The tape ${replayFrom} could not be read.` });
           const mode = recordTo && !filling ? "record" : "replay";
-          const run = await runWithTape(mode, tape, verify, fillTavily);
-          if (mode === "record" || filling) writeTape(saveTo, tape);
+          // Saved also when the check fails, so a live search is never lost (see runWithTape)
+          const run = await runWithTape(mode, tape, verify, fillTavily, (filled) => writeTape(saveTo, filled));
           console.log(
             `[Tape] ${mode === "record" ? `Recorded ${run.calls} call(s) to` : `Replayed ${run.calls} call(s) from`} ${path.relative(process.cwd(), file)}` +
               `${run.approximate.length > 0 ? `; ${run.approximate.length} matched approximately: ${run.approximate.join(" | ")}` : ""}` +

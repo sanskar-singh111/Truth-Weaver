@@ -14,6 +14,8 @@
 //                                           answers to eval/results/tapes/<run>/<id>.json)
 //   npm run eval -- --replay=eval/results/2026-10-19_10-00.json   (runs the items of that recorded run
 //                                           again on their saved answers: no search, fact-check or page-read call)
+//   npm run eval -- --replay=latest   (replays each item from its most recent saved tape, from any results
+//                                           file, so what an earlier replay searched live is played back)
 //   npm run eval -- --replay=<results file> --fill-live=40   (a replay that searches live when a call is not on
 //                                           the tape, at most 40 live Tavily searches in all, and saves each item's
 //                                           tape with the live answers to eval/results/tapes/<run>/<id>.json; the
@@ -33,6 +35,7 @@
 import fs from "fs";
 import path from "path";
 import { normalize } from "../server/relevance";
+import { latestTapes } from "../server/evalTape";
 
 // 127.0.0.1, not localhost: the server listens on IPv4 only (0.0.0.0), and localhost can
 // resolve to ::1 first. The port is EVAL_PORT (the server's PORT), 3000 when unset: run the eval
@@ -215,7 +218,7 @@ function readArgs(argv: string[]) {
     if (!match)
       fail(
         `Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest">, ` +
-          `--record, --replay=<results file of a recorded run>, --fill-live=<Tavily searches> or --sightengine.`
+          `--record, --replay=<results file of a recorded run, or "latest">, --fill-live=<Tavily searches> or --sightengine.`
       );
     const [, name, value] = match;
     if (name === "replay") {
@@ -897,8 +900,26 @@ function fileStamp(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`;
 }
 
-// The tape of each item of a recorded run, by id, from that run's results file
+// The tape of each item of a recorded run, by id, from that run's results file; with "latest",
+// each item's most recent saved tape from any results file (see latestTapes), so a search made
+// live in an earlier replay is played back
 function loadReplayTapes(file: string): Map<string, string> {
+  if (file === "latest") {
+    const runs: Array<{ startedAt: number; items: unknown[] }> = [];
+    for (const name of fs.existsSync(RESULTS_DIR) ? fs.readdirSync(RESULTS_DIR) : []) {
+      if (!name.endsWith(".json")) continue;
+      const resultsFile = path.join(RESULTS_DIR, name);
+      try {
+        const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
+        if (Array.isArray(data?.items)) runs.push({ startedAt: Date.parse(data?.started_at) || fs.statSync(resultsFile).mtimeMs, items: data.items });
+      } catch {
+        continue;
+      }
+    }
+    const tapes = new Map([...latestTapes(runs, (tape) => fs.existsSync(tape))].map(([id, tape]) => [id, path.relative(TAPE_DIR, tape)]));
+    if (tapes.size === 0) fail("No results file holds an item with a saved tape. Record a run with --record first.");
+    return tapes;
+  }
   let items: any;
   try {
     items = JSON.parse(fs.readFileSync(file, "utf8")).items;
