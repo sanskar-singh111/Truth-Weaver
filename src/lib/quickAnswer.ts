@@ -212,3 +212,12 @@ export function quickLists(input: {
     total: claims.length,
   };
 }
+
+/**
+ * The label over the model's takeaway under "Show details": after a server rule changed the
+ * verdict the takeaway still argues for the model's own verdict, so it is labelled as that.
+ */
+export function takeawayLabel(input: { isFallback: boolean; changedByServer: boolean }): string {
+  if (input.isFallback) return "WHY THERE IS NO RESULT";
+  return input.changedByServer ? "The model's original reading, before the server's checks" : "TAKEAWAY";
+}

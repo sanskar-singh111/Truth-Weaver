@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, withoutCitations } from "./quickAnswer";
+import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, takeawayLabel, withoutCitations } from "./quickAnswer";
 
 test("cited numbers are read from single and grouped brackets, each once", () => {
   assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
@@ -191,4 +191,10 @@ test("a claim's note does not repeat the verdict word its line already shows", (
   assert.equal(noteWithoutLabel(null, "Not rated"), null);
   const lists = quickLists({ videoClaims: [{ id: "V4", claim: "c4", verdict: null, reasoning: null, verdict_note: "Not rated: the answer had room for the top claims only." }] });
   assert.equal(lists?.falseOrUnproven[0].reason, "The answer had room for the top claims only.");
+});
+
+test("the takeaway is labelled as the model's original reading when a server rule changed the verdict", () => {
+  assert.equal(takeawayLabel({ isFallback: false, changedByServer: true }), "The model's original reading, before the server's checks");
+  assert.equal(takeawayLabel({ isFallback: false, changedByServer: false }), "TAKEAWAY");
+  assert.equal(takeawayLabel({ isFallback: true, changedByServer: false }), "WHY THERE IS NO RESULT");
 });

@@ -75,7 +75,7 @@ import { timelineItems } from "../lib/dateTimeline";
 import { youTubeVideoId } from "../lib/youTube";
 import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
-import { quickLists, quickWhy, ruleWhy } from "../lib/quickAnswer";
+import { quickLists, quickWhy, ruleWhy, takeawayLabel } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The host name of a link, without "www."; null when it is not a link
@@ -1425,8 +1425,8 @@ Takeaway: ${ov.takeaway}`;
           <div className="p-5 sm:p-6 rounded-2xl border border-[#C4DACB] dark:border-emerald-800/60 bg-[#F1F6F3] dark:bg-emerald-950/30 text-xs text-[#2D2A26] dark:text-[#EDE8E1] font-medium flex items-start gap-3.5 shadow-xs">
             <ClipboardList className="w-5 h-5 text-[#3E664C] dark:text-emerald-400 shrink-0 mt-0.5" />
             <div className="space-y-1.5">
-              <span className="font-semibold text-[#3E664C] dark:text-emerald-400 uppercase tracking-wider text-[11px] block">
-                {isFallback ? "WHY THERE IS NO RESULT" : "TAKEAWAY"}
+              <span className={`font-semibold text-[#3E664C] dark:text-emerald-400 text-[11px] block ${adjustment && !isFallback ? "" : "uppercase tracking-wider"}`}>
+                {takeawayLabel({ isFallback, changedByServer: Boolean(adjustment) })}
               </span>
               <p className="text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] leading-relaxed font-normal">
                 <CitedText text={ov.takeaway} citations={citations} />
