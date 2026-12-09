@@ -85,6 +85,16 @@ export function isRelevantResult(source: { title?: unknown; snippet?: unknown },
   return terms.eventWords.length === 0 || terms.eventWords.some((word) => eventWordFound(text, word, terms.anchors));
 }
 
+/**
+ * Whether a fact-checker's page is about the claim's event, judged from its title and the claim
+ * it rates (when known) against the same anchors and event words, never from its snippet: a
+ * fact-checker's snippet is often its list of other fact-checks, whose headlines name other
+ * events in the same place. A page whose own title is about something else is not relevant.
+ */
+export function isRelevantFactCheckPage(page: { title?: unknown; ratedClaim?: unknown }, terms: RelevanceTerms): boolean {
+  return [page.title, page.ratedClaim].some((text) => typeof text === "string" && text.trim() !== "" && isRelevantResult({ title: text }, terms));
+}
+
 // Words for people or roles. They say who, not what happened, so they are never event words.
 const PEOPLE_WORDS = new Set(
   (

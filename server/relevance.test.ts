@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, eventWordFound, isRelevantResult, readRelevanceTerms, RelevanceTerms } from "./relevance";
+import { containsWord, eventWordFound, isRelevantFactCheckPage, isRelevantResult, readRelevanceTerms, RelevanceTerms } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -118,4 +118,18 @@ test("an event word inside a multi-word anchor does not count, whatever its case
   assert.equal(relevant("bay city flood waters recede", bay), true);
   assert.equal(eventWordFound("bay city council", "city", bay.anchors), false);
   assert.equal(eventWordFound("Bay City council moves to another city hall", "city", bay.anchors), true);
+});
+
+test("a fact-checker's page is judged by its title and rated claim, never by a snippet that lists its other fact-checks", () => {
+  const crash: RelevanceTerms = { anchors: [{ en: "Millbrook", hi: null, ambiguous: false }, { en: "Ostland", hi: null, ambiguous: true }], eventWords: ["crash", "plane"] };
+  const listing = "Fact Check: Singer Was NOT on Plane That Crashed in Millbrook -- All 6 Victims Identified. Fact Check. Nov 3";
+  // About an unrelated product: the snippet's other headline does not make it relevant
+  assert.equal(isRelevantResult({ title: "Fact Check: No Evidence That Scented Candles Cause Illness", snippet: `Plane crash near Millbrook. ${listing}` }, crash), true);
+  assert.equal(isRelevantFactCheckPage({ title: "Fact Check: No Evidence That Scented Candles Cause Illness" }, crash), false);
+  assert.equal(isRelevantFactCheckPage({ title: "Fact Check: No Evidence That Scented Candles Cause Illness", ratedClaim: "" }, crash), false);
+  // Generic words alone in the title do not count either
+  assert.equal(isRelevantFactCheckPage({ title: "Fact Check: Viral video of a crash is old" }, crash), false);
+  // Its own title, or the claim it rates, naming the place and the event does
+  assert.equal(isRelevantFactCheckPage({ title: "Video does not show the plane crash in Millbrook" }, crash), true);
+  assert.equal(isRelevantFactCheckPage({ title: "Old clip shared out of context", ratedClaim: "Footage shows a plane crash in Millbrook" }, crash), true);
 });

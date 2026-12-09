@@ -45,7 +45,7 @@ import { collectSecrets, installConsoleRedaction, redactJson } from "./server/re
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
-import { describeAnchors, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
+import { describeAnchors, isRelevantFactCheckPage, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
@@ -7773,7 +7773,15 @@ async function verifyClaimCascade(
 
   // Whether the extra searches may run (see extraSearchesAllowed): from what the first search
   // (with its second reading or English search), the caption search and the Fact Check API found
-  const aboutEvent = (r: any) => (relevance ? isRelevantResult(r, relevance) : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim));
+  // A fact-checker's page from the caption search is judged by its title and rated claim alone
+  // (see isRelevantFactCheckPage): its snippet often lists its other fact-checks' headlines
+  const captionFactCheck = (r: any) => String(r.id ?? "").endsWith("-c") && sourceTypeOf(r) === "fact-checker";
+  const relevantResult = (r: any, terms: RelevanceTerms) =>
+    captionFactCheck(r) ? isRelevantFactCheckPage({ title: r.title, ratedClaim: r.claim_text }, terms) : isRelevantResult(r, terms);
+  const aboutEvent = (r: any) =>
+    relevance
+      ? relevantResult(r, relevance)
+      : aboutClaimWithoutAnchors(captionFactCheck(r) ? `${r.title ?? ""} ${r.claim_text ?? ""}` : `${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim);
   const foundSoFar = [
     ...mergeSearches(firstSearchResults, englishSearchResults),
     ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r)),
@@ -7909,7 +7917,7 @@ async function verifyClaimCascade(
   // check first, then failing first-search results, then failing extra-search results, each
   // in type order and by score) and cut to the source limit before they are numbered.
   const factCheckKeys = new Set(factCheckLookup.items.map((fc) => urlKey(fc.url)).filter(Boolean));
-  const passesRelevance = relevance ? (r: any) => isRelevantResult(r, relevance) : null;
+  const passesRelevance = relevance ? (r: any) => relevantResult(r, relevance) : null;
   // The post or page being checked, and the pages read from it, are content being checked, not
   // sources (see server/checkedContent.ts): a search result at one of their addresses is dropped
   const checkedKeys = checkedContentUrlKeys(unfurled);
@@ -8718,11 +8726,11 @@ async function verifyClaimCascade(
   };
   // Whether a numbered source can tie the post's media to the event (see canTieMedia): judged on
   // its text (title, snippet and any read page), its type and the relevance check
-  const tieCheck = (text: string, isFactChecker: boolean, asResult: { url?: unknown; title?: unknown; snippet?: unknown; page_media_ids?: string[] }) =>
+  const tieCheck = (text: string, isFactChecker: boolean, asResult: { id?: unknown; url?: unknown; title?: unknown; snippet?: unknown; page_media_ids?: string[] }) =>
     canTieMedia({
       text,
       isFactChecker,
-      passesRelevance: relevance ? isRelevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
+      passesRelevance: relevance ? relevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
       namesAccount: namesAccount(text, unfurled?.authorHandle),
       isAboutPostItself: aboutPostItself(text, asResult),
     });
