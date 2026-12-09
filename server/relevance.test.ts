@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { containsWord, eventStemFound, eventWordFound, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, monthYearFound, placeNameForms, placeNamesIn, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms, snippetSentences } from "./relevance";
+import { containsWord, eventStemFound, isTitleCase, eventWordFound, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, monthYearFound, placeNameForms, placeNamesIn, postMonthOf, postPlaceTerms, readRelevanceTerms, RelevanceTerms, snippetSentences } from "./relevance";
 
 // The lists a query writer could give for a made-up post saying a fire broke out "at riverside"
 const terms: RelevanceTerms = {
@@ -222,4 +222,17 @@ test("place names are kept as one phrase, with their shorter forms, and taken fr
   const post = { places, month: null };
   assert.equal(isRelevantFactCheckPage({ title: "Fact check: pilot was not named in the crash in Harlow Beach County" }, terms, post), true);
   assert.equal(isRelevantFactCheckPage({ title: "Fact check: old video of a crash on a beach" }, terms, post), false);
+});
+
+test("in a fact-checker's title-case headline, an event word next to an anchor counts; elsewhere it does not", () => {
+  // A made-up crash of a "Skyjet" plane near Harlow; fact-checkers often write headlines in title case
+  const terms: RelevanceTerms = { anchors: [{ en: "Skyjet", hi: null, ambiguous: false }], eventWords: ["crash"] };
+  const headline = "Fact Check: AI-Enhanced Image NOT Actual Photo of Skyjet Crash in Harlow -- Real Footage Shows Wings";
+  assert.equal(isTitleCase(headline), true);
+  assert.equal(isRelevantFactCheckPage({ title: headline }, terms), true);
+  // The same words on a page that is not a fact-checker's are still read as a name
+  assert.equal(isRelevantResult({ title: headline }, terms), false);
+  assert.equal(isRelevantNewsResult({ title: "Skyjet Crash Pads - Updated Prices - 217 Reviews - Book Now" }, terms), false);
+  // A sentence-case title is not title case
+  assert.equal(isTitleCase("Skyjet Crash recalled by residents of the town"), false);
 });

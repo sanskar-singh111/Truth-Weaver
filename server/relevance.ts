@@ -63,16 +63,31 @@ export function eventWordFound(text: string, word: string, anchors: Anchor[]): b
   return foundOutsideNames(text, wordPattern(word, "giu"), anchors);
 }
 
-// Whether `pattern` matches `text` somewhere other than in a name with an anchor in it (see eventWordFound)
-function foundOutsideNames(text: string, pattern: RegExp, anchors: Anchor[]): boolean {
+/**
+ * Whether a text is written in title case, as many fact-checkers' headlines are ("Photo of Jet
+ * Crash in Florida"): at least four words of four letters or more, and most of them capitalized.
+ * In a fact-checker's title a capital letter there does not mark a name, so an event word next to
+ * an anchor still counts (see eventStemFound). Not used for other results: a hotel's or a shop's
+ * page title is often in title case too ("Larkmoor Landing Suites - Book Now").
+ */
+export function isTitleCase(text: string): boolean {
+  const words = text.match(/\p{L}{4,}/gu) ?? [];
+  if (words.length < 4) return false;
+  return words.filter((w) => /^\p{Lu}/u.test(w)).length >= words.length * 0.6;
+}
+
+// Whether `pattern` matches `text` somewhere other than in a name with an anchor in it (see
+// eventWordFound); with `headline`, a title-case text's capitals are not read as names (see isTitleCase)
+function foundOutsideNames(text: string, pattern: RegExp, anchors: Anchor[], headline = false): boolean {
   const source = text.normalize("NFC");
+  const titleCase = headline && isTitleCase(source);
   const spellings = anchors.flatMap((a) => [a.en, a.hi]).filter((x): x is string => Boolean(x && x.trim()));
   const anchorSpans = spellings.flatMap((spelling) => [...source.matchAll(wordPattern(spelling, "giu"))].map((m) => [m.index as number, (m.index as number) + m[0].length]));
   for (const m of source.matchAll(pattern)) {
     const start = m.index as number;
     const end = start + m[0].length;
     if (anchorSpans.some(([a, b]) => a <= start && end <= b)) continue;
-    if (/^\p{Lu}/u.test(m[0])) {
+    if (!titleCase && /^\p{Lu}/u.test(m[0])) {
       const nextToAnchor = anchorSpans.some(([a, b]) => (b <= start && /^[ \t]+$/.test(source.slice(b, start))) || (end <= a && /^[ \t]+$/.test(source.slice(end, a))));
       if (nextToAnchor) continue;
     }
@@ -106,12 +121,16 @@ export function stemPattern(word: string): string {
   return `${base}(?:${base.slice(-1)}?(?:ed|ing)|es|ed|ing|s)?`;
 }
 
-/** Like eventWordFound, with each English word matched by its stem (see stemPattern) */
-export function eventStemFound(text: string, word: string, anchors: Anchor[]): boolean {
+/**
+ * Like eventWordFound, with each English word matched by its stem (see stemPattern). With
+ * `headline` (a fact-checker's title or rated claim), a title-case text's capitals are not read as
+ * names: "Photo of Jet Crash" counts "Crash" next to an anchor "Jet" (see isTitleCase).
+ */
+export function eventStemFound(text: string, word: string, anchors: Anchor[], headline = false): boolean {
   const words = normalize(word).split(" ").filter(Boolean);
   if (words.length === 0) return false;
   const pattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${words.map(stemPattern).join("\\s+")}(?![\\p{L}\\p{M}\\p{N}])`, "giu");
-  return foundOutsideNames(text, pattern, anchors);
+  return foundOutsideNames(text, pattern, anchors, headline);
 }
 
 export const MONTH_NAMES_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -248,10 +267,10 @@ export interface PostWhereWhen {
 
 // One text (a title, a snippet, a rated claim) under the strict rule: an event word by its stem,
 // and an anchor, a place the post names or the post's month and year. A place alone never counts.
-function strictlyAboutEvent(value: unknown, terms: RelevanceTerms, post: PostWhereWhen): boolean {
+function strictlyAboutEvent(value: unknown, terms: RelevanceTerms, post: PostWhereWhen, headline = false): boolean {
   if (typeof value !== "string" || value.trim() === "") return false;
   const text = value;
-  const eventOk = terms.eventWords.length === 0 || terms.eventWords.some((word) => eventStemFound(text, word, terms.anchors));
+  const eventOk = terms.eventWords.length === 0 || terms.eventWords.some((word) => eventStemFound(text, word, terms.anchors, headline));
   if (!eventOk) return false;
   const found = terms.anchors.filter((anchor) => anchorFound(text, anchor));
   const anchorsOk = found.some((anchor) => !anchor.ambiguous) || found.filter((anchor) => anchor.ambiguous).length >= 2;
@@ -268,7 +287,7 @@ function strictlyAboutEvent(value: unknown, terms: RelevanceTerms, post: PostWhe
  * about the same event that names the county rather than the town comes in by its date.
  */
 export function isRelevantFactCheckPage(page: { title?: unknown; ratedClaim?: unknown }, terms: RelevanceTerms, post: PostWhereWhen = {}): boolean {
-  return [page.title, page.ratedClaim].some((text) => strictlyAboutEvent(text, terms, post));
+  return [page.title, page.ratedClaim].some((text) => strictlyAboutEvent(text, terms, post, true));
 }
 
 /**
