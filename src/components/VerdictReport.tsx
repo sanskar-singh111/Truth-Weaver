@@ -75,7 +75,7 @@ import { timelineItems } from "../lib/dateTimeline";
 import { youTubeVideoId } from "../lib/youTube";
 import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
-import { quickLists, quickWhy, ruleWhy, takeawayLabel } from "../lib/quickAnswer";
+import { quickLists, quickWhy, ruleWhy, takeawayLabel, verdictColumns } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The host name of a link, without "www."; null when it is not a link
@@ -469,6 +469,8 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
   // Media check where no vision model answered: the sensor results stand, the description is missing
   const visionUnavailable = isFallback && result.fallback_reason === "vision_models_unavailable";
   const adjustment = result.verdict_adjustment;
+  // The table's verdict columns: the server's verdict apart from the model's own reading after a change
+  const matrixVerdicts = verdictColumns({ isFallback, verdict: ov.verdict_label, originalVerdict: !isFallback && adjustment ? adjustment.original_verdict : null });
   const confidence = scores.overall_confidence_percent;
   const hasConfidence = typeof confidence === "number";
   // After a downgrade the confidence belongs to the model's original verdict, not to
@@ -1557,14 +1559,16 @@ Takeaway: ${ov.takeaway}`;
           {/* 7. Claim vs Verdict vs Evidence Matrix (a media check has no claim and no verdict) */}
           {!mediaCheck && (
           <Section title="Claim vs Verdict vs Evidence Matrix" icon={<FileText className="w-4 h-4 text-[#7D756D]" />}>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className={`grid grid-cols-1 gap-4 text-xs ${matrixVerdicts.length > 1 ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
               <Matrix title={fromMediaClaims ? "The Target Claim (the top claim)" : "The Target Claim"}>{matrixTarget}</Matrix>
-              <Matrix title={isFallback ? "The Verdict" : "The Model's Verdict"}>
-                <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">
-                  {isFallback ? "NOT CHECKED" : ov.verdict_label.toUpperCase()}.
-                </strong>{" "}
-                <CitedText text={ov.takeaway} citations={citations} />
-              </Matrix>
+              {matrixVerdicts.map((column) => (
+                <React.Fragment key={column.title}>
+                  <Matrix title={column.title}>
+                    <strong className="text-[#2D2A26] dark:text-[#EDE8E1] font-semibold">{column.verdict}.</strong>{" "}
+                    {column.body === "server_reason" ? adjustment?.reason : <CitedText text={ov.takeaway} citations={citations} />}
+                  </Matrix>
+                </React.Fragment>
+              ))}
               <Matrix title="What Is Confirmed">
                 <CitedText text={ov.what_is_confirmed || NOT_PROVIDED} citations={citations} />
               </Matrix>

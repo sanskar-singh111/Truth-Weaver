@@ -221,3 +221,28 @@ export function takeawayLabel(input: { isFallback: boolean; changedByServer: boo
   if (input.isFallback) return "WHY THERE IS NO RESULT";
   return input.changedByServer ? "The model's original reading, before the server's checks" : "TAKEAWAY";
 }
+
+export interface VerdictColumn {
+  title: string;
+  // The verdict shown in capitals at the start of the column
+  verdict: string;
+  // What follows it: the model's takeaway, or the server's reason for the change
+  body: "takeaway" | "server_reason";
+}
+
+/**
+ * The verdict columns of the "Claim vs Verdict vs Evidence" table. After a server rule changed the
+ * verdict, the server's verdict and its reason go under "Verdict", and the model's own verdict
+ * and takeaway under "The model's original reading", so the takeaway is never shown as arguing
+ * for a verdict the model did not give.
+ */
+export function verdictColumns(input: { isFallback: boolean; verdict: string; originalVerdict: string | null }): VerdictColumn[] {
+  if (input.isFallback) return [{ title: "The Verdict", verdict: "NOT CHECKED", body: "takeaway" }];
+  if (input.originalVerdict) {
+    return [
+      { title: "Verdict", verdict: input.verdict.toUpperCase(), body: "server_reason" },
+      { title: "The model's original reading", verdict: input.originalVerdict.toUpperCase(), body: "takeaway" },
+    ];
+  }
+  return [{ title: "The Model's Verdict", verdict: input.verdict.toUpperCase(), body: "takeaway" }];
+}

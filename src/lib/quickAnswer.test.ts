@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, takeawayLabel, withoutCitations } from "./quickAnswer";
+import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, takeawayLabel, verdictColumns, withoutCitations } from "./quickAnswer";
 
 test("cited numbers are read from single and grouped brackets, each once", () => {
   assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
@@ -197,4 +197,13 @@ test("the takeaway is labelled as the model's original reading when a server rul
   assert.equal(takeawayLabel({ isFallback: false, changedByServer: true }), "The model's original reading, before the server's checks");
   assert.equal(takeawayLabel({ isFallback: false, changedByServer: false }), "TAKEAWAY");
   assert.equal(takeawayLabel({ isFallback: true, changedByServer: false }), "WHY THERE IS NO RESULT");
+});
+
+test("the verdict table shows the server's verdict and the model's original reading apart after a server rule changed it", () => {
+  assert.deepEqual(verdictColumns({ isFallback: false, verdict: "Unverified", originalVerdict: "Supported" }), [
+    { title: "Verdict", verdict: "UNVERIFIED", body: "server_reason" },
+    { title: "The model's original reading", verdict: "SUPPORTED", body: "takeaway" },
+  ]);
+  assert.deepEqual(verdictColumns({ isFallback: false, verdict: "Misleading", originalVerdict: null }), [{ title: "The Model's Verdict", verdict: "MISLEADING", body: "takeaway" }]);
+  assert.deepEqual(verdictColumns({ isFallback: true, verdict: "Unverified", originalVerdict: null }), [{ title: "The Verdict", verdict: "NOT CHECKED", body: "takeaway" }]);
 });
