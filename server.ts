@@ -47,7 +47,7 @@ import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type Access
 import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { describeAnchors, isRelevantFactCheckPage, isRelevantResult, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
-import { addOnTop, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
+import { addOnTop, giveUpSlots, assembleSources, pickPagesToRead, type SourceType } from "./server/sourceOrder";
 import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { exactPhraseQuery, exactPhraseSpan } from "./server/exactPhrase";
@@ -7965,10 +7965,15 @@ async function verifyClaimCascade(
     }
     return true;
   });
+  // A searched source that fails the relevance check gives its slot up to a page waiting to be
+  // added on top (see giveUpSlots), so the room on top counts only the others; the post's own
+  // outlet's pages, which the media rule's outlet tie needs, never give theirs up
+  const yieldsSlot = (r: any) => Boolean(passesRelevance) && !passesRelevance!(r) && !(outletDomains.length > 0 && onOutletSite(r.url, outletDomains));
+  const firmCount = [...assembled.kept, ...assembled.added].filter((r: any) => !yieldsSlot(r)).length;
   const exactAdded = addOnTop(
     [...assembled.kept, ...assembled.added],
     exactUsable,
-    Math.max(0, Math.min(EXACT_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length)),
+    Math.max(0, Math.min(EXACT_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - firmCount)),
     isSameSource
   );
   if (exactSpan) {
@@ -7987,7 +7992,7 @@ async function verifyClaimCascade(
   const captionAdded = addOnTop(
     [...assembled.kept, ...assembled.added, ...exactAdded],
     captionUsable.kept,
-    Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - assembled.kept.length - assembled.added.length - exactAdded.length)),
+    Math.max(0, Math.min(CAPTION_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - firmCount - exactAdded.length)),
     isSameSource
   );
   // Then the fact-checkers' pages the media search found that no other search did: those about
@@ -8005,7 +8010,7 @@ async function verifyClaimCascade(
   const outletSiteAdded = addOnTop(
     beforeOutlet,
     outletSiteUsable,
-    Math.max(0, Math.min(OUTLET_SITE_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - beforeOutlet.length)),
+    Math.max(0, Math.min(OUTLET_SITE_SEARCH_MAX_ADDED, MAX_SOURCES_IN_ALL - firmCount - exactAdded.length - captionAdded.length)),
     isSameSource
   );
   if (outletSiteQuery && !outletPageFound) {
@@ -8033,7 +8038,7 @@ async function verifyClaimCascade(
   const mediaFactCheckAdded = addOnTop(
     listedSoFar,
     mediaFactCheckNew.filter(aboutHere),
-    Math.max(0, Math.min(MEDIA_FACT_CHECK_MAX_ADDED, MAX_SOURCES_IN_ALL - listedSoFar.length)),
+    Math.max(0, Math.min(MEDIA_FACT_CHECK_MAX_ADDED, MAX_SOURCES_IN_ALL - firmCount - exactAdded.length - captionAdded.length - outletSiteAdded.length)),
     isSameSource
   ).map((r: any) => ({ ...r, media_fact_check: true }));
   // The rest go to "Other fact-checks" (a Google Lens match never brings one in: Lens's matches are loose)
@@ -8048,8 +8053,17 @@ async function verifyClaimCascade(
   }
   // What the other searches kept (cut per tier, see numberedEvidence), then the additions of
   // the mainstream fallback, the caption search and the media search
-  const keptSources = assembled.kept;
-  const addedSources = [...assembled.added, ...exactAdded, ...captionAdded, ...outletSiteAdded, ...mediaFactCheckAdded];
+  // Searched sources that fail the relevance check, dropped to make room for the pages added on
+  // top (see giveUpSlots)
+  const onTopAdded = [...exactAdded, ...captionAdded, ...outletSiteAdded, ...mediaFactCheckAdded];
+  const slots = giveUpSlots([...assembled.kept, ...assembled.added], onTopAdded.length, MAX_SOURCES_IN_ALL, yieldsSlot);
+  if (slots.dropped.length > 0) {
+    console.log(
+      `[Search] Gave up ${slots.dropped.length} slot(s) held by source(s) that fail the relevance check, for pages added on top: ${slots.dropped.map((r: any) => r.url).join(" | ")}.`
+    );
+  }
+  const keptSources = assembled.kept.filter((r) => slots.kept.includes(r));
+  const addedSources = [...assembled.added.filter((r) => slots.kept.includes(r)), ...onTopAdded];
   // Then what the video's searches found, on top as well. A result already listed is not added
   // twice: the listed source is tagged with the video claim instead.
   const videoSearch = await videoSearchWork;

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addOnTop, assembleSources, orderSources, pickPagesToRead, SourceType, keepWithReserved } from "./sourceOrder";
+import { addOnTop, assembleSources, giveUpSlots, orderSources, pickPagesToRead, SourceType, keepWithReserved } from "./sourceOrder";
 
 interface Fake {
   id: string;
@@ -133,4 +133,27 @@ test("up to the reserved number of a post's own outlet's pages keep a place past
   // No reserved source, or none reserved
   assert.deepEqual(keepWithReserved(ordered.slice(0, 8), 6, () => false, 2).kept, ["a", "b", "c", "d", "e", "f"]);
   assert.deepEqual(keepWithReserved(ordered, 6, own, 0).kept, ["a", "b", "c", "d", "e", "f"]);
+});
+
+test("sources that fail the relevance check give their slots up to pages waiting on top, the last first; passing ones never do", () => {
+  const listed = [
+    { url: "a", relevant: true },
+    { url: "b", relevant: false },
+    { url: "c", relevant: true },
+    { url: "d", relevant: false },
+    { url: "e", relevant: false },
+  ];
+  type Listed = (typeof listed)[number];
+  const fails = (s: Listed) => !s.relevant;
+  const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
+  // Everything fits: nothing is dropped
+  assert.deepEqual(urls(giveUpSlots(listed, 3, 8, fails).kept), ["a", "b", "c", "d", "e"]);
+  // Two pages too many: the last two failing sources go, in their order
+  const two = giveUpSlots(listed, 5, 8, fails);
+  assert.deepEqual(urls(two.kept), ["a", "b", "c"]);
+  assert.deepEqual(urls(two.dropped), ["d", "e"]);
+  // More waiting than failing sources: every failing one goes, the passing ones stay
+  assert.deepEqual(urls(giveUpSlots(listed, 9, 8, fails).kept), ["a", "c"]);
+  // Nothing yields: nothing is dropped
+  assert.deepEqual(giveUpSlots(listed, 9, 8, (_: Listed) => false).dropped, []);
 });

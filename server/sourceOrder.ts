@@ -123,6 +123,23 @@ export function addOnTop<T>(listed: T[], candidates: T[], max: number, isSame: (
 }
 
 /**
+ * Slots given up to pages waiting on top: when the `listed` sources and the `addedOnTop` pages
+ * added after them come to more than `max`, listed sources for which `yields` is true (they
+ * fail the relevance check) are dropped, the last first, until all fit or none is left. A
+ * source that passes is never dropped. Returns what stays, in its order, and what was dropped.
+ */
+export function giveUpSlots<T>(listed: T[], addedOnTop: number, max: number, yields: (source: T) => boolean): { kept: T[]; dropped: T[] } {
+  let over = listed.length + addedOnTop - max;
+  const dropped: T[] = [];
+  for (let i = listed.length - 1; i >= 0 && over > 0; i--) {
+    if (!yields(listed[i])) continue;
+    dropped.push(listed[i]);
+    over--;
+  }
+  return { kept: listed.filter((source) => !dropped.includes(source)), dropped: dropped.reverse() };
+}
+
+/**
  * The sources whose pages are read (see addPageExcerpts in server.ts): up to `max` that are
  * about the claim, fact-checkers first, then news, each in the order the model is shown them.
  * No other type is read, and snippet length plays no part.
