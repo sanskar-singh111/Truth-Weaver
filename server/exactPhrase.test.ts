@@ -5,8 +5,7 @@ import assert from "node:assert/strict";
 import { EXACT_PHRASE_MAX_WORDS, EXACT_PHRASE_MIN_WORDS, exactPhraseQuery, exactPhraseSpan, splitExactMatches } from "./exactPhrase";
 import { CHECKED_CONTENT_LIMITS_FULL, checkedContentBlock } from "./checkedContent";
 import { evidenceRuleBreach } from "./evidenceRule";
-import { ratesClaimOrMedia } from "./mediaFactCheck";
-import { classifySourceType } from "./sourceType";
+import { onListedNewsOrFactChecker } from "./sourceType";
 
 const wordCount = (span: string | null) => (span ? span.split(" ").length : 0);
 
@@ -74,18 +73,18 @@ test("the query is the phrase in double quotation marks", () => {
   assert.equal(exactPhraseQuery("tanks seen on Main Street"), '"tanks seen on Main Street"');
 });
 
-test("a false text claim found word for word on three sites that are not fact-checks never has a source to rest Supported on", () => {
-  // A made-up typed claim with no media, and the only pages found: three copies of its words
+test("a false text claim found word for word on three sites that are not news sites or fact-checkers never has a source to rest Supported on", () => {
+  // A made-up typed claim with no media, and the only pages found: three copies of its words on
+  // an aggregator, a forum and a blog
   const claim = "The Glenmoor city council has voted to ban all bicycles from every road in the city starting next month";
-  const copies: Array<{ url: string; title: string; snippet: string; date: string | null }> = [
+  type Match = { url: string; title: string; snippet: string; date: string | null };
+  const copies: Match[] = [
     { url: "https://example-news-aggregator.com/a/1", title: "Glenmoor bans bicycles", snippet: claim, date: "2031-02-01" },
     { url: "https://some-forum.example.org/t/99", title: "Did you hear?", snippet: `Shared: ${claim}`, date: null },
     { url: "https://blog.example.net/post", title: "Big news for Glenmoor", snippet: claim, date: "2031-02-03" },
   ];
-  type Match = { url: string; title: string; snippet: string; date: string | null };
-  const isCheckOrDebunk = (m: Match) =>
-    classifySourceType(m.url) === "fact-checker" || ratesClaimOrMedia(`${m.title} ${m.snippet}`, claim);
-  const split = splitExactMatches(copies, isCheckOrDebunk);
+  const maySource = (m: Match) => onListedNewsOrFactChecker(m.url);
+  const split = splitExactMatches(copies, maySource);
   assert.equal(split.evidence.length, 0);
   assert.equal(split.copies.length, 3);
   // They reach the model only under the content being checked, with site and date and no number or address
@@ -97,7 +96,19 @@ test("a false text claim found word for word on three sites that are not fact-ch
   // With no numbered source, a Supported answer breaks the evidence rule, so it is not shown as Supported
   const answer = { overall_verdict: { verdict_label: "Supported", takeaway: "Several sites report the ban [1]." } };
   assert.deepEqual(evidenceRuleBreach("Supported", answer, []), { kind: "no_sources" });
-  // A page that debunks the words is a fact-check or debunk, and may be a numbered source
-  const debunk: Match = { url: "https://example-news-aggregator.com/b/2", title: "Viral Glenmoor bicycle ban claim is false", snippet: claim, date: null };
-  assert.equal(splitExactMatches([debunk], isCheckOrDebunk).evidence.length, 1);
+});
+
+test("an exact-text page on a listed news site or fact-checker may be a source; an aggregator's or archive's copy may not", () => {
+  const claim = "Massive convoy seen rolling through Glenmoor overnight, residents told to stay inside";
+  type Match = { url: string; title: string; snippet: string };
+  const maySource = (m: Match) => onListedNewsOrFactChecker(m.url);
+  const news: Match = { url: "https://www.reuters.com/world/glenmoor-convoy-2031-02-01/", title: "Viral post about Glenmoor convoy", snippet: claim };
+  const factCheck: Match = { url: "https://www.snopes.com/fact-check/glenmoor-convoy/", title: "Glenmoor convoy post", snippet: claim };
+  const aggregator: Match = { url: "https://example-news-aggregator.com/a/2", title: "Glenmoor convoy", snippet: claim };
+  const archive: Match = { url: "https://ghostarchive.org/archive/AbCdE", title: "Glenmoor convoy (archived)", snippet: claim };
+  // A debunk word does not make an aggregator's copy a source: the site decides
+  const debunkingCopy: Match = { url: "https://blog.example.net/convoy", title: "Glenmoor convoy claim is baseless", snippet: claim };
+  const split = splitExactMatches([news, aggregator, factCheck, archive, debunkingCopy], maySource);
+  assert.deepEqual(split.evidence.map((m) => m.url), [news.url, factCheck.url]);
+  assert.deepEqual(split.copies.map((m) => m.url), [aggregator.url, archive.url, debunkingCopy.url]);
 });

@@ -48,7 +48,7 @@ import { forwardedForEntries, parseTrustProxy } from "./server/trustProxy";
 import { MONTH_NAMES_EN, describeAnchors, isRelevantFactCheckPage, isRelevantNewsResult, isRelevantResult, postMonthOf, postPlaceTerms, readRelevanceTerms, type RelevanceTerms } from "./server/relevance";
 import { describeNewsWindow, newsWindowAroundPost, newsWindowForClaimDate, type NewsWindow } from "./server/newsWindow";
 import { addOnTop, fitSourcesToLimit, assembleSources, pickPagesToRead, rankAboveNews, type SourceType } from "./server/sourceOrder";
-import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker } from "./server/sourceType";
+import { classifySourceType, FACT_CHECK_DOMAINS, NEWS_DOMAINS, notASourceReason, onListedFactChecker, onListedNewsOrFactChecker } from "./server/sourceType";
 import { captionQueryText, captionResultsToAdd, quotesCaption } from "./server/captionQuery";
 import { exactPhraseQuery, exactPhraseSpan, splitExactMatches } from "./server/exactPhrase";
 import { aboutPostFirst, carriesPostMedia, headlinesMatch, mediaIdsInHtml, onOutletSite, outletDomainsFor, outletOwnPost, postMediaId } from "./server/outletPost";
@@ -7768,11 +7768,14 @@ async function verifyClaimCascade(
     if (id.endsWith("-x")) return Boolean(exactSpan) && quotesCaption(text, exactSpan as string);
     return false;
   };
-  // An exact-text match may be a numbered source only when it is a fact-check or a debunk: a
-  // fact-checker's page, or a page with a rating or debunk word the checked text does not use
-  // (the media rule's test, see ratesClaimOrMedia); every other match is a copy of the text,
-  // listed under the content being checked, never evidence (see splitExactMatches)
+  // An exact-text match may be a numbered source only when it is on a listed news site or
+  // fact-checker (see onListedNewsOrFactChecker), and then goes through every evidence rule like
+  // any other source; every other match (aggregators, blogs, archives, social copies) is a copy
+  // of the text, listed under the content being checked, never evidence (see splitExactMatches)
   const checkedText = (isSocialPost && unfurled ? unfurled.verbatimContent : cleanClaim) ?? "";
+  const exactMaySource = (r: any) => onListedNewsOrFactChecker(r.url);
+  // A fact-check or a debunk among them: a fact-checker's page, or a page with a rating or debunk
+  // word the checked text does not use (the media rule's test, see ratesClaimOrMedia)
   const exactCheckOrDebunk = (r: any) => sourceTypeOf(r) === "fact-checker" || ratesClaimOrMedia(`${r.title ?? ""} ${r.snippet ?? ""}`, checkedText);
   let searchResults = firstSearchResults;
   // The news search runs at most once per request
@@ -7812,7 +7815,7 @@ async function verifyClaimCascade(
   const foundSoFar = [
     ...mergeSearches(firstSearchResults, englishSearchResults),
     ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r)),
-    ...exactResults.filter((r: any) => quotesPost(r) && classifySourceType(r.url) !== "social media" && exactCheckOrDebunk(r)),
+    ...exactResults.filter((r: any) => quotesPost(r) && classifySourceType(r.url) !== "social media" && exactMaySource(r)),
   ];
   const relevantFactChecks = factCheckLookup.items.filter((fc) => aboutEvent({ title: fc.title ?? "", snippet: `${fc.claim_text ?? ""}` }));
   const relevantNonSocial = foundSoFar.filter((r) => classifySourceType(r.url) !== "social media" && aboutEvent(r)).length + relevantFactChecks.length;
@@ -7996,7 +7999,7 @@ async function verifyClaimCascade(
   // dropping sources that fail the relevance check first and fact-check pages about the event
   // last; the post's own outlet's pages, which the media rule's outlet tie needs, are never
   // dropped (see fitSourcesToLimit)
-  const exactSplit = splitExactMatches(exactUsable, exactCheckOrDebunk);
+  const exactSplit = splitExactMatches(exactUsable, exactMaySource);
   const exactAdded = addOnTop(
     [...assembled.kept, ...assembled.added],
     exactSplit.evidence,
@@ -8006,7 +8009,7 @@ async function verifyClaimCascade(
   if (exactSpan) {
     console.log(
       `[Search] Exact-text search: ${exactResults.length} result(s), ${exactUsable.length} quote the text off social media, ` +
-        `${exactSplit.evidence.length} of them a fact-check or debunk, ${exactSplit.copies.length} a copy of the text (never a source), ${exactAdded.length} added` +
+        `${exactSplit.evidence.length} of them on a listed news site or fact-checker, ${exactSplit.copies.length} a copy of the text (never a source), ${exactAdded.length} added` +
         `${exactAdded.length > 0 ? ` (${exactAdded.map((r: any) => r.url).join(" | ")})` : ""}.`
     );
   }

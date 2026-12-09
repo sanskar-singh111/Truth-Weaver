@@ -70,6 +70,21 @@ export const NEWS_DOMAINS = [
   "thehindubusinessline.com", "finance.yahoo.com",
 ];
 
+/**
+ * Whether a page is on a listed news site (NEWS_DOMAINS) or a listed fact-checker's site or desk:
+ * the sites whose copy of a post's text may be a numbered source. A host that only has "news" in
+ * its name, an aggregator, a blog, an archive or a social platform is not one.
+ */
+export function onListedNewsOrFactChecker(rawUrl: unknown): boolean {
+  if (onListedFactChecker(rawUrl)) return true;
+  try {
+    const host = new URL(String(rawUrl)).hostname.toLowerCase().replace(/^www\./, "");
+    return NEWS_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a page is on a listed fact-checker's site or desk (FACT_CHECK_DOMAINS, FACT_CHECK_DESKS) */
 export function onListedFactChecker(rawUrl: unknown): boolean {
   let host = "";
