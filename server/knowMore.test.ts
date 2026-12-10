@@ -207,6 +207,22 @@ test("a check is kept under a random id for an hour, then forgotten", () => {
   assert.equal(store.get("0".repeat(32)), null);
 });
 
+test("the store counts follow-up questions per check, and forgets the count with the check", () => {
+  let t = 0;
+  const store = createKnowMoreStore({ now: () => t });
+  const id = store.put(CONTEXT);
+  const other = store.put(CONTEXT);
+  assert.equal(store.questionsAsked(id), 0);
+  store.countQuestion(id);
+  store.countQuestion(id);
+  assert.equal(store.questionsAsked(id), 2);
+  assert.equal(store.questionsAsked(other), 0);
+  t = 60 * 60_000;
+  assert.equal(store.questionsAsked(id), null);
+  store.countQuestion(id);
+  assert.equal(store.questionsAsked(id), null);
+});
+
 test("past its size, the store forgets the oldest check first", () => {
   const store = createKnowMoreStore({ max: 2 });
   const first = store.put(CONTEXT);

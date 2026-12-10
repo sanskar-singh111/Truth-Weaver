@@ -63,6 +63,23 @@ export function knowMoreRateLimitConfigFromEnv(env: NodeJS.ProcessEnv = process.
   };
 }
 
+/**
+ * The per-IP limits on POST /api/know-more/ask (follow-up questions about a check, one Gemini call
+ * each): a few a minute and 15 a day per IP, apart from the /api/verify and background point
+ * limits, and no server-wide cap of its own. Off with the /api/verify limits. The limit of
+ * questions per check is kept with the check (see server/knowMore.ts).
+ */
+export function knowMoreAskRateLimitConfigFromEnv(env: NodeJS.ProcessEnv = process.env): RateLimitConfig {
+  return {
+    perMinute: positiveInt(env.KNOW_MORE_ASK_RATE_LIMIT_PER_MINUTE, 5),
+    perDay: positiveInt(env.KNOW_MORE_ASK_RATE_LIMIT_PER_DAY, 15),
+    globalPerDay: Number.MAX_SAFE_INTEGER,
+    disabled: rateLimitConfigFromEnv(env).disabled,
+    stateFile: null,
+    what: "questions about checks",
+  };
+}
+
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const secondsToNextUtcDay = (ms: number) => Math.max(1, Math.ceil((Date.UTC(...ymd(ms), 24) - ms) / 1000));
 function ymd(ms: number): [number, number, number] {

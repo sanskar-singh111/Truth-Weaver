@@ -327,7 +327,8 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
   const ttlMs = opts.ttlMs ?? KNOW_MORE_TTL_MS;
   const max = opts.max ?? KNOW_MORE_STORE_MAX;
   const now = opts.now ?? Date.now;
-  const kept = new Map<string, { at: number; context: KnowMoreContext }>();
+  // Each check with how many follow-up questions have been asked about it
+  const kept = new Map<string, { at: number; context: KnowMoreContext; questions: number }>();
   const sweep = () => {
     const t = now();
     for (const [id, entry] of kept) if (t - entry.at >= ttlMs) kept.delete(id);
@@ -337,7 +338,7 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
     put(context: KnowMoreContext): string {
       sweep();
       const id = crypto.randomBytes(16).toString("hex");
-      kept.set(id, { at: now(), context });
+      kept.set(id, { at: now(), context, questions: 0 });
       while (kept.size > max) kept.delete(kept.keys().next().value as string);
       return id;
     },
@@ -345,6 +346,17 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
     get(id: string): KnowMoreContext | null {
       sweep();
       return kept.get(id)?.context ?? null;
+    },
+    /** How many follow-up questions have been asked about a check, or null when it is not kept */
+    questionsAsked(id: string): number | null {
+      sweep();
+      return kept.get(id)?.questions ?? null;
+    },
+    /** Counts one follow-up question about a check (none when it is not kept); the questions are not kept */
+    countQuestion(id: string): void {
+      sweep();
+      const entry = kept.get(id);
+      if (entry) entry.questions++;
     },
     size(): number {
       sweep();

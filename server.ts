@@ -40,7 +40,7 @@ import {
 import { cleanNoteText, redactNoteText } from "./server/noteRedact";
 import { withMediaRelay, FFMPEG_RELAY_INPUT_ARGS, FFMPEG_FILE_INPUT_ARGS, FFMPEG_AUDIO_FILE_INPUT_ARGS } from "./server/mediaRelay";
 import { sniffMediaType } from "./server/mediaType";
-import { createRateLimiter, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv } from "./server/rateLimit";
+import { createRateLimiter, knowMoreAskRateLimitConfigFromEnv, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv } from "./server/rateLimit";
 import { collectSecrets, installConsoleRedaction, redactJson } from "./server/redact";
 import { createMediaLinkSigner, mediaProxySecret, MEDIA_LINK_TTL_MS } from "./server/mediaLinks";
 import { accessConfigFromEnv, createAccessGuard, ACCESS_EXEMPT_PATH, type AccessConfig } from "./server/accessAuth";
@@ -60,7 +60,7 @@ import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuth
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
-import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
+import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -10209,7 +10209,11 @@ async function startServer() {
   });
 
   // A follow-up question about a checked result (see askKnowMore). The body names the result's
-  // know_more_id and the question. The question is not stored or logged.
+  // know_more_id and the question. The question is not stored or logged. At most
+  // KNOW_MORE_ASK_PER_CHECK questions per check, and a per-IP limit of its own, apart from
+  // /api/verify's and the background points'. A question refused for the per-check limit is not
+  // counted against the IP's.
+  const knowMoreAskRateLimiter = createRateLimiter(knowMoreAskRateLimitConfigFromEnv());
   app.post(["/know-more/ask", "/api/know-more/ask"], async (req: Request, res: Response) => {
     if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Questions about a check are not turned on on this server." });
     const id = req.body?.result_id;
@@ -10221,10 +10225,20 @@ async function startServer() {
       console.log("[Know more ask] Asked about a result whose claim and sources are no longer kept.");
       return res.status(410).json({ detail: KNOW_MORE_ASK_EXPIRED, expired: true });
     }
+    if ((knowMoreStore.questionsAsked(id) ?? 0) >= KNOW_MORE_ASK_PER_CHECK) {
+      return res.status(429).json({ detail: `You have asked all ${KNOW_MORE_ASK_PER_CHECK} questions this check allows.`, limit: "per_check" });
+    }
+    const verdict = knowMoreAskRateLimiter.check(req.ip || req.socket.remoteAddress || "unknown");
+    if (!verdict.allowed) {
+      res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
+      return res.status(429).json({ detail: verdict.message, limit: verdict.limit, retry_after_seconds: verdict.retryAfterSeconds });
+    }
+    knowMoreStore.countQuestion(id);
+    const questionsLeft = KNOW_MORE_ASK_PER_CHECK - (knowMoreStore.questionsAsked(id) ?? KNOW_MORE_ASK_PER_CHECK);
     try {
       const asked = await askKnowMore(context, question);
       if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
-      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model });
+      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model, questions_left: questionsLeft });
     } catch (err: any) {
       console.error("[Know more ask] Error:", err);
       return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });

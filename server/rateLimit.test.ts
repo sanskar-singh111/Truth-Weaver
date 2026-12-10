@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRateLimiter, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv, RateLimitConfig } from "./rateLimit";
+import { createRateLimiter, knowMoreAskRateLimitConfigFromEnv, knowMoreRateLimitConfigFromEnv, rateLimitConfigFromEnv, RateLimitConfig } from "./rateLimit";
 
 const base: RateLimitConfig = { perMinute: 3, perDay: 10, globalPerDay: 25, disabled: false, stateFile: null };
 
@@ -97,4 +97,23 @@ test("the background points limit has its own per-IP allowance, words and switch
   const refused = limiter.check("1.1.1.1");
   assert.equal(refused.allowed, false);
   assert.match(refused.message ?? "", /^Too many background point requests in a row: the limit is 2 a minute/);
+});
+
+test("the follow-up question limit has its own per-IP allowance of 15 a day, apart from the others", () => {
+  const defaults = knowMoreAskRateLimitConfigFromEnv({});
+  assert.equal(defaults.perDay, 15);
+  assert.equal(defaults.perMinute, 5);
+  assert.equal(defaults.stateFile, null);
+  assert.equal(knowMoreAskRateLimitConfigFromEnv({ VERIFY_RATE_LIMITS_DISABLED: "true" }).disabled, true);
+  // The background points' settings do not change it
+  assert.equal(knowMoreAskRateLimitConfigFromEnv({ KNOW_MORE_RATE_LIMIT_PER_DAY: "2" }).perDay, 15);
+  const c = clock("2026-10-15T10:00:00Z");
+  const limiter = createRateLimiter(knowMoreAskRateLimitConfigFromEnv({ KNOW_MORE_ASK_RATE_LIMIT_PER_MINUTE: "100" }), c.now);
+  for (let i = 0; i < 15; i++) assert.equal(limiter.check("1.1.1.1").allowed, true);
+  const refused = limiter.check("1.1.1.1");
+  assert.equal(refused.allowed, false);
+  assert.equal(refused.limit, "per_day");
+  assert.match(refused.message ?? "", /^You have used all 15 of today's questions about checks/);
+  // Another IP has its own allowance
+  assert.equal(limiter.check("2.2.2.2").allowed, true);
 });

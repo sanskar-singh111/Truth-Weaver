@@ -26,6 +26,8 @@ import { KNOW_MORE_QUOTE_MAX_WORDS, knowMorePoints, type KnowMoreContext, type K
 export const KNOW_MORE_ASK_MAX_CHARS = 300;
 // The most statements an answer shows
 export const KNOW_MORE_ASK_MAX_STATEMENTS = 4;
+// The most questions asked about one check (the per-IP limits are in server/rateLimit.ts)
+export const KNOW_MORE_ASK_PER_CHECK = 5;
 
 // The answer when no statement is kept, or the sources do not cover the question
 export const KNOW_MORE_ASK_NOT_ANSWERED = "The sources from this check don't answer that.";
