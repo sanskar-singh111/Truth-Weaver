@@ -74,6 +74,26 @@ flowchart TD
    published fact-checks, and the model's own scores, labelled as estimates. Results are saved
    in the browser only.
 
+### Know more and Ask about this claim (optional)
+
+Both are off unless `KNOW_MORE_ENABLED=true` (see [`.env.example`](.env.example)), and neither
+changes the verdict.
+
+- **Know more.** A report whose answer cites sources shows a "Load background points" button.
+  The server keeps the check's claim and numbered sources in memory for an hour. One
+  gemini-3.5-flash-lite call (`POST /api/know-more`, no backup model) returns 3 to 5 points of
+  background, each with a word-for-word quote from one source. A point is dropped when its quote
+  is not in that source, or when a number, date or capitalised name in the point is not in its
+  quote ([`server/knowMore.ts`](server/knowMore.ts)).
+- **Ask about this claim.** Under the loaded points, a box takes a question of up to 300
+  characters (`POST /api/know-more/ask`). The answer is 1 to 4 statements, each with a source
+  number and a quote, checked the same way. If none holds up, the answer says the sources don't
+  answer the question. A question off the claim's topic, or one asking to change the verdict, is
+  refused. Each check takes up to 5 questions ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
+
+Both have per-IP limits ([`server/rateLimit.ts`](server/rateLimit.ts)). The evaluation below
+scores verdicts only and does not cover them.
+
 ## Why the server checks the model
 
 In evaluation runs the model often wrote a fluent, cited answer whose sources did not carry its
@@ -161,6 +181,10 @@ and the post reader still run live, so a replay is not deterministic: a query ph
 differently is not on the tape and comes back empty. `--fill-live=<n>` searches live for those
 misses, at most n Tavily searches. The runner is [`eval/run.ts`](eval/run.ts).
 
+The tapes and run results are kept locally in `eval/results/`, which is not in the repository.
+So the replayed results below cannot be reproduced from the repository alone: a new `--record`
+run searches live and finds different evidence.
+
 **Latest results: 1 December 2026.** All 65 items replayed one at a time from each item's latest
 tape, on commit f139470, with no live search calls.[^pass]
 
@@ -227,8 +251,14 @@ harmful error: a true news page from 2024 rated Contradicted.[^harmful]
 
 ## Running locally
 
-Requirements: Node.js and npm (developed on Node 26). ffmpeg and ffprobe are optional; without
-them, video frames and file details are not read.
+Requirements: Node.js 26 or later and npm. ffmpeg and ffprobe are optional; without them, video
+frames and file details are not read. The ffmpeg package includes ffprobe. On macOS:
+
+```bash
+brew install ffmpeg
+```
+
+On Debian or Ubuntu, use `sudo apt install ffmpeg`.
 
 ```bash
 npm install
