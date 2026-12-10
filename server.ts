@@ -60,6 +60,7 @@ import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuth
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
+import { askStatements, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -5870,24 +5871,29 @@ const runTier = createTierRunner({ cooldowns, overloadCooldownMs: MODEL_OVERLOAD
 
 // What the report shows when the Know more call fails
 const KNOW_MORE_FAILED = "Background points couldn't be loaded right now.";
+// What the report shows when a follow-up question can't be answered, or its check is no longer kept
+const KNOW_MORE_ASK_FAILED = "This question couldn't be answered right now. Try again in a moment.";
+const KNOW_MORE_ASK_EXPIRED = `This check's sources are no longer kept: they are kept for ${Math.round(KNOW_MORE_TTL_MS / 60_000)} minutes after a check. Run the check again to ask about it.`;
 // The Know more call's output cap and its time
 const KNOW_MORE_MAX_OUTPUT_TOKENS = 2048;
 const KNOW_MORE_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("KNOW_MORE_CALL_TIMEOUT_MS", 30_000));
 
 /**
- * The Know more call: one Gemini call to GEMINI_RELIABLE_MODEL (tried on each key that is not
- * cooling down, sharing the verdict tier's cooldowns), never a backup tier. Returns the points
- * kept by the checks in server/knowMore.ts, or null when Gemini gave no usable answer.
+ * One Know more Gemini call (background points or a follow-up answer): GEMINI_RELIABLE_MODEL,
+ * tried on each key that is not cooling down, sharing the verdict tier's cooldowns, never a backup
+ * tier. The answer must be a JSON object with a `listKey` list. null when Gemini gave no usable
+ * answer.
  */
-async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{ text: string; source: number; quote: string }>; model: string } | null> {
-  if (!geminiPool.hasKeys()) {
-    console.warn("[Know more] No Gemini key is set, so no background points can be loaded.");
-    return null;
-  }
-  const userMessage = knowMoreUserMessage(context);
+async function knowMoreGeminiCall(
+  label: string,
+  systemInstruction: string,
+  userMessage: string,
+  schema: object,
+  listKey: string
+): Promise<{ parsed: any; model: string } | null> {
   const startedAt = Date.now();
-  const answer = await runTier<string>({
-    label: "Know more Gemini",
+  return runTier<string>({
+    label,
     provider: "gemini",
     models: [GEMINI_RELIABLE_MODEL],
     modelId: (model) => model,
@@ -5904,11 +5910,11 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
           model,
           contents: userMessage,
           config: {
-            systemInstruction: KNOW_MORE_PROMPT,
+            systemInstruction,
             temperature: 0.1,
             maxOutputTokens: KNOW_MORE_MAX_OUTPUT_TOKENS,
             responseMimeType: "application/json",
-            responseJsonSchema: KNOW_MORE_SCHEMA,
+            responseJsonSchema: schema,
             abortSignal: signal,
           },
         });
@@ -5926,9 +5932,9 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
         } catch {
           parsed = null;
         }
-        if (!parsed || !Array.isArray(parsed.points)) {
-          logRejectedAnswer("Know more Gemini", model, text);
-          return { kind: "bad_json", detail: `no "points" list in the answer (${usageNote})` };
+        if (!parsed || !Array.isArray(parsed[listKey])) {
+          logRejectedAnswer(label, model, text);
+          return { kind: "bad_json", detail: `no "${listKey}" list in the answer (${usageNote})` };
         }
         return { kind: "ok", parsed, note: `(${usageNote})` };
       } catch (err: any) {
@@ -5944,6 +5950,18 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
       }
     },
   });
+}
+
+/**
+ * The Know more call (see knowMoreGeminiCall). Returns the points kept by the checks in
+ * server/knowMore.ts, or null when Gemini gave no usable answer.
+ */
+async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{ text: string; source: number; quote: string }>; model: string } | null> {
+  if (!geminiPool.hasKeys()) {
+    console.warn("[Know more] No Gemini key is set, so no background points can be loaded.");
+    return null;
+  }
+  const answer = await knowMoreGeminiCall("Know more Gemini", KNOW_MORE_PROMPT, knowMoreUserMessage(context), KNOW_MORE_SCHEMA, "points");
   if (!answer) return null;
   const numbers = context.sources.map((s) => s.n);
   const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
@@ -5961,6 +5979,35 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
     console.log(`[Know more] Point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
   }
   return { points: kept.points ?? [], model: answer.model };
+}
+
+/**
+ * A follow-up question about a checked claim (see server/knowMoreAsk.ts): one Know more Gemini
+ * call with the check's numbered sources and the question. Returns the answer with the statements
+ * kept by the checks, or null when Gemini gave no usable answer. The question is not logged.
+ */
+async function askKnowMore(context: KnowMoreContext, question: string): Promise<{ answer: KnowMoreAnswer; model: string } | null> {
+  if (!geminiPool.hasKeys()) {
+    console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
+    return null;
+  }
+  const reply = await knowMoreGeminiCall("Know more ask Gemini", KNOW_MORE_ASK_PROMPT, knowMoreAskUserMessage(context, question), KNOW_MORE_ASK_SCHEMA, "statements");
+  if (!reply) return null;
+  const numbers = context.sources.map((s) => s.n);
+  const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
+  const kept = askStatements(reply.parsed.statements, numbers, sourceTexts);
+  const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
+  console.log(`[Know more ask] ${reply.model}: ${kept.answer.statements.length} of ${kept.offered} statement(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
+  for (const d of kept.drops) {
+    console.log(
+      `[Know more ask] Statement ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ")}"` +
+        ` | quote: ${d.quote === null ? "none" : `"${d.quote.replace(/\s+/g, " ")}"`}`
+    );
+  }
+  for (const c of kept.corrections) {
+    console.log(`[Know more ask] Statement ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
+  }
+  return { answer: kept.answer, model: reply.model };
 }
 
 function isTimeoutError(err: any): boolean {
@@ -10147,6 +10194,29 @@ async function startServer() {
     } catch (err: any) {
       console.error("[Know more] Error:", err);
       return res.status(503).json({ detail: KNOW_MORE_FAILED });
+    }
+  });
+
+  // A follow-up question about a checked result (see askKnowMore). The body names the result's
+  // know_more_id and the question. The question is not stored or logged.
+  app.post(["/know-more/ask", "/api/know-more/ask"], async (req: Request, res: Response) => {
+    if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Questions about a check are not turned on on this server." });
+    const id = req.body?.result_id;
+    if (!isKnowMoreId(id)) return res.status(400).json({ detail: "result_id must be the know_more_id of a result." });
+    const question = cleanQuestion(req.body?.question);
+    if (question === null) return res.status(400).json({ detail: `Ask a question of 1 to ${KNOW_MORE_ASK_MAX_CHARS} characters.` });
+    const context = knowMoreStore.get(id);
+    if (!context) {
+      console.log("[Know more ask] Asked about a result whose claim and sources are no longer kept.");
+      return res.status(410).json({ detail: KNOW_MORE_ASK_EXPIRED, expired: true });
+    }
+    try {
+      const asked = await askKnowMore(context, question);
+      if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
+      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, model: asked.model });
+    } catch (err: any) {
+      console.error("[Know more ask] Error:", err);
+      return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
     }
   });
 
