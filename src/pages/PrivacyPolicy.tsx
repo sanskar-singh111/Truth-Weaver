@@ -41,6 +41,10 @@ const PROVIDERS: Provider[] = [
         When you ask for background points (&ldquo;Know more&rdquo;): the check&apos;s claim and the texts of its
         numbered sources, as the model that rated the claim was given them. No files.
       </>,
+      <>
+        When you ask a question about a check (&ldquo;Ask about this claim&rdquo;): your question, with the
+        check&apos;s claim and the texts of its numbered sources. No files.
+      </>,
     ],
     policy: GOOGLE_PRIVACY,
   },
@@ -238,7 +242,7 @@ export default function PrivacyPolicy() {
           <li>
             The server keeps no copy of your files. It keeps the result of an uploaded file in memory for up to 24
             hours, a check&apos;s claim and source texts in memory for up to 1 hour where background points are offered,
-            and a log that our host keeps for 7 days.
+            and a log that our host keeps for 7 days. It does not store the questions you ask about a check.
           </li>
           <li>Your past results are saved in your own browser, not on the server.</li>
         </ul>
@@ -334,6 +338,13 @@ export default function PrivacyPolicy() {
             (&ldquo;Know more&rdquo;), the server keeps a check&apos;s claim and the texts of its numbered sources in
             memory for up to 1 hour after the check, so the points can be loaded, and then discards them. They are kept
             under a random id sent with the result, are never written to a file, and are gone when the server restarts.
+          </li>
+          <li>
+            <span className={strong}>Questions about a check:</span> a question you ask under &ldquo;Ask about this
+            claim&rdquo; is sent to Google Gemini with that check&apos;s claim and source texts, to be answered from those
+            sources, and is not stored: the server does not keep it in memory or write it to its log. Your questions and
+            their answers stay in the page until you leave or reload it. While the server keeps a check, it counts how
+            many questions were asked about it (not what they were), to limit them.
           </li>
           <li>
             <span className={strong}>Search results:</span> each search query and the results it returned are kept in

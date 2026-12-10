@@ -5889,7 +5889,8 @@ async function knowMoreGeminiCall(
   systemInstruction: string,
   userMessage: string,
   schema: object,
-  listKey: string
+  listKey: string,
+  logAnswers: boolean = true
 ): Promise<{ parsed: any; model: string } | null> {
   const startedAt = Date.now();
   return runTier<string>({
@@ -5933,7 +5934,9 @@ async function knowMoreGeminiCall(
           parsed = null;
         }
         if (!parsed || !Array.isArray(parsed[listKey])) {
-          logRejectedAnswer(label, model, text);
+          // A follow-up answer may repeat the reader's question, which is never logged: only its length is
+          if (logAnswers) logRejectedAnswer(label, model, text);
+          else console.info(`[Cascade] ${label} | ${model} | rejected answer (${text.length} chars, not logged)`);
           return { kind: "bad_json", detail: `no "${listKey}" list in the answer (${usageNote})` };
         }
         return { kind: "ok", parsed, note: `(${usageNote})` };
@@ -5999,7 +6002,7 @@ async function askKnowMore(context: KnowMoreContext, question: string): Promise<
     console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
     return null;
   }
-  const reply = await knowMoreGeminiCall("Know more ask Gemini", KNOW_MORE_ASK_PROMPT, knowMoreAskUserMessage(context, question), KNOW_MORE_ASK_SCHEMA, "statements");
+  const reply = await knowMoreGeminiCall("Know more ask Gemini", KNOW_MORE_ASK_PROMPT, knowMoreAskUserMessage(context, question), KNOW_MORE_ASK_SCHEMA, "statements", false);
   if (!reply) return null;
   const numbers = context.sources.map((s) => s.n);
   const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
