@@ -60,7 +60,7 @@ import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuth
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
-import { askStatements, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, type KnowMoreAnswer } from "./server/knowMoreAsk";
+import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
@@ -5984,9 +5984,17 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
 /**
  * A follow-up question about a checked claim (see server/knowMoreAsk.ts): one Know more Gemini
  * call with the check's numbered sources and the question. Returns the answer with the statements
- * kept by the checks, or null when Gemini gave no usable answer. The question is not logged.
+ * kept by the checks, or a refusal (model null when it was refused in code, without a call), or
+ * null when Gemini gave no usable answer. The question is not logged. Nothing here reads or
+ * changes the check's verdict.
  */
-async function askKnowMore(context: KnowMoreContext, question: string): Promise<{ answer: KnowMoreAnswer; model: string } | null> {
+async function askKnowMore(context: KnowMoreContext, question: string): Promise<{ answer: KnowMoreAnswer; model: string | null } | null> {
+  // A question that asks to change the verdict or set aside the rules is refused without a call
+  const refusal = questionRefusal(question);
+  if (refusal) {
+    console.log(`[Know more ask] Refused without a model call: ${refusal.replace(/_/g, " ")}.`);
+    return { answer: refusedAnswer(refusal), model: null };
+  }
   if (!geminiPool.hasKeys()) {
     console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
     return null;
@@ -5995,9 +6003,12 @@ async function askKnowMore(context: KnowMoreContext, question: string): Promise<
   if (!reply) return null;
   const numbers = context.sources.map((s) => s.n);
   const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
-  const kept = askStatements(reply.parsed.statements, numbers, sourceTexts);
+  const kept = askAnswer(reply.parsed, numbers, sourceTexts);
   const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
-  console.log(`[Know more ask] ${reply.model}: ${kept.answer.statements.length} of ${kept.offered} statement(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`);
+  console.log(
+    `[Know more ask] ${reply.model}: scope ${kept.scope ?? "not given"}; ` +
+      (kept.answer.refused ? `refused as ${kept.answer.refused.replace(/_/g, " ")}.` : `${kept.answer.statements.length} of ${kept.offered} statement(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`)
+  );
   for (const d of kept.drops) {
     console.log(
       `[Know more ask] Statement ${d.index + 1} dropped (${d.why.replace(/_/g, " ")}${d.detail ? `: ${d.detail}` : ""}): "${d.point.replace(/\s+/g, " ")}"` +
@@ -10213,7 +10224,7 @@ async function startServer() {
     try {
       const asked = await askKnowMore(context, question);
       if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
-      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, model: asked.model });
+      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model });
     } catch (err: any) {
       console.error("[Know more ask] Error:", err);
       return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
