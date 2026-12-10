@@ -482,6 +482,17 @@ export interface KnowMorePoint {
   quote_only?: boolean;
 }
 
+// The answer to a follow-up question about a check (POST /api/know-more/ask): its statements, each
+// like a "Know more" point, or none and a text saying why (the sources don't answer it, or the
+// question was refused)
+export interface KnowMoreAskAnswer {
+  text: string | null;
+  statements: KnowMorePoint[];
+  refused: "off_topic" | "verdict_change" | "instructions" | null;
+  // How many more questions this check allows, when the server said
+  questions_left: number | null;
+}
+
 export interface VerificationResult {
   // Request ID: a hash of the claim text and time. It is not a hash of any media file.
   fingerprint: string;

@@ -29,8 +29,9 @@ import {
   MessageSquareQuote,
   Info,
   Mic,
+  Send,
 } from "lucide-react";
-import { KnowMorePoint, VerificationResult, VerdictType } from "../types/verification";
+import { KnowMoreAskAnswer, KnowMorePoint, VerificationResult, VerdictType } from "../types/verification";
 import { VerificationNodeGraph } from "./VerificationNodeGraph";
 import { ForensicMediaVisualizer } from "./ForensicMediaVisualizer";
 import { SourceStanceMatrix } from "./SourceStanceMatrix";
@@ -38,7 +39,7 @@ import { ExportAuditModal } from "./ExportAuditModal";
 import { PrintDossierModal } from "./PrintDossierModal";
 import { PostTextHighlighter } from "./PostTextHighlighter";
 import { CitedText } from "./CitedText";
-import { loadKnowMorePoints } from "../lib/verifier";
+import { askAboutClaim, loadKnowMorePoints } from "../lib/verifier";
 import { PostUnavailable } from "./PostUnavailable";
 import { VideoClaimsSection } from "./VideoClaimsSection";
 import {
@@ -1997,6 +1998,124 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
           </p>
         </>
       )}
+      {state.kind === "loaded" && resultId && <AskAboutClaim resultId={resultId} citations={citations} />}
+    </div>
+  );
+}
+
+// The longest question the server takes, in characters
+const QUESTION_MAX_CHARS = 300;
+
+/**
+ * "Ask about this claim": a box under the background points for follow-up questions, answered by
+ * the server from this check's numbered sources (POST /api/know-more/ask). The questions and
+ * answers are kept in this page only, never stored on the server.
+ */
+function AskAboutClaim({ resultId, citations }: { resultId: string; citations: NonNullable<VerificationResult["citations"]> }) {
+  const [question, setQuestion] = useState("");
+  const [asked, setAsked] = useState<Array<{ question: string; answer: KnowMoreAskAnswer }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Set when the check takes no more questions (expired, or its limit reached)
+  const [closed, setClosed] = useState<string | null>(null);
+  const trimmed = question.trim();
+  const ask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmed || busy || closed) return;
+    setBusy(true);
+    setError(null);
+    const answer = await askAboutClaim(resultId, trimmed);
+    setBusy(false);
+    if ("error" in answer) {
+      if (answer.noMore) setClosed(answer.error);
+      else setError(answer.error);
+      return;
+    }
+    setAsked((prev) => [...prev, { question: trimmed, answer }]);
+    setQuestion("");
+    if (answer.questions_left === 0) setClosed("That was the last question this check allows.");
+  };
+  const note = "text-[11px] leading-relaxed text-[#7D756D] dark:text-neutral-400";
+  return (
+    <div className="pt-4 mt-1 border-t border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
+      <h4 className="text-xs font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">Ask about this claim</h4>
+      {asked.length > 0 && (
+        <ol className="space-y-3">
+          {asked.map((qa, idx) => (
+            <li key={idx} className="space-y-1.5 text-xs sm:text-sm">
+              <p className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">{qa.question}</p>
+              {qa.answer.statements.length > 0 ? (
+                <ul className="space-y-2">
+                  {qa.answer.statements.map((st, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
+                      <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+                        {/* A statement that only repeats its quote shows the quote alone, once */}
+                        {st.quote_only ? (
+                          <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
+                        ) : (
+                          <>
+                            <CitedText text={st.text} citations={citations} />
+                            <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                              <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">{qa.answer.text}</p>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {closed ? (
+        <p className="text-xs leading-relaxed text-[#8A4B2A] dark:text-amber-300">{closed}</p>
+      ) : (
+        <form onSubmit={ask} className="space-y-1.5">
+          <div className="flex items-start gap-2">
+            <label htmlFor={`ask-${resultId}`} className="sr-only">
+              Ask about this claim
+            </label>
+            <textarea
+              id={`ask-${resultId}`}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value.slice(0, QUESTION_MAX_CHARS))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              maxLength={QUESTION_MAX_CHARS}
+              rows={2}
+              disabled={busy}
+              placeholder="Who, when, where, or what led to it?"
+              className="flex-1 resize-none rounded-lg border border-[#E6E1DA] dark:border-[#2C2824] bg-[#FDFBF7] dark:bg-[#121110] px-3 py-2 text-xs sm:text-sm text-[#2D2A26] dark:text-[#EDE8E1] placeholder:text-[#A59D94] focus:outline-none focus:ring-2 focus:ring-[#3E664C]/30 disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={busy || !trimmed}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-[#3E664C]/40 text-[#3E664C] dark:text-emerald-400 dark:border-emerald-400/40 hover:bg-[#3E664C]/5 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {busy ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+              {busy ? "Asking…" : "Ask"}
+            </button>
+          </div>
+          <p className={`${note} text-right`}>
+            {question.length}/{QUESTION_MAX_CHARS}
+          </p>
+          {error && (
+            <p role="alert" className="text-xs leading-relaxed text-[#8A4B2A] dark:text-amber-300">
+              {error}
+            </p>
+          )}
+        </form>
+      )}
+      <p className={note}>Answers come only from this check's sources and don't change the verdict.</p>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { KnowMorePoint, VerificationResult } from "../types/verification";
+import { KnowMoreAskAnswer, KnowMorePoint, VerificationResult } from "../types/verification";
 
 // Saved results live under a versioned key. Results saved by earlier builds (under
 // "truth_weaver_history") contain server-invented defaults and are deliberately not loaded.
@@ -110,6 +110,44 @@ export async function loadKnowMorePoints(resultId: string): Promise<{ points: Kn
     (p: any): p is KnowMorePoint => typeof p?.text === "string" && p.text.trim() !== "" && typeof p?.source === "number" && typeof p?.quote === "string"
   );
   return { points };
+}
+
+/**
+ * POST /api/know-more/ask: a follow-up question about a result, answered from its sources. The
+ * question is sent once and kept only in the page. A refused or failed call gives the server's own
+ * message (an expired check, a limit reached).
+ */
+export async function askAboutClaim(resultId: string, question: string): Promise<KnowMoreAskAnswer | { error: string; noMore?: boolean }> {
+  const failed = "This question couldn't be answered right now. Try again in a moment.";
+  let response: Response | null = null;
+  try {
+    response = await fetch("/api/know-more/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ result_id: resultId, question }),
+    });
+  } catch {
+    return { error: failed };
+  }
+  let body: any = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const error = typeof body?.detail === "string" && body.detail ? body.detail : failed;
+    // An expired check, or one with no questions left, takes no more
+    return { error, noMore: response.status === 410 || body?.limit === "per_check" };
+  }
+  if (!Array.isArray(body?.statements)) return { error: failed };
+  const statements = body.statements.filter(
+    (p: any): p is KnowMorePoint => typeof p?.text === "string" && p.text.trim() !== "" && typeof p?.source === "number" && typeof p?.quote === "string"
+  );
+  const text = typeof body.answer === "string" && body.answer.trim() !== "" ? body.answer : null;
+  if (statements.length === 0 && text === null) return { error: failed };
+  const refused = body.refused === "off_topic" || body.refused === "verdict_change" || body.refused === "instructions" ? body.refused : null;
+  return { text, statements, refused, questions_left: typeof body.questions_left === "number" ? body.questions_left : null };
 }
 
 // GET /api/engine: what the server status pill and the Engine tab show
