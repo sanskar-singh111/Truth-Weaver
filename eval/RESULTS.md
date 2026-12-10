@@ -12,7 +12,7 @@ within 150 seconds). "none" in the verdict or model column means no model answer
 
 ## Full pass, 1 December 2026
 
-All 65 items that run (x02 is retired), one at a time, on commit 2a6b29c.
+All 65 items that run (x02 is retired), one at a time, on commit f139470.
 
 **Totals:** 57 pass, 7 miss, 0 harmful, 0 error, 1 timeout.
 
@@ -87,7 +87,7 @@ All 65 items that run (x02 is retired), one at a time, on commit 2a6b29c.
 ## Media items re-run, 1 December 2026
 
 The 11 items that rest on a post's video or image, replayed again after the same-clip rule was
-widened, on commit ed3116f.
+widened, on commit 4d491ed.
 
 **Totals:** 6 pass, 4 miss, 0 harmful, 1 error, 0 timeout.
 
@@ -107,7 +107,7 @@ widened, on commit ed3116f.
 
 ## Real set re-run, 1 and 2 December 2026
 
-The 18 items of the real set on commit 825e13c, which changed only model call timeouts. r01 to
+The 18 items of the real set on commit c94c016, which changed only model call timeouts. r01 to
 r10 ran on 1 December; r11 to r18 ran on 2 December, because the 1 December run of those items
 was invalid (the computer slept during it, which stretched the timers).
 
@@ -137,7 +137,7 @@ was invalid (the computer slept during it, which stretched the timers).
 ## Notes
 
 - **The timeout in the full pass.** h10 got no response for 595 seconds: a model call's own
-  timeout did not fire. Commit 82e212c made every model call end on the server's own timer. In
+  timeout did not fire. Commit eaf60f6 made every model call end on the server's own timer. In
   the media re-run above, h10 passed.
 - **The earlier harmful error.** The live recording of the hard set on 22 November 2026 (23
   items, searches made live and saved as tapes) had 19 pass, 2 miss, 1 harmful and 1 error. The

@@ -162,7 +162,7 @@ differently is not on the tape and comes back empty. `--fill-live=<n>` searches 
 misses, at most n Tavily searches. The runner is [`eval/run.ts`](eval/run.ts).
 
 **Latest results: 1 December 2026.** All 65 items replayed one at a time from each item's latest
-tape, on commit 2a6b29c, with no live search calls.[^pass]
+tape, on commit f139470, with no live search calls.[^pass]
 
 | Set | Items | Pass | Miss | Harmful | Timeout |
 | --- | --- | --- | --- | --- | --- |
@@ -280,8 +280,8 @@ MIT. See [`LICENSE`](LICENSE).
 [^set]: Counted from `items`, `set`, `input_type`, `lang` and `retired` in [`eval/claims.json`](eval/claims.json) (version 2).
 [^pass]: One row per item, with the answering model, in [`eval/RESULTS.md`](eval/RESULTS.md) ("Full pass, 1 December 2026").
 [^timeout]: [`eval/RESULTS.md`](eval/RESULTS.md), "Notes".
-[^media]: [`eval/RESULTS.md`](eval/RESULTS.md), "Media items re-run, 1 December 2026", on commit ed3116f.
-[^last]: Commits 82e212c and 825e13c; [`eval/RESULTS.md`](eval/RESULTS.md), "Real set re-run, 1 and 2 December 2026".
+[^media]: [`eval/RESULTS.md`](eval/RESULTS.md), "Media items re-run, 1 December 2026", on commit 4d491ed.
+[^last]: Commits eaf60f6 and c94c016; [`eval/RESULTS.md`](eval/RESULTS.md), "Real set re-run, 1 and 2 December 2026".
 [^harmful]: [`eval/RESULTS.md`](eval/RESULTS.md), "Notes".
 [^quota]: `TAVILY_PLAN_MONTHLY_CREDITS` (1000), `GROQ_TPM_LIMIT=8000` and `LENS_MONTHLY_LIMIT=100` in [`.env.example`](.env.example); Gemini's daily quotas are read from its HTTP 429 answers in [`server/geminiQuota.ts`](server/geminiQuota.ts).
 [^limits]: `VERIFY_GLOBAL_LIMIT_PER_DAY`, default 25, in [`.env.example`](.env.example).
