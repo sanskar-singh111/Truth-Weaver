@@ -270,6 +270,10 @@ in the privacy page at `/privacy` ([`src/pages/PrivacyPolicy.tsx`](src/pages/Pri
 *One source from the replayed text claim above: its type, where it was found, the stance the
 model gave it, and the passage the model was shown.*
 
+## License
+
+MIT. See [`LICENSE`](LICENSE).
+
 [^speech]: `SPEECH_MAX_VIDEO_SECONDS = 5 * 60` and `TRANSCRIBE_MODEL = "whisper-large-v3-turbo"` in [`server/videoSpeech.ts`](server/videoSpeech.ts).
 [^cascade]: Model lists: `GEMINI_MODELS`, `GROQ_MODELS` and `OPENROUTER_MODELS` in [`server.ts`](server.ts). Time limits: `VERIFY_BUDGET_MS=120000` (all tiers) and `CHECK_DEADLINE_MS=145000` (the whole check) in [`.env.example`](.env.example).
 [^timematch]: `TIME_MATCH_MIN_POST_AGE_DAYS = 30` and `TIME_MATCH_WINDOW_DAYS = 30` in [`server/timeMatch.ts`](server/timeMatch.ts).
