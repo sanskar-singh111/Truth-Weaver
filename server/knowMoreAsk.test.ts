@@ -14,7 +14,9 @@ import {
   asData,
   cleanQuestion,
   knowMoreAskUserMessage,
+  mainScript,
   questionRefusal,
+  scriptNotQuote,
   verdictWordsMissing,
 } from "./knowMoreAsk";
 import type { KnowMoreContext } from "./knowMore";
@@ -202,4 +204,45 @@ test("the prompt and schema ask for statements with a source number and a quote"
   const items = (KNOW_MORE_ASK_SCHEMA.properties.statements as any).items;
   assert.deepEqual(items.required, ["statement", "source", "quote"]);
   assert.equal(KNOW_MORE_ASK_SCHEMA.properties.statements.maxItems, KNOW_MORE_ASK_MAX_STATEMENTS);
+});
+
+test("a statement in another script than its quote is dropped, before any other check", () => {
+  const hindiQuote = "पुल की मरम्मत के लिए अक्टूबर 2025 में अधिकारियों ने उसे बंद किया";
+  const r = askAnswer(
+    {
+      scope: "answered",
+      statements: [
+        // A Latin statement from a Devanagari quote, and a Devanagari statement from a Latin quote
+        statement("Officials closed the bridge in October 2025.", 3, hindiQuote),
+        statement("अधिकारियों ने अक्टूबर 2025 में पुल बंद किया।", 2, "Officials closed the bridge for repairs in October 2025"),
+        // Same script: kept
+        statement("अधिकारियों ने अक्टूबर 2025 में पुल बंद किया।", 3, hindiQuote),
+      ],
+    },
+    [...sources, 3],
+    (n: number) => (n === 3 ? [`${hindiQuote}, नगर परिषद ने कहा।`] : sourceTexts(n))
+  );
+  assert.equal(r.answer.statements.length, 1);
+  assert.equal(r.answer.statements[0].source, 3);
+  assert.deepEqual(r.dropped, { script_not_quote: 2 });
+  assert.deepEqual(
+    r.drops.map((d) => [d.index, d.why, d.detail]),
+    [
+      [0, "script_not_quote", "statement in Latin, quote in Devanagari"],
+      [1, "script_not_quote", "statement in Devanagari, quote in Latin"],
+    ]
+  );
+});
+
+test("a text's script is the one most of its letters are in; digits and a name in another script don't change it", () => {
+  assert.equal(mainScript("The bridge opened in 2019."), "Latin");
+  assert.equal(mainScript("ISRO के अध्यक्ष ने 2023 में कहा"), "Devanagari");
+  assert.equal(mainScript("2019 [1]."), null);
+  assert.equal(scriptNotQuote("The bridge opened.", "the bridge opened on 12 March"), null);
+  assert.equal(scriptNotQuote("2019 [1].", "पुल 2019 में खुला"), null);
+});
+
+test("the prompt asks for each statement in its quote's language, whatever the question's language", () => {
+  assert.match(KNOW_MORE_ASK_PROMPT, /language and script of its quote/);
+  assert.match(KNOW_MORE_ASK_PROMPT, /question is in a different language from a quote, still write that statement in the quote's language/);
 });
