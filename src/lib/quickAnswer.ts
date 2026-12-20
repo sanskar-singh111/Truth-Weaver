@@ -246,3 +246,19 @@ export function verdictColumns(input: { isFallback: boolean; verdict: string; or
   }
   return [{ title: "The Model's Verdict", verdict: input.verdict.toUpperCase(), body: "takeaway" }];
 }
+
+// The automated detector's AI-generated score at or above which the quick answer says so
+export const AI_IMAGE_SIGNAL_MIN_PERCENT = 90;
+
+/**
+ * The quick answer's line under the verdict when the image detector scored an image as likely
+ * AI-generated (AI_IMAGE_SIGNAL_MIN_PERCENT or more), or null: for an image only, and only with a
+ * measured score. The percentage is rounded down, so it never reads higher than measured. The
+ * line is a signal shown beside the verdict; it never changes it.
+ */
+export function aiImageSignalLine(input: { mediaKind: string | null | undefined; checked: boolean | null | undefined; aiScorePercent: number | null | undefined }): string | null {
+  const score = input.aiScorePercent;
+  if (input.mediaKind !== "image" || !input.checked || typeof score !== "number" || !Number.isFinite(score)) return null;
+  if (score < AI_IMAGE_SIGNAL_MIN_PERCENT) return null;
+  return `An automated detector scored the image as likely AI-generated (${Math.floor(Math.min(100, score))}%). This is a signal, not proof.`;
+}

@@ -114,13 +114,20 @@ export const QuickAnswer: React.FC<{
   citations: SourceCitation[];
   thumbnail: { src: string; caption: string; alt: string } | null;
   notice?: React.ReactNode;
+  // A detector's signal about the image, shown under the verdict; it never changes the verdict
+  detectorLine?: string | null;
   onShowClaims: () => void;
-}> = ({ why, whyLabel, lists, citations, thumbnail, notice, onShowClaims }) => (
+}> = ({ why, whyLabel, lists, citations, thumbnail, notice, detectorLine, onShowClaims }) => (
   <section
     id="quick-answer"
     aria-label="Quick answer"
     className="rounded-b-2xl border border-t-0 border-[#E6E1DA] dark:border-[#2C2824] bg-white dark:bg-[#1E1B18] p-5 sm:p-6 space-y-5"
   >
+    {detectorLine && (
+      <p id="quick-answer-detector" className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+        {detectorLine}
+      </p>
+    )}
     {notice}
     <div className="flex flex-col sm:flex-row gap-5">
       {thumbnail && (

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { QUICK_LIST_MAX, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, takeawayLabel, verdictColumns, withoutCitations } from "./quickAnswer";
+import { AI_IMAGE_SIGNAL_MIN_PERCENT, QUICK_LIST_MAX, aiImageSignalLine, citedNumbers, firstSentence, noteWithoutLabel, quickLists, quickWhy, ruleLine, ruleWhy, takeawayLabel, verdictColumns, withoutCitations } from "./quickAnswer";
 
 test("cited numbers are read from single and grouped brackets, each once", () => {
   assert.deepEqual(citedNumbers("A [2]. B [1, 4][2]."), [2, 1, 4]);
@@ -206,4 +206,22 @@ test("the verdict table shows the server's verdict and the model's original read
   ]);
   assert.deepEqual(verdictColumns({ isFallback: false, verdict: "Misleading", originalVerdict: null }), [{ title: "The Model's Verdict", verdict: "MISLEADING", body: "takeaway" }]);
   assert.deepEqual(verdictColumns({ isFallback: true, verdict: "Unverified", originalVerdict: null }), [{ title: "The Verdict", verdict: "NOT CHECKED", body: "takeaway" }]);
+});
+
+test("an image the detector scored 90% or more AI-generated gets one line under the verdict, rounded down", () => {
+  assert.equal(AI_IMAGE_SIGNAL_MIN_PERCENT, 90);
+  assert.equal(
+    aiImageSignalLine({ mediaKind: "image", checked: true, aiScorePercent: 97.8 }),
+    "An automated detector scored the image as likely AI-generated (97%). This is a signal, not proof."
+  );
+  assert.equal(aiImageSignalLine({ mediaKind: "image", checked: true, aiScorePercent: 90 }), "An automated detector scored the image as likely AI-generated (90%). This is a signal, not proof.");
+  assert.equal(aiImageSignalLine({ mediaKind: "image", checked: true, aiScorePercent: 99.6 })?.includes("(99%)"), true);
+});
+
+test("no line below 90%, without a measured score, or for media that is not an image", () => {
+  assert.equal(aiImageSignalLine({ mediaKind: "image", checked: true, aiScorePercent: 89.9 }), null);
+  assert.equal(aiImageSignalLine({ mediaKind: "image", checked: true, aiScorePercent: null }), null);
+  assert.equal(aiImageSignalLine({ mediaKind: "image", checked: false, aiScorePercent: 95 }), null);
+  assert.equal(aiImageSignalLine({ mediaKind: "video", checked: true, aiScorePercent: 95 }), null);
+  assert.equal(aiImageSignalLine({ mediaKind: null, checked: true, aiScorePercent: 95 }), null);
 });

@@ -76,7 +76,7 @@ import { timelineItems } from "../lib/dateTimeline";
 import { youTubeVideoId } from "../lib/youTube";
 import { DetailsControl, DetailsSection, openSection, useOpenSectionsForPrint, useReportSections } from "./ReportDetails";
 import { PostCard } from "./PostCard";
-import { quickLists, quickWhy, ruleWhy, takeawayLabel, verdictColumns } from "../lib/quickAnswer";
+import { aiImageSignalLine, quickLists, quickWhy, ruleWhy, takeawayLabel, verdictColumns } from "../lib/quickAnswer";
 import { AUTHOR_NOT_SHOWN, postAuthor } from "../lib/postAuthor";
 
 // The host name of a link, without "www."; null when it is not a link
@@ -513,6 +513,13 @@ const VerdictReportBody: React.FC<VerdictReportProps> = ({ result }) => {
     : null;
   // The quick answer under the verdict banner (not for a media check, whose banner holds the facts)
   const quickShown = !mediaCheck;
+  // The image detector's AI-generated score, when it is 90% or more: one line under the verdict,
+  // which it never changes
+  const detectorLine = aiImageSignalLine({
+    mediaKind: result.media_inspection?.media_kind,
+    checked: result.data.video_forensics?.visual_checked,
+    aiScorePercent: result.data.video_forensics?.visual_analysis?.ai_generated_score_percent,
+  });
   // Why the claim timeline cannot play the video from a claim, when the player cannot seek
   const playableVideoUrl = result.video_url || social?.video_url;
   const whyNoSeek =
@@ -1021,6 +1028,7 @@ Takeaway: ${ov.takeaway}`;
           citations={citations}
           thumbnail={summaryThumbnail}
           notice={adjustmentNotice}
+          detectorLine={detectorLine}
           onShowClaims={() => openSection(SECTION_IDS.claims)}
         />
       )}
