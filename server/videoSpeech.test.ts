@@ -859,3 +859,22 @@ test("a claim no source speaks to says what its search did: where it found no re
   applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Unverified", reasoning: "Nothing found.", relevant_sources: [] }], [searched], [{ number: 1, source_type: "news" }], () => null, null, null, null, "image");
   assert.equal(searched.verdict_note, "Searched factcheck.example.org, no results.");
 });
+
+test("the number rule keeps Contradicted when a fact-check says the quote was never made, and still applies to a real number dispute", () => {
+  const quoteClaim = claim("V1", { claim: "Mara Velloso said the Harbour Board paid 4,000 crore for the ferries." });
+  const citations = [
+    { number: 1, source_type: "news", title: "Harbour Board ferry deal" },
+    { number: 2, source_type: "fact-checker", title: "Fake headline falsely attributes quote to Mara Velloso" },
+  ];
+  const texts: Record<number, string> = { 1: "The Harbour Board paid 4,000 crore for the ferries.", 2: "The quote was never made by Velloso." };
+  const source = (n: number) => (texts[n] ? { source_type: citations[n - 1].source_type, can_tie_media: false, text: texts[n], url: `https://example.test/${n}` } : null);
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Contradicted", reasoning: "The fact-check [2] shows the quote is fake." }], [quoteClaim], citations, source, null, null, (n) => texts[n] ?? null);
+  assert.equal(quoteClaim.verdict, "Contradicted");
+  assert.equal(quoteClaim.verdict_note, null);
+
+  // A number dispute: the model's reason names a figure, and a given source has the claim's own figure
+  const numberClaim = claim("V1", { claim: "The Harbour Board paid 4,000 crore for the ferries." });
+  applyVideoClaimAnswers([{ claim_id: "V1", verdict: "Contradicted", reasoning: "The board says it paid 3,200 crore [1]." }], [numberClaim], citations, source, null, null, (n) => texts[n] ?? null);
+  assert.equal(numberClaim.verdict, "Unverified");
+  assert.match(numberClaim.verdict_note ?? "", /source \[1\] gives 4,000 crore, within 5% of the claim's 4,000 crore/);
+});

@@ -8,6 +8,7 @@ import { cleanNoteText } from "./noteRedact";
 import { attributionTied, cardRatedClaimBreach, DECISIVE_VERDICTS, namesSpeaker, videoClaimKind, videoClaimTieBreach, type VideoClaimKind } from "./evidenceRule";
 import { sameName, textHasName } from "./nameMatch";
 import { checkClaimNumbers, compareNumbers, FIGURE_TOLERANCE, keyFigures, matchingFigure, parseNumbers, queryWithNumbers, sameNumber, textHasFigure, type NumberCheck } from "./indianNumbers";
+import { figureDispute } from "./figureDispute";
 
 // Longest video whose speech is checked, in seconds
 export const SPEECH_MAX_VIDEO_SECONDS = 5 * 60;
@@ -722,15 +723,26 @@ export function applyVideoClaimAnswers(
       claim.verdict = "Unverified";
     }
     // On every tier: a claim whose figure a source given to the model also gives (within 5%)
-    // is not shown as Contradicted
+    // is not shown as Contradicted, when the dispute is about the number (see figureDispute): not
+    // when the claim is false for another reason, such as a quote a fact-check says was never made
     if (claim.verdict === "Contradicted") {
       for (const c of citations) {
         const given = source(c.number);
         const match = given ? matchingFigure(claim.claim, given.text) : null;
         if (!match) continue;
+        const own = [...new Set([...cited, ...claim.relevant_sources])].filter(usable).map((n) => {
+          const cite = citations.find((x) => x.number === n);
+          return { number: n, source_type: cite?.source_type ?? "other", text: `${cite?.title ?? ""} ${givenText?.(n) ?? source(n)?.text ?? ""}` };
+        });
+        const dispute = figureDispute({ claim: claim.claim, reasoning: claim.reasoning, sources: own });
+        if (!dispute.aboutNumber) {
+          console.log(`[Evidence] Number rule not applied to ${claim.id}: source [${c.number}] gives its figure ${match.source.text}, but ${dispute.why}.`);
+          break;
+        }
         claim.verdict_note =
           `The model rated this claim "Contradicted", but source [${c.number}] gives ${match.source.text}, within ${FIGURE_TOLERANCE * 100}% of the claim's ${match.claim.text}, ` +
           `so the claim's figure is not shown to be false.`;
+        console.log(`[Evidence] Number rule applied to ${claim.id}: ${dispute.why}; source [${c.number}] gives ${match.source.text}.`);
         claim.verdict = "Unverified";
         break;
       }
