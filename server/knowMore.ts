@@ -24,6 +24,7 @@ export const KNOW_MORE_MAX = 5;
 // A point longer than this is dropped rather than cut, since cutting it would cut its numbers
 export const KNOW_MORE_MAX_CHARS = 400;
 // A quote is cut to its first this many words before its point's numbers are looked for in it
+// (a follow-up answer's statements have a cap of their own: see KNOW_MORE_ASK_QUOTE_MAX_WORDS)
 export const KNOW_MORE_QUOTE_MAX_WORDS = 40;
 
 const CITATION = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
@@ -233,9 +234,10 @@ type Checked = { kept: KnowMorePoint; corrected: { from: number[]; to: number } 
 
 /**
  * Whether one point the model gave is kept: `sourceTexts` gives a numbered source's texts by its
- * number (none: not a source the model was given), `sources` lists every numbered source.
+ * number (none: not a source the model was given), `sources` lists every numbered source. Its
+ * quote is cut to its first `quoteMaxWords` words.
  */
-export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts: (n: number) => string[]): Checked {
+export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts: (n: number) => string[], quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS): Checked {
   const { point, quote } = splitItem(raw);
   if (typeof point !== "string" || !point.trim()) return { why: "not_text", detail: null };
   const text = point.trim();
@@ -247,7 +249,7 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (typeof quote !== "string" || !quote.trim()) return { why: "no_quote", detail: null };
   const found = quoteSourceOf(quote, cited, sources, sourceTexts);
   if (found === null) return { why: "quote_not_in_source", detail: `not word for word in [${cited.join("][")}] or another source` };
-  const shown = capQuote(quote, KNOW_MORE_QUOTE_MAX_WORDS);
+  const shown = capQuote(quote, quoteMaxWords);
   const missing = missingFromQuote(text, shown);
   if (missing.length > 0) return { why: "number_not_in_quote", detail: `${missing.join(", ")} not in the quote from [${found}]` };
   const names = namesMissingFromQuote(text, shown, lowerCaseWords(sources.flatMap(sourceTexts)));
@@ -260,12 +262,14 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
 /**
  * The points kept from the model's "know_more" (at most KNOW_MORE_MAX, in its order), how many were
  * dropped for each reason, each dropped point with why, and the points whose source number was
- * corrected. `points` is null when none is kept, so the report hides the section.
+ * corrected. `points` is null when none is kept, so the report hides the section. Each quote is cut
+ * to its first `quoteMaxWords` words.
  */
 export function knowMorePoints(
   raw: unknown,
   sources: number[],
-  sourceTexts: (n: number) => string[]
+  sourceTexts: (n: number) => string[],
+  quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS
 ): {
   points: KnowMorePoint[] | null;
   dropped: Partial<Record<KnowMoreDrop, number>>;
@@ -280,7 +284,7 @@ export function knowMorePoints(
     const split = splitItem(item);
     const pointText = String(split.point ?? "").trim();
     const quoteText = typeof split.quote === "string" && split.quote.trim() ? split.quote.trim() : null;
-    let checked = checkKnowMorePoint(item, sources, sourceTexts);
+    let checked = checkKnowMorePoint(item, sources, sourceTexts, quoteMaxWords);
     if ("kept" in checked) {
       const text = checked.kept.text;
       const earlier = kept.findIndex((p) => wordOverlap(text, p.text) >= REPEAT_OVERLAP);

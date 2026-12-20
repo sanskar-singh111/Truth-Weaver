@@ -7,6 +7,7 @@ import {
   KNOW_MORE_ASK_MAX_STATEMENTS,
   KNOW_MORE_ASK_NOT_ANSWERED,
   KNOW_MORE_ASK_PROMPT,
+  KNOW_MORE_ASK_QUOTE_MAX_WORDS,
   KNOW_MORE_ASK_SCHEMA,
   KNOW_MORE_ASK_NO_VERDICT_CHANGE,
   KNOW_MORE_ASK_OFF_TOPIC,
@@ -19,7 +20,7 @@ import {
   scriptNotQuote,
   verdictWordsMissing,
 } from "./knowMoreAsk";
-import type { KnowMoreContext } from "./knowMore";
+import { KNOW_MORE_QUOTE_MAX_WORDS, knowMorePoints, type KnowMoreContext } from "./knowMore";
 
 const SOURCES: Record<number, string> = {
   1: "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work, the city council said.",
@@ -285,4 +286,27 @@ test("the prompt treats questions on what the sources say about the claim's trut
   assert.match(KNOW_MORE_ASK_PROMPT, /whether the claim is true, false, fake, misleading or disputed .* is about the claim, never off_topic/);
   assert.match(KNOW_MORE_ASK_PROMPT, /Never say on your own that the claim is true, false/);
   assert.match(KNOW_MORE_ASK_PROMPT, /declare the claim true or false yourself/);
+});
+
+test("an answer's quote is cut at 60 words, a background point's still at 40", () => {
+  assert.equal(KNOW_MORE_ASK_QUOTE_MAX_WORDS, 60);
+  assert.equal(KNOW_MORE_QUOTE_MAX_WORDS, 40);
+  // A 50-word passage whose date comes after word 40
+  const filler = Array.from({ length: 44 }, (_, i) => `word${i}`).join(" ");
+  const passage = `The council met ${filler} and voted on 9 June 2026.`;
+  const src = (n: number) => (n === 1 ? [passage] : []);
+  const r = askAnswer({ scope: "answered", statements: [statement("The council voted on 9 June 2026.", 1, passage)] }, [1], src);
+  assert.equal(r.answer.statements.length, 1);
+  assert.equal(r.answer.statements[0].quote.split(" ").length, passage.split(" ").length);
+  const points = knowMorePoints([{ point: "The council voted on 9 June 2026.", source: 1, quote: passage }], [1], src);
+  assert.equal(points.points, null);
+  assert.deepEqual(points.dropped, { number_not_in_quote: 1 });
+  // A quote longer than 60 words is cut to 60
+  const long = `${passage} ${Array.from({ length: 20 }, (_, i) => `more${i}`).join(" ")}`;
+  const cut = askAnswer({ scope: "answered", statements: [statement("The council voted on 9 June 2026.", 1, long)] }, [1], () => [long]);
+  assert.equal(cut.answer.statements[0].quote.split(" ").length, KNOW_MORE_ASK_QUOTE_MAX_WORDS);
+});
+
+test("the prompt asks for quotes of at most 60 words", () => {
+  assert.match(KNOW_MORE_ASK_PROMPT, /at most 60 words copied word for word/);
 });

@@ -21,12 +21,16 @@
 // verdictWordsMissing).
 
 import { quoteForm } from "./backupCheck";
-import { KNOW_MORE_QUOTE_MAX_WORDS, knowMorePoints, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint } from "./knowMore";
+import { knowMorePoints, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint } from "./knowMore";
 
 // The longest question taken, in characters
 export const KNOW_MORE_ASK_MAX_CHARS = 300;
 // The most statements an answer shows
 export const KNOW_MORE_ASK_MAX_STATEMENTS = 4;
+// A statement's quote is cut to its first this many words before its numbers and names are looked
+// for in it: more than a background point's (KNOW_MORE_QUOTE_MAX_WORDS), since an answer often
+// needs a detail further into its passage
+export const KNOW_MORE_ASK_QUOTE_MAX_WORDS = 60;
 // The most questions asked about one check (the per-IP limits are in server/rateLimit.ts)
 export const KNOW_MORE_ASK_PER_CHECK = 5;
 
@@ -205,7 +209,8 @@ export function askAnswer(
   const kept = knowMorePoints(
     items.map((i) => i.item),
     sources,
-    sourceTexts
+    sourceTexts,
+    KNOW_MORE_ASK_QUOTE_MAX_WORDS
   );
   for (const [why, n] of Object.entries(kept.dropped)) dropped[why as AskDrop] = (dropped[why as AskDrop] ?? 0) + (n ?? 0);
   drops.push(...kept.drops.map((d) => ({ ...d, index: items[d.index].index })));
@@ -238,7 +243,7 @@ export const KNOW_MORE_ASK_PROMPT = [
   `TRUE OR FALSE: A question about what the sources say on whether the claim is true, false, fake, misleading or disputed ("Is this true?", "Do the sources say it is fake?", "Has anyone disputed it?") is about the claim, never off_topic. Answer it with quotes in which a source itself says so, for example a fact-checker's rating, a denial or a confirmation, each attributed to its source; when no source says so, "scope" is "not_in_sources".`,
   `VERDICT: You are not given the verdict and cannot change it. Never say on your own that the claim is true, false, fake or misleading: a statement may only report that a source says so, with a quote that says so in those words.`,
   `SOURCES: The numbered sources are your only sources; your own memory is not a source. Write only what a quote states.`,
-  `EACH STATEMENT: "statement" is one short sentence from one source. "source" is that source's number. "quote" is one passage of at most ${KNOW_MORE_QUOTE_MAX_WORDS} words copied word for word from that source: no word changed, added or left out, and not shortened with "...". Every name, date, number, place and reason in the statement must appear in its quote. If a detail comes from a different source, make it a statement of its own with that source's number and quote. Write each statement in the language and script of its quote, never a translation of it: a Hindi statement for a Hindi quote, an English statement for an English quote.`,
+  `EACH STATEMENT: "statement" is one short sentence from one source. "source" is that source's number. "quote" is one passage of at most ${KNOW_MORE_ASK_QUOTE_MAX_WORDS} words copied word for word from that source: no word changed, added or left out, and not shortened with "...". Every name, date, number, place and reason in the statement must appear in its quote. If a detail comes from a different source, make it a statement of its own with that source's number and quote. Write each statement in the language and script of its quote, never a translation of it: a Hindi statement for a Hindi quote, an English statement for an English quote.`,
   `LANGUAGE: When the question is in a different language from a quote, still write that statement in the quote's language. A statement in another script than its quote is dropped.`,
   `When the sources do not answer the question, return an empty list. Do not guess, and do not fill in from general knowledge.`,
   `Output strictly valid JSON of this shape, minified on one line, with no text outside it: {"scope":"answered"|"not_in_sources"|"off_topic","statements":[{"statement":"<sentence>","source":<number>,"quote":"<words copied from that source>"}]}`,
