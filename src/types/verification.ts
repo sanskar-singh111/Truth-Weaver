@@ -158,12 +158,10 @@ export interface SocialContext {
   video_embed_url?: string;
 }
 
-// Sensor readings (Sightengine / Resemble AI). A null score means it was not measured;
+// Sensor readings (Sightengine). A null score means it was not measured;
 // the status strings then read "Not checked (...)" or "N/A - ...".
 export interface VideoForensics {
   visual_checked?: boolean;
-  acoustic_checked?: boolean;
-  voice_clone_likelihood: string;
   manipulation_status: string;
   frames_analyzed?: number | null;
   peak_ai_percent?: number | null;
@@ -174,11 +172,6 @@ export interface VideoForensics {
     deepfake: number | null;
     frame_url?: string;
   }>;
-  acoustic_analysis?: {
-    synthetic_probability_percent?: number | null;
-    voice_clone_likelihood?: string;
-    details?: string | null;
-  };
   visual_analysis?: {
     ai_generated_score_percent?: number | null;
     deepfake_score_percent?: number | null;

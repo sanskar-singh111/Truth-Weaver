@@ -42,7 +42,7 @@ function formatBytes(bytes?: number | null): string {
 
 /**
  * Media panel for an image or video claim. It shows only what the server measured or read:
- * file facts and metadata, Sightengine / Resemble AI sensor readings, and sampled frames. A
+ * file facts and metadata, Sightengine sensor readings, and sampled frames. A
  * value that was not measured is shown as "Not measured", never as a default.
  */
 export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = ({ result }) => {
@@ -61,13 +61,11 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
 
   const aiScore = sensors?.visual_analysis?.ai_generated_score_percent ?? null;
   const deepfakeScore = sensors?.visual_analysis?.deepfake_score_percent ?? null;
-  const voiceScore = sensors?.acoustic_analysis?.synthetic_probability_percent ?? null;
   const temporalFrames = sensors?.temporal_breakdown || [];
-  const anySensorMeasured = Boolean(sensors?.visual_checked || sensors?.acoustic_checked);
+  const anySensorMeasured = Boolean(sensors?.visual_checked);
   const visualChecked = Boolean(sensors?.visual_checked);
   const visualStatus = sensors?.visual_analysis?.manipulation_status || sensors?.manipulation_status;
   const visualDetails = sensors?.visual_analysis?.details;
-  const acousticDetails = sensors?.acoustic_analysis?.details;
   const sightengineUsage = sightengineUsageText(sensors);
   // Under a score: what that score signals. With no score: for a checked file, that this one
   // is missing; otherwise why the sensor did not run.
@@ -261,19 +259,19 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             {result.video_speech?.transcript
               ? "Speech transcript: a machine transcript of the video's speech is under \u201CClaims made in the video\u201D. "
               : "Speech transcript: made only for a social post's linked video of up to 5 minutes, and not for this one. "}
-            Not produced by this app: audio waveform analysis, lip-sync analysis, C2PA content credentials.
+            Not produced by this app: synthetic-voice detection, audio waveform analysis, lip-sync analysis, C2PA content credentials.
           </p>
         )}
       </div>
 
-      {/* Sensor readings (Sightengine & Resemble AI) */}
+      {/* Sensor readings (Sightengine) */}
       {sensors && !isAudio && (
         <div className="p-4 rounded-xl bg-[#FDFBF7] dark:bg-[#151311] border border-[#E6E1DA] dark:border-[#2C2824] space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[#2D2A26] dark:text-[#EDE8E1]">
               <Cpu className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span className="font-semibold uppercase tracking-wider text-[11px]">
-                Sensor Readings (Sightengine{isVideo ? " & Resemble AI" : ""})
+                Sensor Readings (Sightengine)
               </span>
             </div>
             <span
@@ -287,7 +285,7 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
             </span>
           </div>
 
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isVideo ? "lg:grid-cols-3" : ""} gap-3 text-xs`}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <SensorScore
               icon={<Scan className="w-3 h-3 text-sky-500" />}
               label="Sightengine AI-generated"
@@ -302,14 +300,6 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               missing={unmeasuredVisualScore(visualStatus)}
               status={visualScoreStatus("deepfake", deepfakeScore)}
             />
-            {isVideo && (
-              <SensorScore
-                icon={<Mic className="w-3 h-3 text-emerald-500" />}
-                label="Resemble AI synthetic voice"
-                score={voiceScore}
-                status={sensors.acoustic_analysis?.voice_clone_likelihood || sensors.voice_clone_likelihood}
-              />
-            )}
           </div>
 
           {/* Why Sightengine has no reading, when it has none */}
@@ -318,10 +308,8 @@ export const ForensicMediaVisualizer: React.FC<ForensicMediaVisualizerProps> = (
               <span className="font-semibold">Sightengine: not checked.</span> {visualDetails}
             </p>
           )}
-          {((visualChecked && visualDetails) || acousticDetails) && (
-            <p className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400 leading-relaxed">
-              {[visualChecked ? visualDetails : null, acousticDetails].filter(Boolean).join(" | ")}
-            </p>
+          {visualChecked && visualDetails && (
+            <p className="text-[11px] font-mono text-[#7D756D] dark:text-neutral-400 leading-relaxed">{visualDetails}</p>
           )}
 
           {visualChecked && (

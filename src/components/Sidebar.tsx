@@ -765,12 +765,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           on: Boolean(engineHealth.sightengine_configured),
                         },
                         {
-                          name: "Resemble AI",
-                          note: "Synthetic-voice score for video URLs",
-                          value: engineHealth.resemble_configured === undefined ? "Unknown" : engineHealth.resemble_configured ? "Configured" : "Not configured",
-                          on: Boolean(engineHealth.resemble_configured),
-                        },
-                        {
                           name: "ffmpeg",
                           note: "Samples frames from linked videos",
                           value: engineHealth.ffmpeg_available === undefined ? "Unknown" : engineHealth.ffmpeg_available ? "Found" : "Not found",

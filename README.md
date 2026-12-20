@@ -242,7 +242,7 @@ harmful error: a true news page from 2024 rated Contradicted.[^harmful]
 - **Reverse image search cannot prove an image is the same.** Google Lens's "exact" matches can
   include unrelated pictures, so a match never ties a post's media to a page or a date
   ([`server/reverseImage.ts`](server/reverseImage.ts)).
-- Detector scores (Sightengine, Resemble AI) are shown as signals, not proof, and are weaker on
+- Detector scores (Sightengine) are shown as signals, not proof, and are weaker on
   resized or re-shared media. Hindi is the only language besides English with its own handling.
 - The server doesn't yet tell a party's denial about its own conduct (which isn't independent
   proof) from a denial about what that party itself said or issued (which is usually the best
@@ -255,7 +255,7 @@ harmful error: a true news page from 2024 rated Contradicted.[^harmful]
 - **App:** React 19, Vite and Tailwind CSS ([`src/`](src)).
 - **Models:** Google Gemini, Groq, OpenRouter; Whisper on Groq for speech.
 - **Evidence:** Tavily, SerpAPI (web search and Google Lens), Google Fact Check Tools.
-- **Media detectors (optional):** Sightengine, Resemble AI.
+- **Media detector (optional):** Sightengine.
 - **Tests:** `node:test` through tsx, one test file beside each rule module.
 
 ## Running locally

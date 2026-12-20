@@ -165,7 +165,6 @@ export interface EngineInfo {
   // 2 or 3 when the FORCE_TIER testing switch is skipping earlier tiers; otherwise 0
   force_tier?: number;
   sightengine_configured?: boolean;
-  resemble_configured?: boolean;
   ffmpeg_available?: boolean;
   ffprobe_available?: boolean;
   // The largest upload the server accepts, in megabytes (its UPLOAD_MAX_MB)

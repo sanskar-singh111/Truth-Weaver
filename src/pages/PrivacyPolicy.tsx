@@ -143,12 +143,6 @@ const PROVIDERS: Provider[] = [
     ],
     policy: { label: "Sightengine Privacy Policy", href: "https://sightengine.com/policies/privacy" },
   },
-  {
-    name: "Resemble AI",
-    role: "Synthetic-voice detection",
-    sent: [<>Only the web address of linked media, which Resemble AI downloads itself. Never a file you upload.</>],
-    policy: { label: "Resemble AI Privacy Policy", href: "https://www.resemble.ai/privacy-policy" },
-  },
 ];
 
 // Services that receive only a link, or a request for one of their own pages

@@ -156,13 +156,6 @@ export const PrintDossierModal: React.FC<PrintDossierModalProps> = ({
     if (usageText) {
       mediaRows.push({ label: "Sightengine operations used", value: usageText });
     }
-    if (result.is_video) {
-      mediaRows.push({ label: "Voice sensor status", value: sensors?.voice_clone_likelihood || "Not checked" });
-      mediaRows.push({
-        label: "Resemble AI synthetic-voice score",
-        value: percentOrUnmeasured(sensors?.acoustic_analysis?.synthetic_probability_percent),
-      });
-    }
     const fileMeta = result.is_video ? vidMeta : imgMeta;
     const fileRows: Array<{ label: string; value: string }> = [
       ...(result.is_video

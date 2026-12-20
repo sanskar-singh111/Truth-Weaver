@@ -2267,25 +2267,17 @@ async function lookupPublishedFactChecksFor(queries: string[], timeoutMs: number
 }
 
 // ==============================================================================
-// 3.5 HARD FORENSIC SENSOR TELEMETRY (Sightengine & Resemble AI)
+// 3.5 HARD FORENSIC SENSOR TELEMETRY (Sightengine)
 // ==============================================================================
 
 const SIGHTENGINE_API_USER = process.env.SIGHTENGINE_API_USER?.trim() || "";
 const SIGHTENGINE_API_SECRET = process.env.SIGHTENGINE_API_SECRET?.trim() || "";
-const RESEMBLE_API_KEY = process.env.RESEMBLE_API_KEY?.trim() || "";
 
 // Statuses for a sensor that produced no measurement. None of them ever carries a score.
 const SENSOR_NOT_APPLICABLE = "N/A - Text Claim";
-const SENSOR_NO_AUDIO = "N/A - Not a video";
-// For a YouTube link, which is not downloaded (see server/youTubeLink.ts)
-const SENSOR_YOUTUBE_NOT_DOWNLOADED = "Not checked (YouTube videos aren't downloaded here)";
-// For an uploaded image, which is never a video and has no audio
-const SENSOR_IMAGE_NO_AUDIO = "N/A - An image has no audio";
 const SENSOR_NOT_CHECKED = "Not checked (no API key)";
 const SENSOR_ERROR = "Not checked (sensor error)";
 const SENSOR_UNAVAILABLE = "Not checked (sensor unavailable)";
-const SENSOR_NO_SCORE = "Not checked (sensor returned no score)";
-const SENSOR_UPLOAD_UNSUPPORTED = "Not checked (uploaded files are not sent to this sensor)";
 const SENSOR_QUOTA_REACHED = SIGHTENGINE_LIMIT_STATUS;
 const SENSOR_TURNED_OFF = "Not checked (Sightengine is turned off on this server)";
 
@@ -2358,15 +2350,6 @@ export interface VisualForensicsResult {
   sightengine_operations?: number | null;
 }
 
-export interface AcousticForensicsResult {
-  // true only when Resemble AI returned a score for this media
-  checked: boolean;
-  synthetic_probability_percent: number | null;
-  voice_clone_likelihood: string;
-  details?: string;
-  raw_response?: any;
-}
-
 export interface MediaProbe {
   duration_seconds: number | null;
   fps: number | null;
@@ -2390,15 +2373,6 @@ function visualNotMeasured(status: string, extra: Partial<VisualForensicsResult>
     detected_timestamps: [],
     temporal_breakdown: [],
     ...extra,
-  };
-}
-
-function acousticNotMeasured(status: string, details?: string): AcousticForensicsResult {
-  return {
-    checked: false,
-    synthetic_probability_percent: null,
-    voice_clone_likelihood: status,
-    details,
   };
 }
 
@@ -2574,92 +2548,6 @@ function sensorUnavailableReason(service: string, status: number): string | null
 function describeSensorError(err: any): string {
   if (err?.name === "TimeoutError" || err?.name === "AbortError") return "Request timed out";
   return String(err?.message || err).replace(/\s+/g, " ").slice(0, 120);
-}
-
-/**
- * Queries Resemble AI detect endpoint to measure acoustic voice clone likelihood.
- * Enforces strict 10.0s timeout. Any failure returns a "Not checked" status with a null score.
- */
-export async function analyze_acoustic_forensics(media_url?: string | null): Promise<AcousticForensicsResult> {
-  if (!media_url || !/^https?:\/\//i.test(media_url)) {
-    return acousticNotMeasured(SENSOR_NOT_APPLICABLE);
-  }
-
-  if (!isLikelyVideoUrl(media_url)) {
-    return acousticNotMeasured(SENSOR_NO_AUDIO);
-  }
-
-  if (!RESEMBLE_API_KEY) {
-    console.log("[Forensics: Resemble AI] API key not configured; skipping acoustic sensor.");
-    return acousticNotMeasured(SENSOR_NOT_CHECKED);
-  }
-
-  try {
-    console.log(`[Forensics: Resemble AI] Querying Resemble AI detect for audio: ${media_url.slice(0, 80)}...`);
-    const resp = await fetch("https://app.resemble.ai/api/v2/detect", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEMBLE_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ url: media_url }),
-      signal: AbortSignal.timeout(10000), // Strict 10.0s timeout
-    });
-
-    if (!resp.ok) {
-      await resp.body?.cancel().catch(() => {});
-      const unavailable = sensorUnavailableReason("Resemble AI", resp.status);
-      console.warn(`[Forensics: Resemble AI] HTTP ${resp.status} received from endpoint${unavailable ? "; reporting the sensor as unavailable" : ""}.`);
-      return unavailable ? acousticNotMeasured(SENSOR_UNAVAILABLE, unavailable) : acousticNotMeasured(SENSOR_ERROR, `Resemble AI HTTP ${resp.status}`);
-    }
-
-    const data = await resp.json();
-
-    // Extract synthetic probability score across multiple schema variants
-    let rawScore: number | null = null;
-    if (typeof data?.score === "number") {
-      rawScore = data.score;
-    } else if (typeof data?.aggregated_score === "number") {
-      rawScore = data.aggregated_score;
-    } else if (typeof data?.item?.score === "number") {
-      rawScore = data.item.score;
-    } else if (typeof data?.metrics?.aggregated_score === "number") {
-      rawScore = data.metrics.aggregated_score;
-    } else if (typeof data?.item?.metrics?.aggregated_score === "number") {
-      rawScore = data.item.metrics.aggregated_score;
-    } else if (Array.isArray(data?.metrics?.score) && typeof data.metrics.score[0] === "number") {
-      rawScore = data.metrics.score[0];
-    }
-
-    if (rawScore === null) {
-      console.warn("[Forensics: Resemble AI] Response carried no score; reporting as not checked.");
-      return acousticNotMeasured(SENSOR_NO_SCORE, typeof data?.message === "string" ? data.message : undefined);
-    }
-
-    const synthetic_probability_percent = rawScore <= 1.0 ? Math.round(rawScore * 100) : Math.round(rawScore);
-    let voice_clone_likelihood: string;
-    if (synthetic_probability_percent > 75) {
-      voice_clone_likelihood = `High (${synthetic_probability_percent}%)`;
-    } else if (synthetic_probability_percent > 40) {
-      voice_clone_likelihood = `Moderate (${synthetic_probability_percent}%)`;
-    } else if (synthetic_probability_percent < 3) {
-      voice_clone_likelihood = "Low (< 3%)";
-    } else {
-      voice_clone_likelihood = `Low (${synthetic_probability_percent}%)`;
-    }
-
-    console.log(`[Forensics: Resemble AI] Completed: Score=${synthetic_probability_percent}%, Likelihood="${voice_clone_likelihood}"`);
-    return {
-      checked: true,
-      synthetic_probability_percent,
-      voice_clone_likelihood,
-      details: typeof data?.message === "string" ? data.message : undefined,
-      raw_response: data,
-    };
-  } catch (err: any) {
-    console.warn(`[Forensics: Resemble AI] Call failed or timed out: ${err.message}`);
-    return acousticNotMeasured(SENSOR_ERROR, describeSensorError(err));
-  }
 }
 
 // ==============================================================================
@@ -4773,7 +4661,7 @@ function formatVerificationResponse(
   mediaBuffer?: Buffer,
   mediaMime?: string,
   fileName?: string,
-  forensicsTelemetry?: { visual: VisualForensicsResult; acoustic: AcousticForensicsResult },
+  forensicsTelemetry?: { visual: VisualForensicsResult },
   extras: ResponseExtras = {}
 ) {
   // Scores pass through only when supplied; a missing score stays null
@@ -5548,31 +5436,22 @@ function formatVerificationResponse(
     };
   }
 
-  // Sensor telemetry comes from Sightengine / Resemble AI only. Whatever the model wrote under
+  // Sensor telemetry comes from Sightengine only. Whatever the model wrote under
   // "video_forensics" is discarded: a model cannot measure these, and an unmeasured score must
   // stay null instead of being filled from model text or a default.
   const visual = forensicsTelemetry?.visual;
-  const acoustic = forensicsTelemetry?.acoustic;
   const sensorStatus = (status: string | undefined) => {
     if (!hasMedia) return SENSOR_NOT_APPLICABLE;
     return status && status !== SENSOR_NOT_APPLICABLE ? status : "Not checked";
   };
   const manipulationStatus = sensorStatus(visual?.manipulation_status);
-  const voiceCloneLikelihood = sensorStatus(acoustic?.voice_clone_likelihood);
   data.video_forensics = {
     visual_checked: Boolean(hasMedia && visual?.checked),
-    acoustic_checked: Boolean(hasMedia && acoustic?.checked),
-    voice_clone_likelihood: voiceCloneLikelihood,
     manipulation_status: manipulationStatus,
     frames_analyzed: visual?.frames_analyzed ?? null,
     peak_ai_percent: visual?.peak_ai_percent ?? null,
     detected_timestamps: visual?.detected_timestamps ?? [],
     temporal_breakdown: visual?.temporal_breakdown ?? [],
-    acoustic_analysis: {
-      synthetic_probability_percent: acoustic?.synthetic_probability_percent ?? null,
-      voice_clone_likelihood: voiceCloneLikelihood,
-      details: acoustic?.details ?? null,
-    },
     visual_analysis: {
       ai_generated_score_percent: visual?.ai_generated_score ?? null,
       deepfake_score_percent: visual?.deepfake_score ?? null,
@@ -7420,7 +7299,7 @@ async function verifyClaimCascade(
   const dated = (query: string) => withDateTerm(query, postDateTerm);
   if (postDateTerm) console.log(`[Search] The ${isSocialPost ? "post" : "page"} was published ${unfurled?.publishedDate}; its searches name "${postDateTerm}".`);
 
-  // 3. Hardware Forensic Sensor Analysis (Sightengine & Resemble AI) and upload metadata.
+  // 3. Hardware Forensic Sensor Analysis (Sightengine) and upload metadata.
   // The checks start here and run alongside the search: the query writer may first be given
   // notes on what a post's image or video shows (see writeVisualNotes), and those are written
   // from the same downloaded image or the same frames the checks cut.
@@ -7508,9 +7387,6 @@ async function verifyClaimCascade(
   const mediaWork: Promise<MediaAnalysis | null> = mediaSource ? analyzeMedia(mediaSource, handOverFrames) : Promise.resolve(null);
   mediaWork.then(() => handOverFrames(null), () => handOverFrames(null));
   mediaWork.then(() => handOverSpeech(null), () => handOverSpeech(null));
-  const acousticWork = youTubeThumbnail
-    ? Promise.resolve(acousticNotMeasured(SENSOR_YOUTUBE_NOT_DOWNLOADED, YOUTUBE_SPEECH_NOT_CHECKED))
-    : analyze_acoustic_forensics(targetForensicMediaUrl);
   const postImageWork: Promise<ModelImage | { error: string } | null> = postImageDownload
     ? postImageDownload.then((download) => ("error" in download ? download : prepareImageForModel(download.buffer)))
     : Promise.resolve(null);
@@ -8527,7 +8403,7 @@ async function verifyClaimCascade(
   };
 
   // The media checks, started before the search, are done by now or finish here
-  const [mediaAnalysis, sensedAcoustic, postImagePrepared, , reverseImage] = await Promise.all([mediaWork, acousticWork, postImageWork, pageReads, reverseImageWork]);
+  const [mediaAnalysis, postImagePrepared, , reverseImage] = await Promise.all([mediaWork, postImageWork, pageReads, reverseImageWork]);
   const videoSpeech = (await videoSpeechReady) ?? imageSpeech;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   // Shown in the report only; the prompt below never reads them
@@ -8568,14 +8444,9 @@ async function verifyClaimCascade(
   }
 
   const visualForensicData = mediaAnalysis?.visual ?? visualNotMeasured(SENSOR_NOT_APPLICABLE);
-  // Resemble AI takes a media URL only, so the audio of an uploaded video is not checked
-  const acousticForensicData = mediaBuffer
-    ? acousticNotMeasured(isUploadedVideo || isUploadedAudio ? SENSOR_UPLOAD_UNSUPPORTED : SENSOR_IMAGE_NO_AUDIO)
-    : sensedAcoustic;
 
   const forensicsTelemetry = {
     visual: visualForensicData,
-    acoustic: acousticForensicData,
   };
 
   // Detector scores and file metadata, given to the model as evidence and labelled as
@@ -8601,9 +8472,6 @@ async function verifyClaimCascade(
     if (visualForensicData.detected_timestamps.length > 0) {
       signalLines.push(`- Frames scoring ${SIGNAL_HIGH}% or higher: ${visualForensicData.detected_timestamps.join(", ")}`);
     }
-    signalLines.push(
-      `- Resemble AI synthetic-voice score: ${measured(acousticForensicData.synthetic_probability_percent)} ("${acousticForensicData.voice_clone_likelihood}")`
-    );
     if (imageMetadata) {
       const tag = (value: string | null) => (value ? `"${value}"` : "not in the file");
       signalLines.push(
@@ -9847,7 +9715,6 @@ async function startServer() {
       // false when the keys are missing or SIGHTENGINE_DISABLED turns it off
       sightengine_configured: Boolean(SIGHTENGINE_API_USER && SIGHTENGINE_API_SECRET) && !SIGHTENGINE_DISABLED,
       sightengine_turned_off: SIGHTENGINE_DISABLED,
-      resemble_configured: Boolean(RESEMBLE_API_KEY),
       ffmpeg_available: Boolean(FFMPEG_BIN),
       ffprobe_available: Boolean(FFPROBE_BIN),
       // The largest upload this server accepts (UPLOAD_MAX_MB), so the page checks a file

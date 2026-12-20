@@ -103,7 +103,7 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
   const inspection = result.media_inspection;
   const hasMedia = Boolean(inspection);
   const sensors = result.data.video_forensics;
-  const anySensorMeasured = Boolean(sensors?.visual_checked || sensors?.acoustic_checked);
+  const anySensorMeasured = Boolean(sensors?.visual_checked);
   const fileMeta = result.is_audio ? result.audio_file : result.is_video ? result.backend_vid_data : result.backend_img_data || result.data.image_forensics;
   const imageMeta = result.backend_img_data || result.data.image_forensics;
   const c2pa = describeC2pa(imageMeta?.content_credentials_c2pa);
@@ -271,11 +271,11 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
       targetSectionId: "section-sources",
     },
     media_sensors: {
-      title: "Media Sensors (Sightengine & Resemble AI)",
+      title: "Media Sensors (Sightengine)",
       statusBadge: !hasMedia ? "N/A (NO MEDIA)" : anySensorMeasured ? "MEASURED" : "NOT CHECKED",
       statusColor: hasMedia && anySensorMeasured ? GREEN_BADGE : NEUTRAL_BADGE,
       description:
-        "AI-generation and deepfake scores from Sightengine and a synthetic-voice score from Resemble AI. They run only when configured. Sightengine checks uploaded files and linked media; Resemble AI only checks media reachable by URL. Detectors make mistakes: a high score is a signal, not proof.",
+        "AI-generation and deepfake scores from Sightengine, which runs only when configured and checks uploaded files and linked media. Detectors make mistakes: a high score is a signal, not proof.",
       telemetry: [
         { label: "Visual status", value: sensors?.manipulation_status || "Not checked" },
         {
@@ -286,7 +286,6 @@ export function pipelineNodeDetails(result: VerificationResult): Record<NodeId, 
           label: "Deepfake score",
           value: percent(sensors?.visual_analysis?.deepfake_score_percent, unmeasuredVisualScore(sensors?.manipulation_status)),
         },
-        { label: "Voice status", value: sensors?.voice_clone_likelihood || "Not checked" },
       ],
       targetSectionId: hasMedia ? "section-media-visualizer" : undefined,
     },

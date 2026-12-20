@@ -255,7 +255,7 @@ export const VerificationNodeGraph: React.FC<VerificationNodeGraphProps> = ({ re
                 className={`absolute top-7 left-7 p-1 cursor-pointer transition-transform hover:scale-125 ${
                   selectedNode === "media_sensors" ? "ring-2 ring-[#9FBEAA] rounded-full" : ""
                 }`}
-                title="Media sensors (Sightengine & Resemble AI)"
+                title="Media sensors (Sightengine)"
               >
                 <div className="w-4.5 h-4.5 rotate-45 rounded-xs bg-[#9FBEAA] shadow-[0_0_10px_rgba(159,190,170,0.5)]" />
               </button>
