@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { negationMismatch, negationRepickInput, negationsIn, readNegationRepick, sourceSpan } from "./negationGuard";
+import { NEGATION_REPICK_INSTRUCTION, negationMismatch, negationRepickInput, negationsIn, readNegationRepick, sourceSpan } from "./negationGuard";
 
 test("negation words are found in English, with n't forms, and in Hindi; a numbered 'No.' is not one", () => {
   assert.deepEqual(negationsIn("The ferry did not sail, and no one was hurt"), ["not", "no"]);
@@ -50,4 +50,9 @@ test("the re-pick's input names what is wrong, and its answer is read only when 
   assert.equal(readNegationRepick({ claim: "short" }), null);
   assert.equal(readNegationRepick({ text: "Not only river towns flooded" }), null);
   assert.equal(readNegationRepick(null), null);
+});
+
+test("the re-pick instruction asks for one fact, the one the negation belongs to", () => {
+  assert.match(NEGATION_REPICK_INSTRUCTION, /about one fact: when the claim as picked joins two facts \(two points put to one person included\), write only the fact the negation belongs to/);
+  assert.match(NEGATION_REPICK_INSTRUCTION, /every negation it has stays, and none is added/);
 });
