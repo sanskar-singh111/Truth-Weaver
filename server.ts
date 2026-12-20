@@ -205,6 +205,7 @@ import {
   type ReverseImageResult,
 } from "./server/reverseImage";
 import { opinionPostKeepsOpinion, postImageClaimsWanted } from "./server/imageNewsText";
+import { mediaInspectionNote, type ModelMediaInput } from "./server/mediaInspection";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -4324,8 +4325,6 @@ const NOT_PROVIDED = "Not provided by the model.";
 const VERDICT_LABELS = ["Supported", "Contradicted", "Misleading", "Unverified", "Mixed", "Opinion"];
 const SOURCE_STANCES = ["supports", "refutes", "neutral", "unclear"];
 
-type ModelMediaInput = "uploaded_file" | "sampled_frame" | "post_image" | "none";
-
 interface ResponseExtras {
   // The claim as submitted, used for the scope line when the model gives none
   claimText?: string;
@@ -5421,35 +5420,20 @@ function formatVerificationResponse(
     const kind = isVideo ? "video" : isAudio ? "audio file" : "image";
     const who = extras.answeredBy;
     const input: ModelMediaInput = who ? extras.modelMediaInput ?? "none" : "none";
-    let note: string;
-    if (!who) {
-      note = `No model answered, so the ${kind} was not analyzed.`;
-    } else if (input === "uploaded_file") {
-      note = `${who} received the uploaded ${kind}. Anything it says about the ${kind} is a model assessment, not a forensic measurement.`;
-    } else if (input === "sampled_frame") {
-      const times = extras.modelFrameTimes ?? [];
-      note =
-        times.length > 1
-          ? `${who} received ${times.length} still frames sampled from the video, at ${times.join(", ")}, not the full video or its audio. Anything it says about the video is a model assessment of those frames, not a forensic measurement.`
-          : `${who} received one still frame sampled from the video${times.length === 1 ? `, at ${times[0]}` : ""}, not the full video or its audio. Anything it says about the video is a model assessment of that frame, not a forensic measurement.`;
-    } else if (input === "post_image" && extras.postImageIsVideoThumbnail) {
-      note = `${who} received the video's public thumbnail${extras.postImageChange ? `, ${extras.postImageChange}` : ""}, not the video or its audio. ${YOUTUBE_SPEECH_NOT_CHECKED} Anything it says about the thumbnail is a model assessment, not a forensic measurement.`;
-    } else if (input === "post_image") {
-      const sent = extras.postImagesSent ?? 1;
-      note =
-        sent > 1
-          ? `${who} received the post's first ${sent} images${extras.postImageChange ? ` (the first ${extras.postImageChange})` : ""}. Anything it says about the images is a model assessment, not a forensic measurement.`
-          : `${who} received the post's first image${extras.postImageChange ? `, ${extras.postImageChange}` : ""}. Anything it says about the image is a model assessment, not a forensic measurement.`;
-    }
-    // Sightengine and Lens check the first image only, to save their quotas (see POST_IMAGES_MAX)
-    if ((extras.postImagesInPost ?? 0) > 1) {
-      const lens = extras.reverseImage && (extras.reverseImage.status === "found" || extras.reverseImage.status === "no_matches");
-      note += ` The automated detector${lens ? " and the reverse image search" : ""} checked the post's first image only, not its other ${(extras.postImagesInPost ?? 1) - 1}.`;
-    } else if (isUploadedMedia) {
-      note = `${who} was not sent the uploaded ${kind} and did not analyze it. The verdict is based on text only.`;
-    } else {
-      note = `${who} was not sent the ${kind} from the linked post and did not analyze it. The verdict is based on the post text and any search results.`;
-    }
+    // The same input as the report's "Media given" line (see server/mediaInspection.ts)
+    const note = mediaInspectionNote({
+      kind,
+      answeredBy: who,
+      input,
+      isUploadedMedia,
+      frameTimes: extras.modelFrameTimes ?? [],
+      postImageChange: extras.postImageChange,
+      postImageIsVideoThumbnail: Boolean(extras.postImageIsVideoThumbnail),
+      postImagesSent: extras.postImagesSent ?? 1,
+      postImagesInPost: extras.postImagesInPost ?? 0,
+      reverseImageSearched: Boolean(extras.reverseImage && (extras.reverseImage.status === "found" || extras.reverseImage.status === "no_matches")),
+      youTubeSpeechNote: YOUTUBE_SPEECH_NOT_CHECKED,
+    });
     mediaInspection = {
       media_kind: isAudio ? "audio" : kind,
       media_source: isUploadedMedia ? "upload" : "url",
