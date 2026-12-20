@@ -5742,6 +5742,17 @@ const GEMINI_OVERLOAD_FIRST_COOLDOWN_MS = envMs("GEMINI_OVERLOAD_FIRST_COOLDOWN_
 // Gemini: a model that timed out is skipped for this long, as a per-minute 429 skips it. A slow
 // model stays slow for a while: one took 122 s to answer a one-word prompt.
 const GEMINI_TIMEOUT_COOLDOWN_MS = envMs("GEMINI_TIMEOUT_COOLDOWN_MS", 10 * 60_000);
+// Gemini models that are skipped for longer after a failure, as a comma-separated list
+// (GEMINI_LONG_SKIP_MODELS): after a per-day 429 until the quota resets at midnight Pacific, and
+// after a 503 for GEMINI_503_SKIP_MS without the retry. In the saved logs of 7 to 20 December
+// 2026, gemini-3.8-flash gave no answer in 27 calls (13 503s, 12 timeouts, 2 per-day 429s),
+// none of its 9 retries after a 503 answered, and 3 of them used 27 to 30 s each before timing out.
+const GEMINI_LONG_SKIP_MODELS = (process.env.GEMINI_LONG_SKIP_MODELS ?? "gemini-3.8-flash")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+const GEMINI_503_SKIP_MS = envMs("GEMINI_503_SKIP_MS", 30 * 60_000);
+const gemini503SkipMs = (model: string) => (GEMINI_LONG_SKIP_MODELS.includes(model) ? GEMINI_503_SKIP_MS : null);
 const cooldowns = createCooldowns();
 const setCooldown = cooldowns.set;
 const activeCooldown = cooldowns.active;
@@ -5930,6 +5941,7 @@ function geminiRateLimitCooldown(model: string, err: any): { ms: number; why: st
     minuteMs: GEMINI_MINUTE_QUOTA_COOLDOWN_MS,
     dayRetryMs: GEMINI_DAY_QUOTA_RETRY_MS,
     unknownMaxMs: GEMINI_QUOTA_COOLDOWN_MS,
+    untilResetFrom: GEMINI_LONG_SKIP_MODELS.includes(model) ? new Date() : undefined,
   });
   const now = new Date();
   if (firstQuotaLogToday(geminiQuotaLogged, model, quota.kind, now)) {
@@ -9076,6 +9088,7 @@ async function verifyClaimCascade(
       callFits: geminiCallFits,
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },
+      skipAfter503Ms: gemini503SkipMs,
       attempt: async (model, key, timeoutMs, _shorter, signal) => {
         const withSchema = GEMINI_JSON_SCHEMA_MODELS.includes(model);
         try {

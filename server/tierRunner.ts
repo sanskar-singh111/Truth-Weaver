@@ -40,6 +40,9 @@ export interface TierSpec<M> {
   // as a 5xx does. When not set, nothing is retried and every overload cooldown is
   // MODEL_OVERLOAD_COOLDOWN_MS.
   overload?: { retryDelayMs: number; firstCooldownMs: number; timeoutCooldownMs?: number };
+  // When this gives a time for a model, a 503 from it is not retried: the model is skipped on
+  // every key for that long (a 503 that showed up once has kept coming back for that model)
+  skipAfter503Ms?: (modelId: string) => number | null;
   // `shorter` is true once an answer in this tier was cut off: the tier then asks for a
   // shorter answer. Only a tier that can return "truncated" needs to read it.
   // `signal` is aborted when the call's limit (`timeoutMs`) passes, by the runner's own timer
@@ -199,7 +202,8 @@ export function createTierRunner(deps: TierRunnerDeps) {
               ? outcome.cooldown.ms
               : Math.min(24 * 60 * 60_000, Math.max(1000, fromApi ? outcome.retryAfterMs! : spec.rateLimitCooldownMs));
             const why = outcome.cooldown ? outcome.cooldown.why : fromApi ? "retry delay from the API" : "default";
-            deps.cooldowns.set(spec.provider, id, k, ms, "HTTP 429");
+            // The reason is logged again with every request that skips the model
+            deps.cooldowns.set(spec.provider, id, k, ms, outcome.cooldown ? `HTTP 429 (${outcome.cooldown.why})` : "HTTP 429");
             log(detail, `cooling this model on this key for ${Math.round(ms / 1000)}s (${why}); ${nextKey}`);
             continue;
           }
@@ -209,6 +213,17 @@ export function createTierRunner(deps: TierRunnerDeps) {
             continue;
           }
           if (status >= 500 || status === 408) {
+            const skipMs = status === 503 ? spec.skipAfter503Ms?.(id) ?? null : null;
+            if (skipMs !== null && skipMs > 0) {
+              const span = skipMs >= 60_000 ? `${Math.round(skipMs / 60_000)} min` : `${Math.round(skipMs / 1000)}s`;
+              const reason = `HTTP 503 (skipped for ${span} after a 503, not retried)`;
+              for (let i = 0; i < numKeys; i++) {
+                const current = deps.cooldowns.active(spec.provider, id, i);
+                if (!current || current.secondsLeft * 1000 < skipMs) deps.cooldowns.set(spec.provider, id, i, skipMs, reason);
+              }
+              log(detail, `skipping ${id} on all ${numKeys} key(s) for ${span}; ${nextModel}`);
+              break keys;
+            }
             // One more try on the next key that is usable, or on this key when no other is.
             // Skipped for a 504 (a gateway timeout: the call already used its time), and when
             // the tier has no time left for the wait and a call after it.

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./geminiQuota";
+import { firstQuotaLogToday, geminiQuotaCooldown, msUntilPacificMidnight, readGeminiQuota429 } from "./geminiQuota";
 
 const body = (quotaIds: string[], retryDelay?: string) =>
   JSON.stringify({
@@ -60,4 +60,29 @@ test("a quota is logged once per model, type and day", () => {
   assert.equal(firstQuotaLogToday(seen, "model-a", "per_minute", morning), true);
   assert.equal(firstQuotaLogToday(seen, "model-b", "per_day", morning), true);
   assert.equal(firstQuotaLogToday(seen, "model-a", "per_day", new Date("2026-10-18T00:30:00Z")), true);
+});
+
+test("the next midnight Pacific follows standard and daylight time", () => {
+  // Winter (UTC-8): midnight Pacific is 08:00 UTC
+  assert.equal(msUntilPacificMidnight(new Date("2026-01-15T07:00:00Z")), 60 * 60_000);
+  assert.equal(msUntilPacificMidnight(new Date("2026-01-15T09:00:00Z")), 23 * 60 * 60_000);
+  // Summer (UTC-7): midnight Pacific is 07:00 UTC
+  assert.equal(msUntilPacificMidnight(new Date("2026-07-15T06:30:00Z")), 30 * 60_000);
+  // On the day the clocks go forward (8 March 2026), the next midnight is 07:00 UTC on the 9th
+  assert.equal(msUntilPacificMidnight(new Date("2026-03-08T09:00:00Z")), 22 * 60 * 60_000);
+});
+
+test("a model skipped until its quota resets: a per-day limit lasts until midnight Pacific, a per-minute one a minute", () => {
+  const at = new Date("2026-01-15T14:00:00Z");
+  const untilReset = { ...settings, untilResetFrom: at };
+  const day = geminiQuotaCooldown(readGeminiQuota429(body(["GenerateRequestsPerDayPerProjectPerModel-FreeTier"], "500s")), untilReset);
+  assert.equal(day.ms, 18 * 60 * 60_000);
+  assert.match(day.why, /until the quota resets at midnight Pacific \(08:00 UTC\)/);
+  const minute = geminiQuotaCooldown(readGeminiQuota429(body(["GenerateRequestsPerMinutePerProjectPerModel-FreeTier"], "30s")), untilReset);
+  assert.equal(minute.ms, 60_000);
+  // No quota type: Google's delay when it ends sooner, else the reset
+  assert.equal(geminiQuotaCooldown(readGeminiQuota429("Please retry in 20s."), untilReset).ms, 20_000);
+  assert.equal(geminiQuotaCooldown(readGeminiQuota429("429"), untilReset).ms, 18 * 60 * 60_000);
+  // Without it, a per-day limit is still tried again after dayRetryMs
+  assert.equal(geminiQuotaCooldown(readGeminiQuota429(body(["GenerateRequestsPerDayPerProjectPerModel-FreeTier"], "500s")), settings).ms, 60 * 60_000);
 });

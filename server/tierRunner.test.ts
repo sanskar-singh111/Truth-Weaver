@@ -123,3 +123,69 @@ test("a query-writer timeout cools that model for the query writer only: the ans
   cooldowns.set("groq", "shared-model", 0, 60_000, "HTTP 429");
   assert.ok(directCallCooling(cooldowns, "groq", "verifier", "shared-model", 0));
 });
+
+test("a model with a long skip after a 503 is not retried: it is skipped on every key for that long, and the reason is logged on each skip", async () => {
+  let now = 1_000_000;
+  const cooldowns = createCooldowns(() => now);
+  const runTier = createTierRunner({ cooldowns, overloadCooldownMs: 600_000 });
+  const calls: string[] = [];
+  const tier = {
+    ...spec(async (model): Promise<AttemptOutcome> => {
+      calls.push(model);
+      if (model === "busy") return { kind: "http", status: 503, detail: "HTTP 503: high demand" };
+      return { kind: "ok", parsed: { verdict: "answered" } };
+    }, ["busy", "answers"]),
+    keys: ["key-1", "key-2"],
+    skipAfter503Ms: (model: string) => (model === "busy" ? 30 * 60_000 : null),
+  };
+  const first = await logged(() => runTier(tier));
+  assert.equal(first.value?.model, "answers");
+  // One call to the busy model: no retry, and the next model answered
+  assert.deepEqual(calls, ["busy", "answers"]);
+  assert.ok(first.lines.some((l) => l.includes("skipping busy on all 2 key(s) for 30 min")), first.lines.join("\n"));
+  assert.equal(cooldowns.active("test", "busy", 0)?.secondsLeft, 1800);
+  assert.equal(cooldowns.active("test", "busy", 1)?.secondsLeft, 1800);
+  // 29 minutes later it is still skipped, with its reason in the log line
+  now += 29 * 60_000;
+  calls.length = 0;
+  const second = await logged(() => runTier(tier));
+  assert.deepEqual(calls, ["answers"]);
+  assert.ok(second.lines.some((l) => l.includes("| busy | key #1 | skipped: cooling down for another 60s after HTTP 503 (skipped for 30 min after a 503, not retried)")), second.lines.join("\n"));
+  // After 30 minutes it is tried again
+  now += 60_000;
+  calls.length = 0;
+  await logged(() => runTier(tier));
+  assert.equal(calls[0], "busy");
+});
+
+test("a model without a long skip is still retried once after a 503", async () => {
+  const cooldowns = createCooldowns();
+  const runTier = createTierRunner({ cooldowns, overloadCooldownMs: 600_000 });
+  const calls: string[] = [];
+  await logged(() =>
+    runTier({
+      ...spec(async (model): Promise<AttemptOutcome> => {
+        calls.push(model);
+        return model === "busy" ? { kind: "http", status: 503, detail: "HTTP 503: high demand" } : { kind: "ok", parsed: {} };
+      }, ["busy", "answers"]),
+      skipAfter503Ms: (model: string) => (model === "other" ? 30 * 60_000 : null),
+    })
+  );
+  assert.deepEqual(calls, ["busy", "busy", "answers"]);
+  assert.equal(cooldowns.active("test", "busy", 0)?.secondsLeft, 60);
+});
+
+test("a 429 cooldown chosen by the tier is logged with its reason on each later skip", async () => {
+  const cooldowns = createCooldowns();
+  const runTier = createTierRunner({ cooldowns, overloadCooldownMs: 600_000 });
+  const tier = spec(async (model): Promise<AttemptOutcome> =>
+    model === "limited"
+      ? { kind: "http", status: 429, detail: "HTTP 429: quota", cooldown: { ms: 5 * 60 * 60_000, why: "per-day limit, skipped until the quota resets at midnight Pacific (08:00 UTC)" } }
+      : { kind: "ok", parsed: {} }, ["limited", "answers"]);
+  await logged(() => runTier(tier));
+  const { lines } = await logged(() => runTier(tier));
+  assert.ok(
+    lines.some((l) => l.includes("| limited | key #1 | skipped: cooling down for another 18000s after HTTP 429 (per-day limit, skipped until the quota resets at midnight Pacific (08:00 UTC))")),
+    lines.join("\n")
+  );
+});
