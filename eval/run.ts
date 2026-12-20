@@ -20,6 +20,12 @@
 //                                           the tape, at most 40 live Tavily searches in all, and saves each item's
 //                                           tape with the live answers to eval/results/tapes/<run>/<id>.json; the
 //                                           run stops when a search is refused for the allowance)
+//   npm run eval -- --replay=<results file> --gemini-model=gemini-3.5-flash-lite   (only that Gemini model may
+//                                           answer, and Groq and OpenRouter are not asked; the run stops after the
+//                                           first item the model did not answer. Replay the same results file with
+//                                           another model and --compare=<the first run's results file> to compare
+//                                           pass, miss and harmful on the same tapes. Works only with --replay or
+//                                           --record, on a server with EVAL_TAPES_ENABLED=true, which is never on Render)
 //   npm run eval -- --stop-when-log="gemini-3\.5-flash-lite \| key #\d+ \| HTTP 429"   (stops the run after the
 //                                           first item whose server log lines match the pattern)
 //
@@ -204,6 +210,8 @@ function readArgs(argv: string[]) {
     fillLive: null as number | null,
     // Stop after the first item whose saved server log lines match this
     stopWhenLog: null as RegExp | null,
+    // With --replay or --record: the only Gemini model that may answer (x-eval-gemini-model)
+    geminiModel: null as string | null,
   };
   for (const arg of argv) {
     if (arg === "--sightengine") {
@@ -214,15 +222,18 @@ function readArgs(argv: string[]) {
       args.record = true;
       continue;
     }
-    const match = arg.match(/^--(only|limit|delay|compare|replay|fill-live|stop-when-log)=(.+)$/);
+    const match = arg.match(/^--(only|limit|delay|compare|replay|fill-live|stop-when-log|gemini-model)=(.+)$/);
     if (!match)
       fail(
         `Unknown argument "${arg}". Use --only=t01,o01 (ids or set names), --limit=<n>, --delay=<seconds>, --compare=<results file or "latest">, ` +
-          `--record, --replay=<results file of a recorded run, or "latest">, --fill-live=<Tavily searches> or --sightengine.`
+          `--record, --replay=<results file of a recorded run, or "latest">, --fill-live=<Tavily searches>, --gemini-model=<Gemini model> or --sightengine.`
       );
     const [, name, value] = match;
     if (name === "replay") {
       args.replay = value.trim();
+    } else if (name === "gemini-model") {
+      if (!/^gemini-[\w.-]+$/.test(value.trim())) fail(`--gemini-model needs a Gemini model name, got "${value}".`);
+      args.geminiModel = value.trim();
     } else if (name === "stop-when-log") {
       try {
         args.stopWhenLog = new RegExp(value);
@@ -552,7 +563,11 @@ async function runItemNotSent(item: ClaimItem): Promise<ItemResult> {
 }
 
 // tape: the tape's name under eval/results/tapes, and whether to record to it or replay from it
-async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name: string; fill?: { saveTo: string; tavilyLeft: number } } | null = null): Promise<ItemResult> {
+async function runItem(
+  item: ClaimItem,
+  tape: { mode: "record" | "replay"; name: string; fill?: { saveTo: string; tavilyLeft: number } } | null = null,
+  geminiModel: string | null = null
+): Promise<ItemResult> {
   const result = blankResult(item);
   if (tape) result.tape = path.join(TAPE_DIR, tape.fill?.saveTo ?? tape.name);
 
@@ -570,6 +585,7 @@ async function runItem(item: ClaimItem, tape: { mode: "record" | "replay"; name:
         ...AUTH_HEADERS,
         ...(tape ? { [tape.mode === "record" ? "X-Eval-Record" : "X-Eval-Replay"]: tape.name } : {}),
         ...(tape?.fill ? { "X-Eval-Record": tape.fill.saveTo, "X-Eval-Fill-Tavily": String(tape.fill.tavilyLeft) } : {}),
+        ...(geminiModel ? { "X-Eval-Gemini-Model": geminiModel } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -938,6 +954,7 @@ async function main() {
   const args = readArgs(process.argv.slice(2));
   if (args.record && args.replay) fail("Use --record or --replay, not both.");
   if (args.fillLive !== null && !args.replay) fail("--fill-live works with --replay only.");
+  if (args.geminiModel && !args.replay && !args.record) fail("--gemini-model works with --replay or --record only.");
   const replayTapes = args.replay ? loadReplayTapes(args.replay) : null;
   // A replay runs the items that run recorded, or those of them --only names
   const items = loadItems(args.only, args.limit).filter((item) => !replayTapes || replayTapes.has(item.id));
@@ -987,6 +1004,7 @@ async function main() {
             replay: args.replay,
             fill_live: args.fillLive,
             stop_when_log: args.stopWhenLog?.source ?? null,
+            gemini_model: args.geminiModel,
           },
           health,
           engine,
@@ -1004,7 +1022,8 @@ async function main() {
 
   console.log(
     `Server is up at ${BASE_URL}. Running ${items.length} item(s), ${args.delaySeconds}s apart` +
-      `${args.record ? ", recording their searches" : args.replay ? `, replaying the searches recorded in ${args.replay}` : ""}.`
+      `${args.record ? ", recording their searches" : args.replay ? `, replaying the searches recorded in ${args.replay}` : ""}` +
+      `${args.geminiModel ? `; only ${args.geminiModel} may answer` : ""}.`
   );
   if (!engine) console.log("Note: GET /api/engine did not answer, so the server's configuration is not recorded.");
   else if (engine.sightengine_configured === true) console.log("Note: --sightengine is set and the server sends media to Sightengine.");
@@ -1027,7 +1046,7 @@ async function main() {
             ...(args.fillLive !== null ? { fill: { saveTo: `${path.basename(resultsFile, ".json")}/${item.id}.json`, tavilyLeft: Math.max(0, args.fillLive - tavilyFilled) } } : {}),
           }
         : null;
-      if (!problem) return runItem(item, tape);
+      if (!problem) return runItem(item, tape, args.geminiModel);
       const skipped = await runItemNotSent(item);
       skipped.result = "wrong_server";
       skipped.error = problem;
@@ -1048,6 +1067,13 @@ async function main() {
 
     if (r.tape_filled && r.tape_filled.length > 0) {
       console.log(`         answered live: ${r.tape_filled.length} call(s), ${tavilyFilled} of ${args.fillLive} live Tavily searches used so far`);
+    }
+    // With --gemini-model: an item that model did not answer stops the run (a model that failed
+    // is skipped for a while, so the items after it would not be answered either)
+    if (args.geminiModel && !(r.engine ?? "").includes(`(${args.geminiModel}`)) {
+      stoppedEarly = `${args.geminiModel} did not answer ${r.id}${r.engine ? ` (answered by ${r.engine})` : r.error ? ` (${r.error})` : ""}; stopped with ${items.length - i - 1} item(s) not sent.`;
+      save(false);
+      break;
     }
     const logMatch = args.stopWhenLog && r.server_log ? r.server_log.join("\n").match(args.stopWhenLog) : null;
     if (logMatch) {

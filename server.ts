@@ -63,6 +63,7 @@ import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, 
 import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
+import { EVAL_GEMINI_MODEL_HEADER, answeringGeminiModels, forcedGeminiModel, parseForcedGeminiModel, runWithForcedGeminiModel } from "./server/evalGeminiModel";
 import { readFfmpegThreads, readHeicMaxDecodeMegapixels } from "./server/memorySettings";
 import { frameRunArgs, framesPerRun, frameTimeIn, inRuns, isWholeJpeg, readClaimFrameLimit, readVideoLayout, videoSlices, type VideoLayout } from "./server/claimFrames";
 import { downloadVideoToFile, removeStaleTempFiles, withTempDir } from "./server/videoFile";
@@ -9081,6 +9082,10 @@ async function verifyClaimCascade(
   if (FORCE_TIER > 1) {
     console.warn(`[Cascade] FORCE_TIER=${FORCE_TIER}: skipping the tier(s) before Tier ${FORCE_TIER} (testing switch).`);
   }
+  // Eval switch: only this Gemini model may answer, and Groq and OpenRouter are not asked (see server/evalGeminiModel.ts)
+  const forcedGemini = forcedGeminiModel();
+  const tier1Models = answeringGeminiModels(GEMINI_MODELS, forcedGemini);
+  if (forcedGemini) console.warn(`[Cascade] Eval switch: only ${forcedGemini} may answer; Groq and OpenRouter are not asked.`);
 
   // --------------------------------------------------------------------------
   // TIER 1: GOOGLE GEMINI
@@ -9136,7 +9141,7 @@ async function verifyClaimCascade(
     const answer = await runTier<string>({
       label: "Tier 1 Gemini",
       provider: "gemini",
-      models: GEMINI_MODELS,
+      models: tier1Models,
       modelId: (model) => model,
       keys: geminiPool.keys,
       callTimeoutMs: geminiCallTimeoutMs,
@@ -9146,7 +9151,7 @@ async function verifyClaimCascade(
           geminiCallTimeoutMs,
           geminiModelDeadline(
             model,
-            GEMINI_MODELS,
+            tier1Models,
             GEMINI_RELIABLE_MODEL,
             tier1Deadline,
             GEMINI_LITE_RESERVE_MS,
@@ -9240,7 +9245,7 @@ async function verifyClaimCascade(
   // TIER 2: GROQ
   // Model first, same routing as Tier 1.
   // --------------------------------------------------------------------------
-  if (groqPool.hasKeys() && FORCE_TIER <= 2 && budgetLeft() > 0 && !mediaOnly) {
+  if (groqPool.hasKeys() && FORCE_TIER <= 2 && budgetLeft() > 0 && !mediaOnly && !forcedGemini) {
     // Groq is called with text only, so it never receives uploaded or linked media.
     // Size the prompt to the key's per-minute token limit: use as much evidence as still
     // leaves room for the capped JSON answer.
@@ -9416,7 +9421,7 @@ async function verifyClaimCascade(
   if (mediaOnly && openrouterPool.hasKeys() && openrouterVisionModels.length === 0) {
     console.info("[Tier 3: OpenRouter] Skipped: no model here can be sent this upload (videos are never sent to OpenRouter).");
   }
-  if (openrouterPool.hasKeys() && budgetLeft() > 0 && (!mediaOnly || openrouterVisionModels.length > 0)) {
+  if (openrouterPool.hasKeys() && budgetLeft() > 0 && (!mediaOnly || openrouterVisionModels.length > 0) && !forcedGemini) {
     // An uploaded image, or else the post's image, goes to vision models only; video uploads are never sent here
     const openrouterInput = (vision: boolean): ModelMediaInput =>
       !vision ? "none" : mediaBuffer && mediaMime?.startsWith("image/") ? "uploaded_file" : postImage ? "post_image" : "none";
@@ -10024,6 +10029,10 @@ async function startServer() {
         // tape with the live answers added to x-eval-record (see TapeFill)
         const fillHeader = EVAL_TAPES_ENABLED ? req.get("x-eval-fill-tavily") : undefined;
         const fillTavily = replayFrom && recordTo && fillHeader !== undefined && /^\d+$/.test(fillHeader.trim()) ? Number(fillHeader.trim()) : null;
+        // The eval runner may hold the request to one Gemini model (see server/evalGeminiModel.ts)
+        const forced = parseForcedGeminiModel(req.get(EVAL_GEMINI_MODEL_HEADER), { enabled: EVAL_TAPES_ENABLED, withTape: Boolean(recordTo || replayFrom), models: GEMINI_MODELS });
+        if (forced && "error" in forced) return res.status(400).json({ detail: forced.error });
+        const forcedModel = forced && "model" in forced ? forced.model : null;
         if (recordTo || replayFrom) {
           const filling = fillTavily !== null;
           const file = tapePath(process.cwd(), filling ? replayFrom : recordTo ?? replayFrom);
@@ -10033,7 +10042,7 @@ async function startServer() {
           if (!tape) return res.status(400).json({ detail: `The tape ${replayFrom} could not be read.` });
           const mode = recordTo && !filling ? "record" : "replay";
           // Saved also when the check fails, so a live search is never lost (see runWithTape)
-          const run = await runWithTape(mode, tape, verify, fillTavily, (filled) => writeTape(saveTo, filled));
+          const run = await runWithTape(mode, tape, () => runWithForcedGeminiModel(forcedModel, verify), fillTavily, (filled) => writeTape(saveTo, filled));
           console.log(
             `[Tape] ${mode === "record" ? `Recorded ${run.calls} call(s) to` : `Replayed ${run.calls} call(s) from`} ${path.relative(process.cwd(), file)}` +
               `${run.approximate.length > 0 ? `; ${run.approximate.length} matched approximately: ${run.approximate.join(" | ")}` : ""}` +
