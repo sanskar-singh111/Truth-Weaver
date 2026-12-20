@@ -393,9 +393,14 @@ export const VideoClaimsSection: React.FC<{
   const highlighted = falseClaimsByLine<VideoClaim>(speech.claims).size;
   const noun = claimMediaNoun(speech.from);
   const inImage = speech.from === "image";
+  // Claims read in an opinion post's image: the post keeps its Opinion rating
+  const opinionImage = speech.opinion_post_image;
   const about = inImage
     ? transcript
-      ? `The image's text was read, line by line, by a model (${transcript.model}) in ${transcript.seconds}s, and ` +
+      ? (opinionImage
+          ? `The post's own text is an opinion and keeps that rating, but its image shows news-like text (${opinionImage.signs.join("; ")}), so its claims were checked on their own. `
+          : "") +
+        `The image's text was read, line by line, by a model (${transcript.model}) in ${transcript.seconds}s, and ` +
         (speech.claim_picker
           ? `${speech.claims.length === 0 ? "no check-worthy factual claim was found in it" : `its check-worthy claims were picked by ${speech.claim_picker}`}. `
           : "no model picked claims from it. ") +
@@ -421,8 +426,10 @@ export const VideoClaimsSection: React.FC<{
         <p className="text-sm font-semibold text-[#2D2A26] dark:text-[#EDE8E1]">
           {speech.claims.length} claim{speech.claims.length === 1 ? "" : "s"} found, {checked} checked
           <span className={`block text-[11px] font-normal leading-relaxed ${label}`}>
-            Checked means rated with at least one source that speaks to the claim. When the overall verdict rests on the {noun}, it comes from the 3 most
-            important claims; any other claim rated Contradicted or Misleading stops it from being Supported.
+            Checked means rated with at least one source that speaks to the claim.{" "}
+            {opinionImage
+              ? "These claims are rated on their own: they do not change the post's Opinion rating."
+              : `When the overall verdict rests on the ${noun}, it comes from the 3 most important claims; any other claim rated Contradicted or Misleading stops it from being Supported.`}
           </span>
         </p>
       )}

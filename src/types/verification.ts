@@ -383,6 +383,9 @@ export interface VideoSpeech {
   // What the lines and claims come from: a video's speech (also when absent, in older results),
   // an audio file's speech, or the text read in an uploaded image
   from?: "video" | "audio" | "image";
+  // Set when the claims were read in a social post's own image because the post's text is only an
+  // opinion and the image shows news-like text: the post keeps its Opinion rating
+  opinion_post_image?: { signs: string[] };
   status: "done" | "skipped" | "failed" | "timed_out";
   reason: string | null;
   video_seconds: number | null;

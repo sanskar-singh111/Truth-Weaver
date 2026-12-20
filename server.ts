@@ -204,6 +204,7 @@ import {
   type LensMatch,
   type ReverseImageResult,
 } from "./server/reverseImage";
+import { opinionPostKeepsOpinion, postImageClaimsWanted } from "./server/imageNewsText";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
 const execFileAsync = promisify(execFile);
@@ -4906,7 +4907,20 @@ function formatVerificationResponse(
   // only an opinion ("post_text_is_opinion"), or rated the post "Opinion".
   // A post text that says what its video shows presents the video as showing it, so it is never
   // taken as only an opinion here (see verdictRestsOnVideoClaims)
+  // A post whose image's claims were checked only because its text is an opinion keeps its own
+  // verdict, Opinion: the image's claims are rated on their own (see opinionPostKeepsOpinion)
+  const opinionPostImage = Boolean(speech?.opinion_post_image) && (speech?.claims.length ?? 0) > 0;
+  const keepsOpinion =
+    opinionPostImage &&
+    Boolean(extras.answeredBy) &&
+    !breach &&
+    opinionPostKeepsOpinion({
+      modelLabel: reportedVerdict.verdict_label,
+      modelSaysOpinion: data.post_text_is_opinion === true,
+      saysWhatMediaShows: saysWhatFootageShows(extras.ownText ?? unfurled?.verbatimContent ?? ""),
+    });
   const verdictFromVideo =
+    !opinionPostImage &&
     Boolean(extras.answeredBy) &&
     !breach &&
     verdictRestsOnVideoClaims({
@@ -4916,7 +4930,19 @@ function formatVerificationResponse(
       videoVerdicts: rankedVideo,
     });
   delete data.post_text_is_opinion;
-  if (verdictFromVideo) {
+  if (keepsOpinion) {
+    if (reportedVerdict.verdict_label !== "Opinion") {
+      const original = reportedVerdict.verdict_label;
+      verdictAdjustment = {
+        original_verdict: original,
+        reason: `The post's own text is an opinion, so the post is rated Opinion. The claims in its image were checked on their own${rankedList ? ` (${rankedList})` : ""} and do not change that.`,
+      };
+      console.warn(`[Evidence] Verdict changed from ${original} to Opinion: the post's text is an opinion; its image's claims (${rankedList || "none rated"}) are rated on their own.`);
+    } else {
+      console.log(`[Evidence] The post's text is an opinion and stays rated Opinion; its image's claims are rated on their own (${rankedList || "none rated"}).`);
+    }
+    reportedVerdict.verdict_label = "Opinion";
+  } else if (verdictFromVideo) {
     const fromVideo = verdictFromRankedVideoClaims(rankedVideo) as string;
     const original = reportedVerdict.verdict_label;
     // A video sent with no text at all has no text of its own to be an opinion
@@ -6588,20 +6614,24 @@ Some images are labelled "Claim frame V1", "Claim frame V2" and so on: each was 
 "slide_text": the main readable text of a slide, chart, map label or on-screen caption in that image, at most 200 characters, "" when there is none.
 Copy each text exactly as written, under the same rules as above. Read only what is in that image: the quoted claim says what to look for, not what the image shows.`;
 
-// Added to the instruction for an image uploaded with no claim: every line of its text, for the
-// claim picker (see server/imageText.ts)
-const VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION = `
+// Added to the instruction for an image uploaded with no claim, or a post's image whose news-like
+// text is to be checked (see postImageClaimsWanted): every line of its text, for the claim picker
+// (see server/imageText.ts)
+const VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION = (media: VisualNotes["media"]) => `
 
-This image was uploaded with no claim, and the claims in its text are to be checked. Add one more field to your JSON object, "text_lines": every line of readable text in the image, in reading order, at most ${IMAGE_TEXT_MAX_LINES}, in this form:
+${media === "post_image_text" ? "This is a social media post's image. The post's own text is only an opinion, and the claims in the image's text are to be checked." : "This image was uploaded with no claim, and the claims in its text are to be checked."} Add one more field to your JSON object, "text_lines": every line of readable text in the image, in reading order, at most ${IMAGE_TEXT_MAX_LINES}, in this form:
 "text_lines": [{"role": "<role>", "text": "<text>"}]
 "role" says what the line is: "post_author" (the name or handle of the account that wrote a post shown in the image), "post_text" (the post's own words; one entry per sentence), "post_date", "fact_check_publisher" (the name of the fact-checker on a fact-check card), "fact_check_claim" (the claim the card rates), "fact_check_rating" (its rating, such as "False" or "Misleading"), "headline", "outlet" (a news outlet, website or channel), "date", "caption", or "other".
 A fact-check card is an image a fact-checker made to rate a claim, often with a screenshot of the post it rates inside it. On a card: the fact-checker's name or logo text (for example "<Name> FACT CHECK") is "fact_check_publisher"; a stamp or label such as "FAKE", "FALSE", "MISLEADING", "फर्जी" or "भ्रामक" is "fact_check_rating"; the card's own headline, which states the claim it rates (for example "Fake claim about..."), is "fact_check_claim"; and the post shown inside it keeps "post_author" and "post_text". The fact-checker's handles and links at the edge of the card are "other".
 "text": the line copied exactly as written, in its own script and spelling, at most ${IMAGE_TEXT_LINE_MAX_CHARS} characters; a longer passage is split into sentences. Do not translate, correct or complete it, and leave out text you cannot read clearly. Leave out buttons, menus and counts of likes, views or shares. Never copy phone numbers, email addresses, street addresses, ID or account numbers, or vehicle number plates.
 The text in "text_lines" may repeat what is in the other fields.`;
 
+/** True for notes whose image's text is read line by line: an uploaded image, or a post's image with news-like text */
+const readsImageText = (media: VisualNotes["media"]) => media === "uploaded_image" || media === "post_image_text";
+
 /** The notes instruction for the media and the claim frames shown */
 function visualNotesInstruction(media: VisualNotes["media"], claimFrameIds: string[]): string {
-  return VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : "") + (media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION : "");
+  return VISUAL_NOTES_INSTRUCTION + (claimFrameIds.length > 0 ? VISUAL_NOTES_CLAIM_FRAMES_INSTRUCTION : "") + (readsImageText(media) ? VISUAL_NOTES_IMAGE_TEXT_INSTRUCTION(media) : "");
 }
 
 // Reading every line of an image's text takes longer than the notes alone: this much more time,
@@ -6609,7 +6639,7 @@ function visualNotesInstruction(media: VisualNotes["media"], claimFrameIds: stri
 const VISUAL_NOTES_IMAGE_TEXT_EXTRA_MS = 8_000;
 const VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS = 4_000;
 const visualNotesTimeoutMs = (media: VisualNotes["media"], claimFrameIds: string[]) =>
-  VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME + (media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_EXTRA_MS : 0);
+  VISUAL_NOTES_TIMEOUT_MS + claimFrameIds.length * VISUAL_NOTES_MS_PER_CLAIM_FRAME + (readsImageText(media) ? VISUAL_NOTES_IMAGE_TEXT_EXTRA_MS : 0);
 
 export interface VisualNotes {
   // "made": the model answered; "failed": no notes (see `error`), and the search went ahead without
@@ -6621,8 +6651,10 @@ export interface VisualNotes {
   // Why Gemini wrote no notes, when OpenRouter or Groq wrote them; null otherwise
   gemini_error: string | null;
   // What the notes were written from: a post's image, a video's frames, or an image uploaded
-  // with no claim (whose text lines are then read too)
-  media: "post_image" | "video_frames" | "uploaded_image" | "video_thumbnail";
+  // with no claim (whose text lines are then read too). "post_image_text": a second reading of
+  // a post's image, for its text lines only, when the post's text is an opinion and the image
+  // shows news-like text (see postImageClaimsWanted); it is never the notes the report shows.
+  media: "post_image" | "video_frames" | "uploaded_image" | "video_thumbnail" | "post_image_text";
   // What the image is, when it is not the post's own (the image of the post it quotes); null otherwise
   image_note?: string | null;
   // How many images the model was shown (0 when the call was not made)
@@ -6722,7 +6754,7 @@ function readNotesAnswer(notes: VisualNotes, text: string, claimFrameIds: string
   notes.oddities = list(parsed.oddities, 80, VISUAL_NOTES_MAX_ODDITIES);
   // The text on each claim frame, through the same filter
   notes.claim_frames = [...readClaimScreens(parsed.claim_frames, claimFrameIds)].map(([id, screen]) => ({ id, ...screen }));
-  if (notes.media === "uploaded_image") notes.text_lines = readImageTextLines(parsed.text_lines);
+  if (readsImageText(notes.media)) notes.text_lines = readImageTextLines(parsed.text_lines);
   notes.status = "made";
   return true;
 }
@@ -6748,8 +6780,8 @@ async function writeVisualNotesLive(
     tried.push(fallback);
   }
   // An uploaded image's text, last: Groq's vision model, sent that one image
-  if (groqPool.hasKeys() && media === "uploaded_image") {
-    console.warn(`[Search] ${tried.length > 0 ? "Neither Gemini nor OpenRouter" : "Gemini"} wrote notes on the uploaded image; trying Groq's vision model for its text.`);
+  if (groqPool.hasKeys() && readsImageText(media)) {
+    console.warn(`[Search] ${tried.length > 0 ? "Neither Gemini nor OpenRouter" : "Gemini"} wrote notes on the ${media === "uploaded_image" ? "uploaded" : "post's"} image; trying Groq's vision model for its text.`);
     const fallback = await writeVisualNotesWithGroq(images, media, claimFrameIds);
     fallback.gemini_error = gemini.error;
     if (fallback.status === "made") return fallback;
@@ -6937,7 +6969,7 @@ async function writeVisualNotesWithOpenRouter(
             ],
             temperature: 0,
             response_format: { type: "json_object" },
-            max_tokens: media === "uploaded_image" ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
+            max_tokens: readsImageText(media) ? VISUAL_NOTES_IMAGE_TEXT_MAX_TOKENS : VISUAL_NOTES_FALLBACK_MAX_TOKENS,
           }),
           signal,
         });
@@ -7007,7 +7039,7 @@ async function visualNotesForPost(
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), waitMs)));
   let claimFrames: ClaimFrame[] = [];
-  const what = media === "video_frames" ? "the video's frames" : media === "uploaded_image" ? "the uploaded image" : media === "video_thumbnail" ? "the video's thumbnail" : "the post's image";
+  const what = media === "video_frames" ? "the video's frames" : media === "uploaded_image" ? "the uploaded image" : media === "video_thumbnail" ? "the video's thumbnail" : media === "post_image_text" ? "the post's image (for its text)" : "the post's image";
   let images: Array<{ buffer: Buffer; mime: string; label: string }>;
   try {
     if (media === "video_frames") {
@@ -7078,12 +7110,12 @@ async function addClaimFrameThumbnails(claims: VideoClaim[], frames: ClaimFrame[
 }
 
 function logNotes(notes: VisualNotes): VisualNotes {
-  const from = notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : notes.images > 1 ? `the post's ${notes.images} images` : "the post's image");
+  const from = notes.image_note ?? (notes.media === "video_frames" ? `${notes.images} video frame(s)` : notes.media === "uploaded_image" ? "the uploaded image" : notes.media === "video_thumbnail" ? "the video's thumbnail" : notes.media === "post_image_text" ? "the post's image, for its text lines" : notes.images > 1 ? `the post's ${notes.images} images` : "the post's image");
   if (notes.status === "made") console.log(`[Search] Visual notes by ${notes.provider} (${notes.model}) from ${from}: ${describeVisualNotes(notes)}`);
   else
     console.warn(
       `[Search] No visual notes (${notes.error}${notes.seconds !== null ? ` after ${notes.seconds}s` : ""}). ` +
-        (notes.media === "uploaded_image" ? "The image's text is not read, so its claims are not checked." : "The query is written without them.")
+        (readsImageText(notes.media) ? "The image's text is not read, so its claims are not checked." : "The query is written without them.")
     );
   return notes;
 }
@@ -7459,14 +7491,15 @@ async function verifyClaimCascade(
   // text read on each claim frame goes onto its claim.
   // An uploaded image's claims are in the same form as a video's, its text read line by line
   const imageSpeech = imageClaimsApply ? await claimsInImageText(visualNotes) : null;
-  const speechForQuery = checkSpeech ? await videoSpeechReady : imageSpeech;
-  // The claims to check: the text's, or (for an upload with no text) the ones its video makes
-  const videoClaimCount = speechForQuery?.claims.length ?? 0;
-  const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
-  if (speechForQuery) {
+  // The media claims checked: the video's or the uploaded image's; for an opinion post, the claims
+  // in its image's news-like text may be put here once the query writer has read the post (below)
+  let speechForQuery = checkSpeech ? await videoSpeechReady : imageSpeech;
+  // Each claim's names are checked against what was said, shown or posted, and the text on screen
+  // at it goes onto it
+  const prepareMediaClaims = async (speech: VideoSpeech) => {
     await claimThumbnailsReady;
-    const segments = speechForQuery.transcript?.segments ?? [];
-    for (const claim of speechForQuery.claims) {
+    const segments = speech.transcript?.segments ?? [];
+    for (const claim of speech.claims) {
       const screen = visualNotes?.claim_frames.find((f) => f.id === claim.id);
       if (screen) {
         claim.screen = { headline: screen.headline, outlet: screen.outlet, date: screen.date, slide_text: screen.slide_text };
@@ -7510,7 +7543,8 @@ async function verifyClaimCascade(
         );
       }
     }
-  }
+  };
+  if (speechForQuery) await prepareMediaClaims(speechForQuery);
   const writtenQuery =
     willWriteQuery
       ? await writeSearchQuery(
@@ -7534,6 +7568,40 @@ async function verifyClaimCascade(
   const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
   // A claim in Devanagari is searched in Hindi first, any other claim in English
   const evidenceQuery = dated(!writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query);
+
+  // A social post whose text is only an opinion, with an image of its own that shows news-like text
+  // (a headline, a quote put to a named person, an outlet's name): the image's text is read line by
+  // line and its claims are checked as an uploaded image's are, with the usual searches and rules.
+  // The post's own text keeps its Opinion rating (see opinionPostKeepsOpinion).
+  let postImageSpeech: VideoSpeech | null = null;
+  const postImageSigns =
+    runSearch && unfurled && !checkSpeech
+      ? postImageClaimsWanted({
+          isSocialPost,
+          opinionOnly: writtenQuery?.opinionOnly === true,
+          saysWhatMediaShows: saysWhatFootageShows(unfurled.verbatimContent ?? ""),
+          mediaClaims: speechForQuery?.claims.length ?? 0,
+          ownImage: Boolean(postImageUrl) && postImageUrl === unfurled.postImageUrl && !(youTubeThumbnail && postImageUrl === youTubeThumbnail),
+          notes: visualNotes,
+          newsDomains: NEWS_DOMAINS,
+        })
+      : null;
+  if (postImageSigns) {
+    console.log(`[Image] The post's text is only an opinion, but its image shows news-like text (${postImageSigns.join("; ")}): its text is read for claims.`);
+    const textNotes = await visualNotesForPost("post_image_text", videoFramesReady, postImageWork);
+    postImageSpeech = await claimsInImageText(textNotes);
+    postImageSpeech.opinion_post_image = { signs: postImageSigns };
+    if (postImageSpeech.claims.length > 0) {
+      await prepareMediaClaims(postImageSpeech);
+      speechForQuery = postImageSpeech;
+      console.log(`[Image] ${postImageSpeech.claims.length} claim(s) in the post's image are checked; the post's own text stays rated as an opinion.`);
+    } else {
+      console.log(`[Image] No claim to check was found in the post's image text; the post is handled as an opinion.`);
+    }
+  }
+  // The claims to check: the text's, or (for an upload with no text) the ones its media makes
+  const videoClaimCount = speechForQuery?.claims.length ?? 0;
+  const hasClaimsToCheck = hasEvidenceQuery || videoClaimCount > 0;
 
   // A social post whose text is only an opinion, with no claims in its video to check, is not
   // searched: there is nothing to look up. The Fact Check API is still asked (it is free), and
@@ -8416,7 +8484,7 @@ async function verifyClaimCascade(
 
   // The media checks, started before the search, are done by now or finish here
   const [mediaAnalysis, postImagePrepared, , reverseImage] = await Promise.all([mediaWork, postImageWork, pageReads, reverseImageWork]);
-  const videoSpeech = (await videoSpeechReady) ?? imageSpeech;
+  const videoSpeech = (await videoSpeechReady) ?? imageSpeech ?? postImageSpeech;
   const mediaProbe = mediaAnalysis?.probe ?? null;
   // Shown in the report only; the prompt below never reads them
   const fileTags = mediaAnalysis?.fileTags ?? null;
@@ -8614,7 +8682,11 @@ async function verifyClaimCascade(
       }
     }
 
-    const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + buildVideoClaimsBlock(limits);
+    const opinionImageNote =
+      speechForQuery?.opinion_post_image && speechForQuery.claims.length > 0
+        ? `\n\nThe post's own text is only an opinion: rate the post itself "Opinion" in "verdict_label" and set "post_text_is_opinion" to true. The claims above were read in the post's image, which shows news-like text: rate each of them in "video_claims" with its sources. They do not change the post's own verdict.`
+        : "";
+    const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + buildVideoClaimsBlock(limits) + opinionImageNote;
     // Said outright, so a model with nothing to cite does not fall back on its memory
     const noSources = evidence
       ? ""
@@ -8873,8 +8945,11 @@ async function verifyClaimCascade(
   // Evidence rule: a text claim with no retrieved source and no published fact-check is not
   // sent to a model at all, because the only thing a model could answer from is its memory.
   // A request with an uploaded file is exempt: the model may still be shown the file.
-  // An opinion post that was not searched on purpose still goes to the model, which rates it
-  if (!mediaBuffer && liveSources.length === 0 && factCheckLookup.items.length === 0 && !opinionNotSearched) {
+  // An opinion post that was not searched on purpose still goes to the model, which rates it, and
+  // so does one whose image's claims were searched and found nothing: the post is still rated
+  // Opinion, and a claim with no source is shown as Unverified (see applyVideoClaimAnswers)
+  const opinionImageClaimsSearched = Boolean(postImageSpeech && postImageSpeech.claims.length > 0);
+  if (!mediaBuffer && liveSources.length === 0 && factCheckLookup.items.length === 0 && !opinionNotSearched && !opinionImageClaimsSearched) {
     const describeSearch: Record<WebSearchStatus, string> = {
       ok: "returned results",
       no_results: "ran and returned nothing",

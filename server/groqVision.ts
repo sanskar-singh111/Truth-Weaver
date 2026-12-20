@@ -14,11 +14,11 @@ export const GROQ_VISION_MIN_OUTPUT_TOKENS = 1_200;
 
 /**
  * Why Groq's vision model is not asked to read these images, or null when it may be: only an
- * uploaded image (one image, whose text is read), within the request size, and with room left
+ * image whose text is read (an uploaded image, or a post's image with news-like text; one image), within the request size, and with room left
  * for the answer under the per-minute token limit (see groqVisionOutputRoom).
  */
 export function groqVisionSkipReason(input: { media: string; images: number; requestBytes: number; outputRoom: number }): string | null {
-  if (input.media !== "uploaded_image") return "Groq reads an uploaded image's text only";
+  if (input.media !== "uploaded_image" && input.media !== "post_image_text") return "Groq reads an image's text only (an uploaded image, or a post's image whose text is checked)";
   if (input.images !== 1) return `Groq is sent one image, and there are ${input.images}`;
   if (input.requestBytes > GROQ_VISION_MAX_REQUEST_BYTES) return `the image is over Groq's ${GROQ_VISION_MAX_REQUEST_BYTES / 1024 / 1024} MB request limit`;
   if (input.outputRoom < GROQ_VISION_MIN_OUTPUT_TOKENS) return `Groq's per-minute token limit leaves ${Math.max(0, input.outputRoom)} tokens for the answer after the image and the instruction`;
