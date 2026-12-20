@@ -140,6 +140,7 @@ import {
 } from "./server/videoSpeech";
 import { GROQ_VISION_IMAGE_TOKENS, GROQ_VISION_MODEL, groqVisionOutputRoom, groqVisionSkipReason } from "./server/groqVision";
 import { AUDIO_CLAIM_PICKER_INSTRUCTION, CLAIM_PICKER_INSTRUCTION, IMAGE_CLAIM_PICKER_INSTRUCTION } from "./server/claimPicker";
+import { NEGATION_REPICK_INSTRUCTION, describeMismatch, negationMismatch, negationRepickInput, readNegationRepick, sourceSpan } from "./server/negationGuard";
 import { exifDateCheck } from "./server/dateGap";
 import { GROQ_RETRY_MAX_WAIT_MS, groqResetMs, groqRetryWait } from "./server/groqRetry";
 import {
@@ -3606,7 +3607,11 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
       failures.push(`${answer.who} gave no claims list; answer began: "${clipText(answer.text, 120)}"`);
       continue;
     }
-    result.claims = withCodeClaims(readPickedClaims(parsed, segments, claimsToPick()));
+    const picked = readPickedClaims(parsed, segments, claimsToPick());
+    // A claim whose negation differs from its source's is re-picked, else set to the source's words
+    await guardClaimNegations(picked, stage, tag);
+    if (stage.signal.aborted) return;
+    result.claims = withCodeClaims(picked);
     // A number the two transcripts heard differently is not guessed (see unclearNumbers)
     // The first transcript's lines, those it left out included (see unclearNumbers)
     const first = result.transcript?.first_pass ?? null;
@@ -3643,6 +3648,53 @@ async function pickVideoClaims(stage: SpeechStage, post: { text: string; postedM
     from === "image"
       ? `The image's text was read, but the check stopped while picking its claims: no model could pick them (${clipText(failures.join("; "), 200)}).${result.claims.length > 0 ? " Only who says what in it is checked." : " None of its claims is checked."}`
       : `The transcript was made, but no model could pick its claims (${clipText(failures.join("; "), 200)}).`;
+}
+
+// Output room for the re-pick of a claim the negation guard rejected (gpt-oss-20b reasons first)
+const NEGATION_REPICK_MAX_TOKENS = 1_500;
+
+/**
+ * The negation guard (see server/negationGuard.ts): each picked claim is compared with the span
+ * of its line it came from. A claim that lost the span's negation, or added one, is re-picked
+ * once with an instruction to keep the wording; when that fails, or the new claim fails the same
+ * test, the claim becomes the span word for word. Each case is logged. Never throws.
+ */
+async function guardClaimNegations(claims: VideoClaim[], stage: SpeechStage, tag: string): Promise<void> {
+  for (const claim of claims) {
+    const span = sourceSpan(claim.transcript_line, claim.quote);
+    const mismatch = negationMismatch(claim.claim, span);
+    if (!mismatch) continue;
+    console.warn(`[Negation guard] ${tag} ${claim.id}: claim rejected, ${describeMismatch(mismatch)}: claim ${quotedOrLength(claim.claim, 160)}, source ${quotedOrLength(span, 160)}; re-picking it once.`);
+    const timeoutMs = Math.min(CLAIM_PICKER_TIMEOUT_MS, stage.deadlineAt - Date.now());
+    let why: string;
+    if (timeoutMs <= 500) {
+      why = "no time was left for the re-pick";
+    } else {
+      const answer = await askQuickModel(NEGATION_REPICK_INSTRUCTION, negationRepickInput(span, claim.transcript_line, claim.claim, mismatch), {
+        maxTokens: NEGATION_REPICK_MAX_TOKENS,
+        json: true,
+        timeoutMs,
+        groqModel: CLAIM_PICKER_GROQ_MODEL,
+        seed: CLAIM_PICKER_SEED,
+      });
+      if (stage.signal.aborted) return;
+      const repicked = "error" in answer ? null : readNegationRepick(cleanLlmJson(answer.text));
+      const again = repicked ? negationMismatch(repicked, span) : null;
+      if (repicked && !again) {
+        console.log(`[Negation guard] ${tag} ${claim.id}: re-picked by ${answer.who}: ${quotedOrLength(repicked, 160)}.`);
+        claim.claim = repicked;
+        continue;
+      }
+      why =
+        "error" in answer
+          ? `the re-pick failed (${answer.who ? `${answer.who}: ` : ""}${answer.error})`
+          : !repicked
+          ? `the re-pick gave no claim (${answer.who})`
+          : `the re-picked claim failed again: ${describeMismatch(again!)}`;
+    }
+    console.warn(`[Negation guard] ${tag} ${claim.id}: ${why}; the claim is now the source's words: ${quotedOrLength(span, 160)}.`);
+    claim.claim = span;
+  }
 }
 
 // The claim frames stop being cut this long before the stage's limit, so that the stage ends
