@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifySourceType, notASourceReason, onListedFactChecker } from "./sourceType";
+import { classifySourceType, notASourceReason, onListedFactChecker, onListedNewsOrFactChecker } from "./sourceType";
 
 test("dedicated fact-checkers are fact-checkers", () => {
   for (const url of [
@@ -149,5 +149,24 @@ test("a listed fact-checker's site or desk is told from a page that only says fa
   }
   for (const url of ["https://www.example-news.com/fact-check/some", "https://notfactly.in/x", "https://apnews.com/article/x", "not a url"]) {
     assert.equal(onListedFactChecker(url), false, url);
+  }
+});
+
+test("reputable outlets across regions and beats are listed news sites; archives and blogs are not", () => {
+  for (const url of [
+    "https://www.thenewsminute.com/a",
+    "https://www.theatlantic.com/a",
+    "https://www.irishtimes.com/a",
+    "https://www.dawn.com/news/1",
+    "https://www.theverge.com/a",
+    "https://www.nature.com/articles/a",
+    "https://www.defensenews.com/a",
+    "https://www.statnews.com/a",
+    "https://www.ndtvprofit.com/a",
+  ]) {
+    assert.equal(onListedNewsOrFactChecker(url), true, url);
+  }
+  for (const url of ["https://ghostarchive.org/varchive/a", "https://someone.blogspot.com/a", "https://news-today-24.com/a"]) {
+    assert.equal(onListedNewsOrFactChecker(url), false, url);
   }
 });

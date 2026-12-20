@@ -67,7 +67,30 @@ export const NEWS_DOMAINS = [
   "theathletic.com", "cbssports.com", "si.com", "eurosport.com", "marca.com", "lequipe.fr", "sportingnews.com",
   // Business
   "forbes.com", "fortune.com", "businessinsider.com", "marketwatch.com", "barrons.com", "businesstoday.in",
-  "thehindubusinessline.com", "finance.yahoo.com",
+  "thehindubusinessline.com", "finance.yahoo.com", "cnbctv18.com", "ndtvprofit.com", "nikkei.asia",
+  // India
+  "thenewsminute.com", "newslaundry.com", "onmanorama.com", "manoramaonline.com", "mathrubhumi.com", "loksatta.com",
+  "anandabazar.com", "indiatvnews.com", "ianslive.in", "downtoearth.org.in",
+  // United States
+  "theatlantic.com", "newyorker.com", "propublica.org", "csmonitor.com", "vox.com", "bostonglobe.com",
+  "chicagotribune.com", "sfchronicle.com", "seattletimes.com", "upi.com", "voanews.com", "rferl.org",
+  // United Kingdom and Ireland
+  "itv.com", "channel4.com", "inews.co.uk", "standard.co.uk", "theconversation.com", "irishtimes.com", "rte.ie",
+  // International
+  "theglobeandmail.com", "smh.com.au", "theage.com.au", "nzherald.co.nz", "rnz.co.nz", "channelnewsasia.com",
+  "koreaherald.com", "yna.co.kr", "kyodonews.net", "nhk.or.jp", "dawn.com", "thedailystar.net", "kathmandupost.com",
+  "gulfnews.com", "thenationalnews.com", "haaretz.com", "timesofisrael.com", "elpais.com", "ansa.it", "efe.com",
+  "dpa-international.com", "nation.africa", "dailymaverick.co.za", "news24.com",
+  // Technology
+  "theverge.com", "wired.com", "arstechnica.com", "techcrunch.com", "engadget.com", "cnet.com", "zdnet.com",
+  "technologyreview.com",
+  // Science
+  "nature.com", "science.org", "scientificamerican.com", "newscientist.com", "nationalgeographic.com", "space.com",
+  // Defence and military
+  "defensenews.com", "militarytimes.com", "taskandpurpose.com", "breakingdefense.com", "janes.com", "stripes.com",
+  "navalnews.com", "airforcetimes.com", "armytimes.com", "navytimes.com",
+  // Health
+  "statnews.com", "kffhealthnews.org", "medpagetoday.com",
 ];
 
 /**
