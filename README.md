@@ -73,7 +73,7 @@ flowchart TD
 
    | Tier | Provider | Models, in order | Per-call limit |
    | --- | --- | --- | --- |
-   | 1 | Google Gemini | gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash-lite | gemini-3.8-flash 15 s; the others 25 s, 40 s with media |
+   | 1 | Google Gemini | gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash-lite | 25 s, 40 s with media |
    | 2 | Groq | qwen/qwen3.8-27b, openai/gpt-oss-120b, openai/gpt-oss-20b | 30 s |
    | 3 | OpenRouter (free) | google/gemma-4-31b-it:free, google/gemma-4-26b-a4b-it:free | 45 s |
 

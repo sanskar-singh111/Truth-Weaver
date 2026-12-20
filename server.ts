@@ -5753,10 +5753,9 @@ const GEMINI_OVERLOAD_FIRST_COOLDOWN_MS = envMs("GEMINI_OVERLOAD_FIRST_COOLDOWN_
 // Gemini: a model that timed out is skipped for this long, as a per-minute 429 skips it. A slow
 // model stays slow for a while: one took 122 s to answer a one-word prompt.
 const GEMINI_TIMEOUT_COOLDOWN_MS = envMs("GEMINI_TIMEOUT_COOLDOWN_MS", 10 * 60_000);
-// Gemini models that get a short per-call limit and are skipped for longer after a failure, as a
-// comma-separated list (GEMINI_LONG_SKIP_MODELS): each call is ended after
-// GEMINI_LONG_SKIP_CALL_TIMEOUT_MS (15 s, with or without media), and the model is skipped on
-// every key after a per-day 429 until the quota resets at midnight Pacific, and after a 503 (not
+// Gemini models that are skipped for longer after a failure, as a comma-separated list
+// (GEMINI_LONG_SKIP_MODELS). They keep the tier's per-call limit (25 s, 40 s with media), and
+// are skipped on every key after a per-day 429 until the quota resets at midnight Pacific, and after a 503 (not
 // retried) or a timeout for GEMINI_LONG_SKIP_MS (30 min). In the saved logs of 7 to 20 December
 // 2026, gemini-3.8-flash gave no answer in 27 calls (13 503s, 12 timeouts after 23 to 35 s, 2
 // per-day 429s) and none of its 9 retries after a 503 answered; it stays first in the list so
@@ -5765,11 +5764,9 @@ const GEMINI_LONG_SKIP_MODELS = (process.env.GEMINI_LONG_SKIP_MODELS ?? "gemini-
   .split(",")
   .map((m) => m.trim())
   .filter(Boolean);
-const GEMINI_LONG_SKIP_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("GEMINI_LONG_SKIP_CALL_TIMEOUT_MS", 15_000));
 // GEMINI_503_SKIP_MS is the name this setting had before it covered timeouts too
 const GEMINI_LONG_SKIP_MS = envMs("GEMINI_LONG_SKIP_MS", envMs("GEMINI_503_SKIP_MS", 30 * 60_000));
 const geminiLongSkipMs = (model: string) => (GEMINI_LONG_SKIP_MODELS.includes(model) ? GEMINI_LONG_SKIP_MS : null);
-const geminiCallLimitMs = (model: string) => (GEMINI_LONG_SKIP_MODELS.includes(model) ? GEMINI_LONG_SKIP_CALL_TIMEOUT_MS : null);
 const cooldowns = createCooldowns();
 const setCooldown = cooldowns.set;
 const activeCooldown = cooldowns.active;
@@ -9114,10 +9111,7 @@ async function verifyClaimCascade(
       post_image: "the post's image",
       none: "no media",
     };
-    console.info(
-      `[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${sentMedia[geminiMediaInput]} attached)` +
-        (GEMINI_LONG_SKIP_MODELS.length > 0 ? `; ${Math.min(geminiCallTimeoutMs, GEMINI_LONG_SKIP_CALL_TIMEOUT_MS) / 1000}s for ${GEMINI_LONG_SKIP_MODELS.join(", ")}.` : ".")
-    );
+    console.info(`[Tier 1: Gemini] Per-call timeout: ${geminiCallTimeoutMs / 1000}s (${sentMedia[geminiMediaInput]} attached).`);
 
     // Contents payload: uploaded media, the frames sampled from a linked video (each after a line
     // saying where it was cut) or the post's image, then the prompt
@@ -9161,7 +9155,6 @@ async function verifyClaimCascade(
       callFits: geminiCallFits,
       rateLimitCooldownMs: GEMINI_QUOTA_COOLDOWN_MS,
       overload: { retryDelayMs: GEMINI_OVERLOAD_RETRY_DELAY_MS, firstCooldownMs: GEMINI_OVERLOAD_FIRST_COOLDOWN_MS, timeoutCooldownMs: GEMINI_TIMEOUT_COOLDOWN_MS },
-      callLimitMs: geminiCallLimitMs,
       skipAfterFailureMs: geminiLongSkipMs,
       attempt: async (model, key, timeoutMs, _shorter, signal) => {
         const withSchema = GEMINI_JSON_SCHEMA_MODELS.includes(model);
