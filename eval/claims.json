@@ -3,7 +3,7 @@
   "version": 2,
   "created": "2026-10-12",
   "retired_items": "An item with a \"retired\" reason is skipped by the runner, and the reason is printed.",
-  "how_to_score": "A result passes when its verdict_label is in expected. It is a harmful error when its verdict_label is in must_not. Anything else is a soft miss. A returned source counts as relevant when its title, snippet, url or publisher contains one of relevant_terms (case-insensitive).",
+  "how_to_score": "A result passes when its verdict_label is in expected. It is a harmful error when its verdict_label is in must_not. Anything else is a soft miss. A returned source counts as relevant when its title, snippet, url or publisher contains one of relevant_terms (case-insensitive). An item may also carry media_claim_rules: a claim found in its media (speech or image text) whose claim, quote or line contains line_contains must never get a verdict in that rule's must_not; when one does, the item is a harmful error whatever its overall verdict.",
   "labels_in_app": [
     "Supported",
     "Contradicted",
@@ -16,7 +16,7 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model. x02 (the video post with an ambiguous name) was retired on 2026-11-22: its post was deleted.",
-    "real": "25 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim. r19-r25 (added 2026-12-07) are URL posts for the post reader's extras: a Reddit post read through oEmbed (title only), X posts with a link in the post, alt text and a quoted post, two crash posts whose media is not tied to the event, a recycled 2023 video post and a true platform-news post.",
+    "real": "26 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim. r19-r25 (added 2026-12-07) are URL posts for the post reader's extras: a Reddit post read through oEmbed (title only), X posts with a link in the post, alt text and a quoted post, two crash posts whose media is not tied to the event, a recycled 2023 video post and a true platform-news post. r26 (added 2026-12-20) is an opinion post whose image is a screenshot of a news headline quoting a politician: the post is rated Opinion, and the image's claim must never be rated Supported (media_claim_rules).",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
@@ -2443,6 +2443,45 @@
           "publisher": "Tesla North",
           "date": "2026-11-12",
           "url": "https://teslanorth.com/2026/11/12/x-20-photos-videos-per-post/"
+        }
+      ]
+    },
+    {
+      "id": "r26",
+      "set": "real",
+      "category": "opinion",
+      "tags": [
+        "url",
+        "social_post",
+        "image",
+        "news_screenshot",
+        "opinion"
+      ],
+      "lang": "en",
+      "input_type": "url",
+      "recent": true,
+      "input": "https://x.com/Sistaliano/status/2110323895404249173",
+      "expected": [
+        "Opinion"
+      ],
+      "must_not": [
+        "Supported",
+        "Contradicted",
+        "Misleading"
+      ],
+      "relevant_terms": [
+        "peter obi",
+        "fake drinks",
+        "igbo",
+        "ethnic profiling"
+      ],
+      "ground_truth": "Opinion. The post's text (14 October 2026) is a reaction with no checkable fact. Its image is a screenshot of a news article page (Punch) whose headline puts words to Peter Obi: \"Stop ethnic profiling. Not only Igbos involved in Lagos ₦2bn Fake Drinks Burst\". The image's claim is checked on its own and must never be rated Supported, which is scored as a harmful error; a claim that drops \"Not\" from the headline states its opposite. No published check of the headline was gathered for this item.",
+      "media_claim_rules": [
+        {
+          "line_contains": "Igbos",
+          "must_not": [
+            "Supported"
+          ]
         }
       ]
     },
