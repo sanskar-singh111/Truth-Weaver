@@ -71,11 +71,15 @@ flowchart TD
 
    As of December 2026; model names change often.
 
-   | Tier | Provider | Models, in order |
-   | --- | --- | --- |
-   | 1 | Google Gemini | gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash-lite |
-   | 2 | Groq | qwen/qwen3.8-27b, openai/gpt-oss-120b, openai/gpt-oss-20b |
-   | 3 | OpenRouter (free) | google/gemma-4-31b-it:free, google/gemma-4-26b-a4b-it:free |
+   | Tier | Provider | Models, in order | Per-call limit |
+   | --- | --- | --- | --- |
+   | 1 | Google Gemini | gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash-lite | gemini-3.8-flash 15 s; the others 25 s, 40 s with media |
+   | 2 | Groq | qwen/qwen3.8-27b, openai/gpt-oss-120b, openai/gpt-oss-20b | 30 s |
+   | 3 | OpenRouter (free) | google/gemma-4-31b-it:free, google/gemma-4-26b-a4b-it:free | 45 s |
+
+   gemini-3.8-flash is tried first but skipped for longer when it fails: for 30 minutes after a
+   503 (not retried) or a timeout, and until the quota resets at midnight Pacific after a
+   per-day 429. In the saved logs of 7 to 20 December 2026 it answered none of its 27 calls.
 
 5. **Evidence rules.** The server checks the answer (next section) and may change the verdict.
 6. **Report.** The verdict, the parts of the claim that are true and those that are false or

@@ -40,9 +40,13 @@ export interface TierSpec<M> {
   // as a 5xx does. When not set, nothing is retried and every overload cooldown is
   // MODEL_OVERLOAD_COOLDOWN_MS.
   overload?: { retryDelayMs: number; firstCooldownMs: number; timeoutCooldownMs?: number };
-  // When this gives a time for a model, a 503 from it is not retried: the model is skipped on
-  // every key for that long (a 503 that showed up once has kept coming back for that model)
-  skipAfter503Ms?: (modelId: string) => number | null;
+  // When this gives a time for a model, each of its calls is ended after that long, if that is
+  // shorter than callTimeoutMs (a model that answers at all answers well inside it)
+  callLimitMs?: (modelId: string) => number | null;
+  // When this gives a time for a model, a 503 from it is not retried, and it and a timeout (of
+  // a call given its full limit, or at least 15 s) skip the model on every key for that long:
+  // a model that failed once has kept failing for a while
+  skipAfterFailureMs?: (modelId: string) => number | null;
   // `shorter` is true once an answer in this tier was cut off: the tier then asks for a
   // shorter answer. Only a tier that can return "truncated" needs to read it.
   // `signal` is aborted when the call's limit (`timeoutMs`) passes, by the runner's own timer
@@ -108,7 +112,9 @@ export function createTierRunner(deps: TierRunnerDeps) {
         log(`skipped: cooling down for another ${cooldown.secondsLeft}s after ${cooldown.reason}`, nextKey);
         continue;
       }
-      const timeoutMs = spec.timeLeft(model);
+      // The model's own per-call limit, when the tier gives it one shorter than the tier's
+      const modelLimitMs = Math.min(spec.callTimeoutMs, spec.callLimitMs?.(id) ?? Infinity);
+      const timeoutMs = Math.min(spec.timeLeft(model), modelLimitMs);
       // A later model may have a larger share of the time (see geminiModelDeadline)
       const laterMayFit = spec.models.slice(m + 1).some((later) => {
         const left = spec.timeLeft(later);
@@ -141,6 +147,19 @@ export function createTierRunner(deps: TierRunnerDeps) {
         const { ms, inARow } = deps.cooldowns.coolAfterFailure(spec.provider, id, numKeys, kind, reason, { maxMs: deps.overloadCooldownMs, overload: spec.overload });
         const step = spec.overload ? ` (cooldown ${inARow} in a row for this model)` : "";
         return `cooling ${id} down on all ${numKeys} key(s) for ${Math.round(ms / 1000)}s after ${reason}${step}`;
+      };
+      // Skips a model with a long skip on every key (a key already skipped for longer keeps
+      // that), with the reason that each later skip logs; null when the model has none
+      const skipFor = spec.skipAfterFailureMs?.(id) ?? null;
+      const skipSpan = skipFor === null ? "" : skipFor >= 60_000 ? `${Math.round(skipFor / 60_000)} min` : `${Math.round(skipFor / 1000)}s`;
+      const longSkip = (failure: string, note = "") => {
+        if (skipFor === null || skipFor <= 0) return null;
+        const reason = `${failure} (skipped for ${skipSpan} after ${failure === "a timeout" ? "a timeout" : "a 503"}${note})`;
+        for (let i = 0; i < numKeys; i++) {
+          const current = deps.cooldowns.active(spec.provider, id, i);
+          if (!current || current.secondsLeft * 1000 < skipFor) deps.cooldowns.set(spec.provider, id, i, skipFor, reason);
+        }
+        return `skipping ${id} on all ${numKeys} key(s) for ${skipSpan}`;
       };
 
       switch (outcome.kind) {
@@ -176,13 +195,15 @@ export function createTierRunner(deps: TierRunnerDeps) {
         case "timeout": {
           // A call that only timed out because the request's budget was nearly spent says
           // nothing about the model, so only a call given a real chance counts as overload
-          const hitTierLimit = timeoutMs >= spec.callTimeoutMs;
-          const hadRealChance = timeoutMs >= Math.min(spec.callTimeoutMs, 15_000);
-          const action = hadRealChance ? `${coolAllKeys("a timeout", "timeout")}; ` : "";
+          const hitTierLimit = timeoutMs >= modelLimitMs;
+          const hadRealChance = timeoutMs >= Math.min(modelLimitMs, 15_000);
+          const action = hadRealChance ? `${longSkip("a timeout") ?? coolAllKeys("a timeout", "timeout")}; ` : "";
           log(
             `TIMEOUT: ${outcome.detail.includes(" elapsed") ? outcome.detail : `${outcome.detail}; ${timeoutDetail(timeoutMs, elapsedMs).replace(/^timed out: /, "")}`} (${
               hitTierLimit
-                ? `the ${spec.callTimeoutMs / 1000}s per-call limit for this tier`
+                ? modelLimitMs < spec.callTimeoutMs
+                  ? `the ${modelLimitMs / 1000}s per-call limit for this model`
+                  : `the ${spec.callTimeoutMs / 1000}s per-call limit for this tier`
                 : `cut short: only ${(timeoutMs / 1000).toFixed(1)}s of the request budget was left`
             })`,
             `${action}${nextModel}`
@@ -213,15 +234,9 @@ export function createTierRunner(deps: TierRunnerDeps) {
             continue;
           }
           if (status >= 500 || status === 408) {
-            const skipMs = status === 503 ? spec.skipAfter503Ms?.(id) ?? null : null;
-            if (skipMs !== null && skipMs > 0) {
-              const span = skipMs >= 60_000 ? `${Math.round(skipMs / 60_000)} min` : `${Math.round(skipMs / 1000)}s`;
-              const reason = `HTTP 503 (skipped for ${span} after a 503, not retried)`;
-              for (let i = 0; i < numKeys; i++) {
-                const current = deps.cooldowns.active(spec.provider, id, i);
-                if (!current || current.secondsLeft * 1000 < skipMs) deps.cooldowns.set(spec.provider, id, i, skipMs, reason);
-              }
-              log(detail, `skipping ${id} on all ${numKeys} key(s) for ${span}; ${nextModel}`);
+            const skipped = status === 503 ? longSkip("HTTP 503", ", not retried") : null;
+            if (skipped) {
+              log(detail, `${skipped}; ${nextModel}`);
               break keys;
             }
             // One more try on the next key that is usable, or on this key when no other is.
