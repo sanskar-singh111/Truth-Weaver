@@ -1,10 +1,19 @@
 # Truth Weaver
 
+![A link to an X post is typed into Truth Weaver and checked. After a cut over the wait, the Quick answer shows Unverified: the FAA ground stop happened, but the video is not shown to be from it. The post's author is blurred.](docs/demo.gif)
+
+*A replayed check of an X post from the evaluation set, with its searches played back from a
+saved tape. The wait is cut and the post's author is blurred.*
+
 A fact-checking workbench that rates a claim only against evidence it found for that request,
 and whose server overrules the language model when that evidence does not carry the verdict.
 
 <!-- Every number in this file names its source in a footnote. Evaluation results per item
 are in eval/RESULTS.md. -->
+
+## Demo video
+
+[![Watch the demo](docs/demo-thumb.png)](https://youtu.be/DVHERB6ipf8)
 
 ## What it does
 
