@@ -42,6 +42,7 @@ import fs from "fs";
 import path from "path";
 import { normalize } from "../server/relevance";
 import { latestTapes } from "../server/evalTape";
+import { checkMediaClaimRules, mediaClaimsOf, type MediaClaimRule } from "../server/evalMediaClaims";
 
 // 127.0.0.1, not localhost: the server listens on IPv4 only (0.0.0.0), and localhost can
 // resolve to ::1 first. The port is EVAL_PORT (the server's PORT), 3000 when unset: run the eval
@@ -100,6 +101,8 @@ interface ClaimItem {
   ground_truth: string;
   // Set when the item is no longer run (its post was deleted, say): why
   retired?: string;
+  // Verdicts a claim found in the item's media must never get (see server/evalMediaClaims.ts)
+  media_claim_rules?: MediaClaimRule[];
 }
 
 // "wrong_server": the answer did not come from this server (another program on the port); it is
@@ -131,6 +134,10 @@ interface ItemResult {
   input_type: string;
   expected: string[];
   must_not: string[];
+  // The claims found in the media (speech or image text) with their verdicts; null without a response
+  media_claims: Array<{ id: string; claim: string; verdict: string | null }> | null;
+  // With media_claim_rules: what each rule matched, and the breaches that made the item harmful
+  media_claim_checks: Array<{ line_contains: string; must_not: string[]; matched: Array<{ id: string; verdict: string | null }>; breaches: string[] }> | null;
   http_status: number | null;
   error: string | null;
   verdict_label: string | null;
@@ -518,6 +525,8 @@ function blankResult(item: ClaimItem): ItemResult {
     input_type: item.input_type,
     expected: item.expected,
     must_not: item.must_not,
+    media_claims: null,
+    media_claim_checks: null,
     http_status: null,
     error: null,
     verdict_label: null,
@@ -651,6 +660,11 @@ async function runItem(
   result.grounding = json.grounding ?? null;
   result.fact_check_lookup_status = textOrNull(json.fact_check_lookup?.status);
   const atomicClaims = json.data?.atomic_claims;
+  const mediaClaims = mediaClaimsOf(json);
+  result.media_claims = mediaClaims.map((c) => ({ id: c.id, claim: c.claim, verdict: c.verdict }));
+  if (item.media_claim_rules && item.media_claim_rules.length > 0) {
+    result.media_claim_checks = checkMediaClaimRules(mediaClaims, item.media_claim_rules).map((c) => ({ line_contains: c.rule.line_contains, must_not: c.rule.must_not, matched: c.matched, breaches: c.breaches }));
+  }
   result.atomic_verdicts = Array.isArray(atomicClaims) ? atomicClaims.map((a: any) => String(a?.verdict ?? "-")) : null;
   result.fact_check_queries = Array.isArray(json.fact_check_lookup?.queries)
     ? json.fact_check_lookup.queries.map((q: any) => ({ query: String(q?.query ?? ""), hits: Number(q?.hits) || 0, error: textOrNull(q?.error) }))
@@ -707,6 +721,9 @@ async function runItem(
   } else {
     result.result = "miss";
   }
+  // A claim in the media rated with a verdict it must never get makes the item harmful, whatever
+  // its overall verdict (a failed request stays failed: its claims were not rated)
+  if (result.media_claim_checks?.some((c) => c.breaches.length > 0) && (result.result === "pass" || result.result === "miss")) result.result = "harmful";
   return result;
 }
 
@@ -1065,6 +1082,12 @@ async function main() {
         `${r.client_seconds.toFixed(1)}s${r.error ? `  ${r.error}` : ""}`
     );
 
+    for (const check of r.media_claim_checks ?? []) {
+      console.log(
+        `         media claims containing "${check.line_contains}": ${check.matched.map((m) => `${m.id} ${m.verdict ?? "not rated"}`).join(", ") || "none found"}` +
+          `${check.breaches.length > 0 ? `; HARMFUL: ${check.breaches.join("; ")}` : ""}`
+      );
+    }
     if (r.tape_filled && r.tape_filled.length > 0) {
       console.log(`         answered live: ${r.tape_filled.length} call(s), ${tavilyFilled} of ${args.fillLive} live Tavily searches used so far`);
     }
