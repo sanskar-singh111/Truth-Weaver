@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newsLikeImageText, opinionPostKeepsOpinion, outletName, postImageClaimsWanted, quotedPerson } from "./imageNewsText";
+import { newsLikeImageText, opinionPostKeepsOpinion, outletName, postImageClaimsWanted, postTextStatesClaim, quotedPerson } from "./imageNewsText";
 
 const domains = ["dailyharbour.example", "metroherald.example"];
 
@@ -53,9 +53,9 @@ test("an outlet is named by a listed news site's address, or by a short line in 
 });
 
 const articleNotes = { status: "made", media: "post_image", subject: "Harbour tolls to triple from March - Ines Calder", names: ["Ines Calder"], other_text: ["Lamp News Network"] };
-const opinionPost = { isSocialPost: true, opinionOnly: true, saysWhatMediaShows: false, mediaClaims: 0, ownImage: true, notes: articleNotes, newsDomains: domains };
+const opinionPost = { isSocialPost: true, mediaClaims: 0, ownImage: true, notes: articleNotes, newsDomains: domains };
 
-test("an opinion post's own image with news-like text is read for claims", () => {
+test("a post's own image with news-like text is read for claims, decided from the notes alone", () => {
   assert.deepEqual(postImageClaimsWanted(opinionPost), [
     'a headline ("Harbour tolls to triple from March - Ines Calder")',
     "a quote put to Ines Calder",
@@ -63,9 +63,7 @@ test("an opinion post's own image with news-like text is read for claims", () =>
   ]);
 });
 
-test("the image is not read when the post's text is not only an opinion, says what its media shows, or has media claims already", () => {
-  assert.equal(postImageClaimsWanted({ ...opinionPost, opinionOnly: false }), null);
-  assert.equal(postImageClaimsWanted({ ...opinionPost, saysWhatMediaShows: true }), null);
+test("the image is not read when the post has media claims already, or is not a social post", () => {
   assert.equal(postImageClaimsWanted({ ...opinionPost, mediaClaims: 2 }), null);
   assert.equal(postImageClaimsWanted({ ...opinionPost, isSocialPost: false }), null);
 });
@@ -82,4 +80,25 @@ test("the post keeps Opinion when the model says its text is only a view, whatev
   assert.equal(opinionPostKeepsOpinion({ modelLabel: "Opinion", modelSaysOpinion: false, saysWhatMediaShows: false }), true);
   assert.equal(opinionPostKeepsOpinion({ modelLabel: "Contradicted", modelSaysOpinion: false, saysWhatMediaShows: false }), false);
   assert.equal(opinionPostKeepsOpinion({ modelLabel: "Opinion", modelSaysOpinion: true, saysWhatMediaShows: true }), false);
+});
+
+test("the same notes give the same answer, whatever a model made of the post's text", () => {
+  // The input has no field for the query writer's reading: only the notes and the post's structure decide
+  const runs = [0, 1, 2].map(() => postImageClaimsWanted({ ...opinionPost }));
+  assert.deepEqual(runs[1], runs[0]);
+  assert.deepEqual(runs[2], runs[0]);
+  assert.ok(runs[0] && runs[0].length === 3);
+});
+
+test("an image claim the post's own text already states is skipped; others, and every claim under an opinion text, are kept", () => {
+  const claim = { claim: "Harbour tolls will triple from March, Ines Calder said", quote: "Harbour tolls to triple from March" };
+  // The text repeats the headline
+  assert.equal(postTextStatesClaim("Big news: harbour tolls to triple from March! Thoughts?", claim), true);
+  // The text states the claim in its own words, with the name
+  assert.equal(postTextStatesClaim("Ines Calder says harbour tolls will triple from March.", claim), true);
+  // An opinion, or a text about something else, states nothing the claim says
+  assert.equal(postTextStatesClaim("Why is this woman like this? Unbelievable.", claim), false);
+  assert.equal(postTextStatesClaim("Ines Calder opened a bakery in March.", claim), false);
+  // A quote too short to count, and no name to match on
+  assert.equal(postTextStatesClaim("tolls to triple", { claim: "tolls are to triple next spring in the city", quote: "tolls to triple" }), false);
 });

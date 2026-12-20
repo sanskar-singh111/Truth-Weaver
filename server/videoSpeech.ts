@@ -45,10 +45,10 @@ export function mediaNoun(from: ClaimMedia | null | undefined): string {
 // The speech and screen check of one video, as the report gets it
 export interface VideoSpeech {
   from?: ClaimMedia;
-  // Set when the claims were read in a social post's own image because the post's text is only
-  // an opinion and the image shows news-like text (the signs found): the post keeps its Opinion
-  // rating, and these claims are rated on their own
-  opinion_post_image?: { signs: string[] };
+  // Set when the claims were read in a social post's own image because it shows news-like text
+  // (the signs found; decided in code, whatever the post's text is): these claims are rated on
+  // their own and never change the post's verdict
+  news_post_image?: { signs: string[] };
   // "done": it ran to the end. "skipped": it did not apply (see reason). "failed": a step
   // failed. "timed_out": its time limit ran out; what was finished before is kept.
   status: "done" | "skipped" | "failed" | "timed_out";

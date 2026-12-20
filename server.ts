@@ -206,7 +206,7 @@ import {
   type LensMatch,
   type ReverseImageResult,
 } from "./server/reverseImage";
-import { opinionPostKeepsOpinion, postImageClaimsWanted } from "./server/imageNewsText";
+import { opinionPostKeepsOpinion, postImageClaimsWanted, postTextStatesClaim } from "./server/imageNewsText";
 import { mediaInspectionNote, type ModelMediaInput } from "./server/mediaInspection";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
@@ -4959,9 +4959,9 @@ function formatVerificationResponse(
   // only an opinion ("post_text_is_opinion"), or rated the post "Opinion".
   // A post text that says what its video shows presents the video as showing it, so it is never
   // taken as only an opinion here (see verdictRestsOnVideoClaims)
-  // A post whose image's claims were checked only because its text is an opinion keeps its own
-  // verdict, Opinion: the image's claims are rated on their own (see opinionPostKeepsOpinion)
-  const opinionPostImage = Boolean(speech?.opinion_post_image) && (speech?.claims.length ?? 0) > 0;
+  // A post whose own image's news-like text was checked: the image's claims are rated on their own
+  // and never change the post's verdict, and an opinion text keeps Opinion (see opinionPostKeepsOpinion)
+  const opinionPostImage = Boolean(speech?.news_post_image) && (speech?.claims.length ?? 0) > 0;
   const keepsOpinion =
     opinionPostImage &&
     Boolean(extras.answeredBy) &&
@@ -5077,7 +5077,7 @@ function formatVerificationResponse(
 
   // A post whose own text makes the claim: a video claim rated false stops it from being Supported
   // (see falseVideoClaimBlocksSupported)
-  const blocked = extras.answeredBy && !breach && !verdictFromVideo ? falseVideoClaimBlocksSupported(reportedVerdict.verdict_label, rankedVideo) : null;
+  const blocked = extras.answeredBy && !breach && !verdictFromVideo && !opinionPostImage ? falseVideoClaimBlocksSupported(reportedVerdict.verdict_label, rankedVideo) : null;
   if (blocked) {
     const original = reportedVerdict.verdict_label;
     const falseOnes = (speech?.claims ?? []).filter((c) => c.verdict === "Contradicted" || c.verdict === "Misleading").map((c) => `${c.id} ${c.verdict}`).join(", ");
@@ -7609,17 +7609,17 @@ async function verifyClaimCascade(
   // A claim in Devanagari is searched in Hindi first, any other claim in English
   const evidenceQuery = dated(!writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query);
 
-  // A social post whose text is only an opinion, with an image of its own that shows news-like text
-  // (a headline, a quote put to a named person, an outlet's name): the image's text is read line by
-  // line and its claims are checked as an uploaded image's are, with the usual searches and rules.
-  // The post's own text keeps its Opinion rating (see opinionPostKeepsOpinion).
+  // A social post with an image of its own that shows news-like text (a headline, a quote put to a
+  // named person, an outlet's name): the image's text is read line by line and its claims are
+  // checked as an uploaded image's are, with the usual searches and rules, whatever the query
+  // writer made of the post's text (decided in code, see postImageClaimsWanted). Claims the post's
+  // own text already states are left out. The post's own verdict is reached as before, and an
+  // opinion keeps its Opinion rating (see opinionPostKeepsOpinion).
   let postImageSpeech: VideoSpeech | null = null;
   const postImageSigns =
     runSearch && unfurled && !checkSpeech
       ? postImageClaimsWanted({
           isSocialPost,
-          opinionOnly: writtenQuery?.opinionOnly === true,
-          saysWhatMediaShows: saysWhatFootageShows(unfurled.verbatimContent ?? ""),
           mediaClaims: speechForQuery?.claims.length ?? 0,
           ownImage: Boolean(postImageUrl) && postImageUrl === unfurled.postImageUrl && !(youTubeThumbnail && postImageUrl === youTubeThumbnail),
           notes: visualNotes,
@@ -7627,16 +7627,24 @@ async function verifyClaimCascade(
         })
       : null;
   if (postImageSigns) {
-    console.log(`[Image] The post's text is only an opinion, but its image shows news-like text (${postImageSigns.join("; ")}): its text is read for claims.`);
+    console.log(`[Image] The post's image shows news-like text (${postImageSigns.join("; ")}): its text is read for claims.`);
     const textNotes = await visualNotesForPost("post_image_text", videoFramesReady, postImageWork);
     postImageSpeech = await claimsInImageText(textNotes);
-    postImageSpeech.opinion_post_image = { signs: postImageSigns };
+    postImageSpeech.news_post_image = { signs: postImageSigns };
+    // A claim the post's own text already states is checked as the post's claim, not twice
+    const postText = unfurled.verbatimContent ?? "";
+    const stated = postImageSpeech.claims.filter((c) => postTextStatesClaim(postText, c));
+    if (stated.length > 0) {
+      console.log(`[Image] Left out: ${stated.map((c) => `${c.id} ${describeClaimText(c.claim)}`).join(" | ")}: the post's own text already states it.`);
+      postImageSpeech.claims = postImageSpeech.claims.filter((c) => !stated.includes(c));
+      postImageSpeech.claims.forEach((c, i) => (c.id = `V${i + 1}`));
+    }
     if (postImageSpeech.claims.length > 0) {
       await prepareMediaClaims(postImageSpeech);
       speechForQuery = postImageSpeech;
-      console.log(`[Image] ${postImageSpeech.claims.length} claim(s) in the post's image are checked; the post's own text stays rated as an opinion.`);
+      console.log(`[Image] ${postImageSpeech.claims.length} claim(s) in the post's image are checked on their own; they do not change the post's own verdict.`);
     } else {
-      console.log(`[Image] No claim to check was found in the post's image text; the post is handled as an opinion.`);
+      console.log(`[Image] No claim to check was found in the post's image text${stated.length > 0 ? " that its own text does not already state" : ""}.`);
     }
   }
   // The claims to check: the text's, or (for an upload with no text) the ones its media makes
@@ -8722,9 +8730,12 @@ async function verifyClaimCascade(
       }
     }
 
+    // As before for a text the query writer found only an opinion; any other text is rated as usual
     const opinionImageNote =
-      speechForQuery?.opinion_post_image && speechForQuery.claims.length > 0
-        ? `\n\nThe post's own text is only an opinion: rate the post itself "Opinion" in "verdict_label" and set "post_text_is_opinion" to true. The claims above were read in the post's image, which shows news-like text: rate each of them in "video_claims" with its sources. They do not change the post's own verdict.`
+      speechForQuery?.news_post_image && speechForQuery.claims.length > 0
+        ? writtenQuery?.opinionOnly === true
+          ? `\n\nThe post's own text is only an opinion: rate the post itself "Opinion" in "verdict_label" and set "post_text_is_opinion" to true. The claims above were read in the post's image, which shows news-like text: rate each of them in "video_claims" with its sources. They do not change the post's own verdict.`
+          : `\n\nThe claims above were read in the post's image, which shows news-like text: rate each of them in "video_claims" with its sources. They are rated on their own and do not change the post's own verdict: rate the post's own text as you would without them. If the post's own text is only an opinion, rate the post "Opinion" and set "post_text_is_opinion" to true.`
         : "";
     const evidence = buildSearchContextBlock(limits) + buildFactCheckBlock(limits) + buildVideoClaimsBlock(limits) + opinionImageNote;
     // Said outright, so a model with nothing to cite does not fall back on its memory

@@ -1,9 +1,13 @@
+import { claimNameTerms, claimTerms } from "./pageExcerpt";
+import { containsWord } from "./relevance";
+
 // Whether the text read in a social post's image looks like news: a headline, a quote put to a
-// named person, or the name of a news outlet. A post whose own text is only an opinion is not
-// searched, but its image can still carry claims (a screenshot of an article, a quote card);
-// when it shows any of these, the image's text is read line by line and its claims are checked
-// (see claimsInImageText in server.ts). This only decides whether that is tried, from the visual
-// notes already written: the claim picker still decides which lines hold check-worthy claims.
+// named person, or the name of a news outlet. A post's image can carry claims its text does not
+// make (a screenshot of an article, a quote card); when it shows any of these, the image's text
+// is read line by line and its claims are checked (see claimsInImageText in server.ts), whatever
+// the post's own text is. This is decided in code from the visual notes already written, never
+// from a model's reading of the post's text; the claim picker still decides which lines hold
+// check-worthy claims, and those the post's own text already states are left out.
 
 // A headline or subject line needs at least this many words
 const HEADLINE_MIN_WORDS = 4;
@@ -74,21 +78,19 @@ export function newsLikeImageText(notes: ImageNotesText, newsDomains: string[]):
 }
 
 /**
- * Whether the text in a social post's own image is read for claims: the post's text is only an
- * opinion (the query writer says so, and the text does not say what the media shows), it has no
- * other media claims, the visual notes on its own image were made, and they show news-like
- * text. Returns the signs found, or null when the image's text is not read.
+ * Whether the text in a social post's own image is read for claims: the post has no other media
+ * claims, the visual notes on its own image were made, and they show news-like text. What the
+ * post's own text says does not matter here. Returns the signs found, or null when the image's
+ * text is not read.
  */
 export function postImageClaimsWanted(input: {
   isSocialPost: boolean;
-  opinionOnly: boolean;
-  saysWhatMediaShows: boolean;
   mediaClaims: number;
   ownImage: boolean;
   notes: (ImageNotesText & { status: string; media: string }) | null;
   newsDomains: string[];
 }): string[] | null {
-  if (!input.isSocialPost || !input.opinionOnly || input.saysWhatMediaShows || input.mediaClaims > 0 || !input.ownImage) return null;
+  if (!input.isSocialPost || input.mediaClaims > 0 || !input.ownImage) return null;
   if (!input.notes || input.notes.status !== "made" || input.notes.media !== "post_image") return null;
   const found = newsLikeImageText(input.notes, input.newsDomains);
   return found.newsLike ? found.signs : null;
@@ -103,4 +105,30 @@ export function postImageClaimsWanted(input: {
  */
 export function opinionPostKeepsOpinion(input: { modelLabel: string; modelSaysOpinion: boolean; saysWhatMediaShows: boolean }): boolean {
   return !input.saysWhatMediaShows && (input.modelSaysOpinion || input.modelLabel === "Opinion");
+}
+
+const QUOTE_MIN_WORDS = 4;
+const foldWords = (text: string) =>
+  text
+    .normalize("NFC")
+    .toLowerCase()
+    .split(/[^\p{L}\p{M}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * Whether the post's own text already states a claim picked from its image, so it is not
+ * checked twice: the text holds the claim's quote from the image (at least 4 words, as written,
+ * case and punctuation aside), or has every name in the claim (at least one) and two thirds of
+ * its other words. An opinion text that states no fact never does.
+ */
+export function postTextStatesClaim(postText: string, claim: { claim: string; quote: string }): boolean {
+  const text = foldWords(postText);
+  const quote = foldWords(claim.quote);
+  if (quote.length >= QUOTE_MIN_WORDS) {
+    for (let i = 0; i + quote.length <= text.length; i++) if (quote.every((w, j) => text[i + j] === w)) return true;
+  }
+  const names = claimNameTerms(claim.claim);
+  if (names.length === 0 || !names.every((n) => containsWord(postText, n))) return false;
+  const others = claimTerms(claim.claim).filter((t) => !names.includes(t));
+  return others.filter((t) => containsWord(postText, t)).length >= Math.ceil((others.length * 2) / 3);
 }

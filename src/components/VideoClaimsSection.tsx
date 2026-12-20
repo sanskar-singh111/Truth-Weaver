@@ -393,12 +393,12 @@ export const VideoClaimsSection: React.FC<{
   const highlighted = falseClaimsByLine<VideoClaim>(speech.claims).size;
   const noun = claimMediaNoun(speech.from);
   const inImage = speech.from === "image";
-  // Claims read in an opinion post's image: the post keeps its Opinion rating
-  const opinionImage = speech.opinion_post_image;
+  // Claims read in a post's own image with news-like text: rated on their own
+  const opinionImage = speech.news_post_image;
   const about = inImage
     ? transcript
       ? (opinionImage
-          ? `The post's own text is an opinion and keeps that rating, but its image shows news-like text (${opinionImage.signs.join("; ")}), so its claims were checked on their own. `
+          ? `The post's image shows news-like text (${opinionImage.signs.join("; ")}), so its claims were checked on their own: they do not change the post's own rating. `
           : "") +
         `The image's text was read, line by line, by a model (${transcript.model}) in ${transcript.seconds}s, and ` +
         (speech.claim_picker
@@ -428,7 +428,7 @@ export const VideoClaimsSection: React.FC<{
           <span className={`block text-[11px] font-normal leading-relaxed ${label}`}>
             Checked means rated with at least one source that speaks to the claim.{" "}
             {opinionImage
-              ? "These claims are rated on their own: they do not change the post's Opinion rating."
+              ? "These claims are rated on their own: they do not change the post's own rating."
               : `When the overall verdict rests on the ${noun}, it comes from the 3 most important claims; any other claim rated Contradicted or Misleading stops it from being Supported.`}
           </span>
         </p>
