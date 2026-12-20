@@ -20,3 +20,10 @@ test("the audio picker is the video one with the audio file named", () => {
   assert.ok(AUDIO_CLAIM_PICKER_INSTRUCTION.includes("in an audio file's speech"));
   assert.ok(AUDIO_CLAIM_PICKER_INSTRUCTION.includes("the ones the audio file's message rests on"));
 });
+
+test("the image picker keeps words put to a named person as that person's words", () => {
+  assert.match(IMAGE_CLAIM_PICKER_INSTRUCTION, /Words a line puts to a named person \(a headline or caption ending in "- <name>"/);
+  assert.match(IMAGE_CLAIM_PICKER_INSTRUCTION, /each claim from them says the person said them \("<name> said that \.\.\."\)/);
+  assert.match(IMAGE_CLAIM_PICKER_INSTRUCTION, /never leave the person out/);
+});
+

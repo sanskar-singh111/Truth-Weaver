@@ -132,3 +132,33 @@ export function postTextStatesClaim(postText: string, claim: { claim: string; qu
   const others = claimTerms(claim.claim).filter((t) => !names.includes(t));
   return others.filter((t) => containsWord(postText, t)).length >= Math.ceil((others.length * 2) / 3);
 }
+
+/**
+ * Words a line of a post's image puts to a named person (see quotedPerson) are that person's
+ * words, not facts. A claim picked from such a line that leaves the person out is written again
+ * in code as the person's words: `<person> said: "<the picker's quote from the line>"` (the line's
+ * own words, so every "not" or "only" stays), or the line without its "- <person>" ending when the
+ * quote is not the line's or has fewer than 3 words. A claim that already names the person (its
+ * full name, or the last word of it) is kept. Changes the claims in place and returns what was
+ * changed, for the log.
+ */
+export function attributeQuotedClaims(
+  claims: Array<{ id: string; claim: string; quote: string | null; transcript_line: string | null }>,
+  names: string[]
+): Array<{ id: string; person: string; before: string; after: string }> {
+  const changed: Array<{ id: string; person: string; before: string; after: string }> = [];
+  for (const claim of claims) {
+    const line = claim.transcript_line?.trim() ?? "";
+    const person = line ? quotedPerson(line, names) : null;
+    if (!person) continue;
+    const surname = words(person).at(-1) ?? person;
+    if (fold(claim.claim).includes(fold(person)) || containsWord(claim.claim, surname)) continue;
+    const quote = claim.quote?.trim() ?? "";
+    const ownLine = line.replace(/\s[-–—]\s*[^-–—]{3,60}$/, "").trim();
+    const said = quote && words(quote).length >= 3 && fold(line).includes(fold(quote)) && !fold(quote).includes(fold(person)) ? quote : ownLine;
+    const after = `${person} said: "${said.replace(/["“”]/g, "").replace(/[.\s]+$/, "")}"`;
+    changed.push({ id: claim.id, person, before: claim.claim, after });
+    claim.claim = after;
+  }
+  return changed;
+}

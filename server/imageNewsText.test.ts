@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newsLikeImageText, opinionPostKeepsOpinion, outletName, postImageClaimsWanted, postTextStatesClaim, quotedPerson } from "./imageNewsText";
+import { attributeQuotedClaims, newsLikeImageText, opinionPostKeepsOpinion, outletName, postImageClaimsWanted, postTextStatesClaim, quotedPerson } from "./imageNewsText";
 
 const domains = ["dailyharbour.example", "metroherald.example"];
 
@@ -101,4 +101,27 @@ test("an image claim the post's own text already states is skipped; others, and 
   assert.equal(postTextStatesClaim("Ines Calder opened a bakery in March.", claim), false);
   // A quote too short to count, and no name to match on
   assert.equal(postTextStatesClaim("tolls to triple", { claim: "tolls are to triple next spring in the city", quote: "tolls to triple" }), false);
+});
+
+test("a claim picked from words a line puts to a named person is written as that person's words", () => {
+  const names = ["Mara Velloso", "Lamp Times"];
+  const claims = [
+    // The picker dropped the person and wrote the words as a fact
+    { id: "V1", claim: "Not only farmers joined the Eastport toll protest", quote: "Not only farmers joined Eastport toll protest", transcript_line: "End the blame game. Not only farmers joined Eastport toll protest - Mara Velloso" },
+    // Already the person's words: kept
+    { id: "V2", claim: "Velloso said the toll will be scrapped", quote: "Toll will be scrapped", transcript_line: "Toll will be scrapped - Mara Velloso" },
+    // No one is quoted: kept
+    { id: "V3", claim: "The Eastport toll rose by 4,000 crore", quote: "Eastport toll rose", transcript_line: "Eastport toll rose by 4,000 crore" },
+    // The quote is not from the line: the line's own words, without the "- name" ending
+    { id: "V4", claim: "Fares will fall next year", quote: "fares fall", transcript_line: "Fares will not fall next year - Mara Velloso" },
+  ];
+  const changed = attributeQuotedClaims(claims, names);
+  assert.deepEqual(changed.map((c) => c.id), ["V1", "V4"]);
+  assert.equal(claims[0].claim, 'Mara Velloso said: "Not only farmers joined Eastport toll protest"');
+  assert.equal(claims[1].claim, "Velloso said the toll will be scrapped");
+  assert.equal(claims[2].claim, "The Eastport toll rose by 4,000 crore");
+  assert.equal(claims[3].claim, 'Mara Velloso said: "Fares will not fall next year"');
+  // A name not in the notes is not taken as a person
+  const outlet = [{ id: "V1", claim: "Floods closed the port", quote: "Floods closed the port", transcript_line: "Floods closed the port - Harbour Weekly" }];
+  assert.deepEqual(attributeQuotedClaims(outlet, names), []);
 });

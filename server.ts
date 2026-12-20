@@ -206,7 +206,7 @@ import {
   type LensMatch,
   type ReverseImageResult,
 } from "./server/reverseImage";
-import { opinionPostKeepsOpinion, postImageClaimsWanted, postTextStatesClaim } from "./server/imageNewsText";
+import { attributeQuotedClaims, opinionPostKeepsOpinion, postImageClaimsWanted, postTextStatesClaim } from "./server/imageNewsText";
 import { mediaInspectionNote, type ModelMediaInput } from "./server/mediaInspection";
 import { IMAGE_TEXT_LINE_MAX_CHARS, IMAGE_TEXT_MAX_LINES, imageLinePlace, imageTextForModel, factCheckerDomain, labelFactCheckCard, linkFactCheckCardSources, readImageTextLines, withWhoSaysWhat } from "./server/imageText";
 
@@ -7631,6 +7631,10 @@ async function verifyClaimCascade(
     const textNotes = await visualNotesForPost("post_image_text", videoFramesReady, postImageWork);
     postImageSpeech = await claimsInImageText(textNotes);
     postImageSpeech.news_post_image = { signs: postImageSigns };
+    // Words the image puts to a named person stay that person's words (see attributeQuotedClaims)
+    for (const c of attributeQuotedClaims(postImageSpeech.claims, visualNotes?.names ?? [])) {
+      console.log(`[Image] ${c.id}: the line puts these words to ${c.person}, so the claim is written as theirs: "${c.after}" (picked as "${clipText(c.before, 120)}").`);
+    }
     // A claim the post's own text already states is checked as the post's claim, not twice
     const postText = unfurled.verbatimContent ?? "";
     const stated = postImageSpeech.claims.filter((c) => postTextStatesClaim(postText, c));
