@@ -2014,6 +2014,33 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
 // The longest question the server takes, in characters
 const QUESTION_MAX_CHARS = 300;
 
+/** The statements of an answer, each with the quote from its source under it */
+function AskStatements({ statements, citations }: { statements: KnowMoreAskAnswer["statements"]; citations: NonNullable<VerificationResult["citations"]> }) {
+  if (statements.length === 0) return null;
+  return (
+    <ul className="space-y-2">
+      {statements.map((st, i) => (
+        <li key={i} className="flex items-start gap-2.5">
+          <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
+          <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
+            {/* A statement that only repeats its quote shows the quote alone, once */}
+            {st.quote_only ? (
+              <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
+            ) : (
+              <>
+                <CitedText text={st.text} citations={citations} />
+                <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
+                  <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
+                </span>
+              </>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * "Ask about this claim": a box under the background points for follow-up questions, answered by
  * the server from this check's numbered sources (POST /api/know-more/ask). The questions and
@@ -2052,29 +2079,14 @@ function AskAboutClaim({ resultId, citations }: { resultId: string; citations: N
           {asked.map((qa, idx) => (
             <li key={idx} className="space-y-1.5 text-xs sm:text-sm">
               <p className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">{qa.question}</p>
-              {qa.answer.statements.length > 0 ? (
-                <ul className="space-y-2">
-                  {qa.answer.statements.map((st, i) => (
-                    <li key={i} className="flex items-start gap-2.5">
-                      <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
-                      <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                        {/* A statement that only repeats its quote shows the quote alone, once */}
-                        {st.quote_only ? (
-                          <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
-                        ) : (
-                          <>
-                            <CitedText text={st.text} citations={citations} />
-                            <span className="block mt-1 text-[11px] sm:text-xs leading-relaxed text-[#7D756D] dark:text-neutral-400">
-                              <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">{qa.answer.text}</p>
+              {/* The server's text: the sources don't answer it (directly), or the question is refused */}
+              {qa.answer.text && <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">{qa.answer.text}</p>}
+              <AskStatements statements={qa.answer.statements.filter((st) => st.fit === "direct")} citations={citations} />
+              {qa.answer.statements.some((st) => st.fit === "related") && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[11px] font-medium text-[#7D756D] dark:text-neutral-400">Related, but doesn&rsquo;t answer this directly</p>
+                  <AskStatements statements={qa.answer.statements.filter((st) => st.fit === "related")} citations={citations} />
+                </div>
               )}
             </li>
           ))}

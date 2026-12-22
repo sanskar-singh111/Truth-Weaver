@@ -5967,7 +5967,7 @@ async function askKnowMore(context: KnowMoreContext, question: string): Promise<
   const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
   console.log(
     `[Know more ask] ${reply.model}: scope ${kept.scope ?? "not given"}; ` +
-      (kept.answer.refused ? `refused as ${kept.answer.refused.replace(/_/g, " ")}.` : `${kept.answer.statements.length} of ${kept.offered} statement(s) kept${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`)
+      (kept.answer.refused ? `refused as ${kept.answer.refused.replace(/_/g, " ")}.` : `${kept.answer.statements.length} of ${kept.offered} statement(s) kept, ${kept.answer.statements.filter((s) => s.fit === "direct").length} of them direct${dropped.length > 0 ? ` (dropped: ${dropped.join(", ")})` : ""}.`)
   );
   for (const d of kept.drops) {
     console.log(

@@ -101,8 +101,9 @@ changes the verdict.
   quote ([`server/knowMore.ts`](server/knowMore.ts)).
 - **Ask about this claim.** Under the loaded points, a box takes a question of up to 300
   characters (`POST /api/know-more/ask`). The answer is 1 to 4 statements, each with a source
-  number and a quote, checked the same way. If none holds up, the answer says the sources don't
-  answer the question. A question off the claim's topic, or one asking to change the verdict, is
+  number and a quote, checked the same way. The model marks each one as answering the question
+  or only related to it; related ones are shown apart, and with no direct one the answer says so
+  first. If none holds up, the answer says the sources don't answer the question. A question off the claim's topic, or one asking to change the verdict, is
   refused. Each check takes up to 5 questions ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
 
 Both have per-IP limits ([`server/rateLimit.ts`](server/rateLimit.ts)). The evaluation below

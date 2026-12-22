@@ -1,4 +1,4 @@
-import { KnowMoreAskAnswer, KnowMorePoint, VerificationResult } from "../types/verification";
+import { KnowMoreAskAnswer, KnowMoreAskStatement, KnowMorePoint, VerificationResult } from "../types/verification";
 
 // Saved results live under a versioned key. Results saved by earlier builds (under
 // "truth_weaver_history") contain server-invented defaults and are deliberately not loaded.
@@ -141,9 +141,9 @@ export async function askAboutClaim(resultId: string, question: string): Promise
     return { error, noMore: response.status === 410 || body?.limit === "per_check" };
   }
   if (!Array.isArray(body?.statements)) return { error: failed };
-  const statements = body.statements.filter(
-    (p: any): p is KnowMorePoint => typeof p?.text === "string" && p.text.trim() !== "" && typeof p?.source === "number" && typeof p?.quote === "string"
-  );
+  const statements: KnowMoreAskStatement[] = body.statements
+    .filter((p: any): p is KnowMorePoint => typeof p?.text === "string" && p.text.trim() !== "" && typeof p?.source === "number" && typeof p?.quote === "string")
+    .map((p: any) => ({ ...p, fit: p.fit === "direct" ? "direct" : "related" }));
   const text = typeof body.answer === "string" && body.answer.trim() !== "" ? body.answer : null;
   if (statements.length === 0 && text === null) return { error: failed };
   const refused = body.refused === "off_topic" || body.refused === "verdict_change" || body.refused === "instructions" ? body.refused : null;

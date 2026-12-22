@@ -478,12 +478,17 @@ export interface KnowMorePoint {
   quote_only?: boolean;
 }
 
+// A statement of an answer: whether it answers the question or is only about the same matter
+export interface KnowMoreAskStatement extends KnowMorePoint {
+  fit: "direct" | "related";
+}
+
 // The answer to a follow-up question about a check (POST /api/know-more/ask): its statements, each
-// like a "Know more" point, or none and a text saying why (the sources don't answer it, or the
-// question was refused)
+// like a "Know more" point, and a text shown before them (the sources don't answer it directly) or
+// in place of them (they don't answer it at all, or the question was refused)
 export interface KnowMoreAskAnswer {
   text: string | null;
-  statements: KnowMorePoint[];
+  statements: KnowMoreAskStatement[];
   refused: "off_topic" | "verdict_change" | "instructions" | null;
   // How many more questions this check allows, when the server said
   questions_left: number | null;

@@ -6,6 +6,7 @@ import {
   KNOW_MORE_ASK_MAX_CHARS,
   KNOW_MORE_ASK_MAX_STATEMENTS,
   KNOW_MORE_ASK_NOT_ANSWERED,
+  KNOW_MORE_ASK_NOT_DIRECT,
   KNOW_MORE_ASK_PROMPT,
   KNOW_MORE_ASK_QUOTE_MAX_WORDS,
   KNOW_MORE_ASK_SCHEMA,
@@ -30,7 +31,7 @@ const sources = Object.keys(SOURCES).map(Number);
 const sourceTexts = (n: number) => (SOURCES[n] ? [SOURCES[n]] : []);
 // The model's reply as an answered one, with these statements
 const ask = (raw: unknown, scope: string = "answered") => askAnswer({ scope, statements: raw }, sources, sourceTexts);
-const statement = (text: string, source: number, quote: string) => ({ statement: text, source, quote });
+const statement = (text: string, source: number, quote: string, fit: unknown = "direct") => ({ statement: text, source, quote, fit });
 
 test("cleanQuestion trims a question, folds its spaces and control characters, and refuses empty or long ones", () => {
   assert.equal(cleanQuestion("  When did the\n bridge   open? "), "When did the bridge open?");
@@ -203,7 +204,7 @@ test("the prompt and schema ask for statements with a source number and a quote"
   assert.deepEqual(KNOW_MORE_ASK_SCHEMA.required, ["scope", "statements"]);
   assert.deepEqual(KNOW_MORE_ASK_SCHEMA.properties.scope.enum, ["answered", "not_in_sources", "off_topic"]);
   const items = (KNOW_MORE_ASK_SCHEMA.properties.statements as any).items;
-  assert.deepEqual(items.required, ["statement", "source", "quote"]);
+  assert.deepEqual(items.required, ["statement", "source", "quote", "fit"]);
   assert.equal(KNOW_MORE_ASK_SCHEMA.properties.statements.maxItems, KNOW_MORE_ASK_MAX_STATEMENTS);
 });
 
@@ -309,4 +310,52 @@ test("an answer's quote is cut at 60 words, a background point's still at 40", (
 
 test("the prompt asks for quotes of at most 60 words", () => {
   assert.match(KNOW_MORE_ASK_PROMPT, /at most 60 words copied word for word/);
+});
+
+const OPENED = ["The bridge opened in March 2019.", 1, "opened on 12 March 2019 after four years of work"] as const;
+const CLOSED = ["Officials closed the bridge in October 2025.", 2, "Officials closed the bridge for repairs in October 2025"] as const;
+const CROSSED = ["Some 4,200 vehicles crossed it each day.", 2, "Some 4,200 vehicles crossed it each day."] as const;
+
+test("statements that answer the question come first, the related ones after them, each with its mark", () => {
+  const r = ask([statement(...OPENED, "related"), statement(...CLOSED, "direct"), statement(...CROSSED, "related")]);
+  assert.equal(r.answer.text, null);
+  assert.deepEqual(r.answer.statements.map((s) => [s.fit, s.source]), [["direct", 2], ["related", 1], ["related", 2]]);
+  assert.match(r.answer.statements[0].text, /closed the bridge/);
+});
+
+test("with only related statements, the answer first says the sources don't answer the question directly", () => {
+  const r = ask([statement(...OPENED, "related"), statement(...CROSSED, "related")]);
+  assert.equal(r.answer.text, KNOW_MORE_ASK_NOT_DIRECT);
+  assert.equal(r.answer.statements.length, 2);
+  assert.equal(r.answer.refused, null);
+});
+
+test("a statement with no mark, or in an answer the model says the sources don't give, is only related", () => {
+  for (const fit of [undefined, null, "yes", "DIRECT"]) assert.equal(ask([{ ...statement(...OPENED), fit }]).answer.statements[0].fit, "related");
+  const r = ask([statement(...OPENED, "direct")], "not_in_sources");
+  assert.equal(r.answer.statements[0].fit, "related");
+  assert.equal(r.answer.text, KNOW_MORE_ASK_NOT_DIRECT);
+});
+
+test("each kept statement keeps its own mark when others around it are dropped", () => {
+  const r = ask([
+    // Dropped: a rating word, then a number that is not in the quote
+    statement("The bridge is genuine.", 1, "The harbour bridge in Eastvale opened on 12 March 2019", "direct"),
+    statement(...OPENED, "related"),
+    statement("About 5,000 vehicles crossed it each day.", 2, "Some 4,200 vehicles crossed it each day.", "related"),
+    statement(...CLOSED, "direct"),
+  ]);
+  assert.deepEqual(r.answer.statements.map((s) => [s.fit, s.source]), [["direct", 2], ["related", 1]]);
+  // A direct statement that fails its checks leaves only related ones
+  const left = ask([statement("The bridge opened in April 2019.", 1, "opened on 12 March 2019 after four years of work", "direct"), statement(...CLOSED, "related")]);
+  assert.equal(left.answer.text, KNOW_MORE_ASK_NOT_DIRECT);
+  assert.deepEqual(left.answer.statements.map((s) => s.fit), ["related"]);
+});
+
+test("the prompt and schema ask for each statement's fit", () => {
+  assert.match(KNOW_MORE_ASK_PROMPT, /"fit":"direct"\|"related"/);
+  assert.match(KNOW_MORE_ASK_PROMPT, /When unsure, "related"/);
+  const item = KNOW_MORE_ASK_SCHEMA.properties.statements.items;
+  assert.deepEqual(item.properties.fit.enum, ["direct", "related"]);
+  assert.ok(item.required.includes("fit"));
 });
