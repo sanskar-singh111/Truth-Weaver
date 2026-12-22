@@ -5943,6 +5943,9 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
   for (const c of kept.corrections) {
     console.log(`[Know more] Point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
   }
+  for (const r of kept.repairs) {
+    console.log(`[Know more] Point ${r.index + 1}'s quote repaired from [${r.source}]: model "${r.model.replace(/\s+/g, " ")}" | source "${r.sentence.replace(/\s+/g, " ")}"`);
+  }
   return { points: withoutRepeatedQuotes(kept.points ?? []), model: answer.model };
 }
 
@@ -6007,6 +6010,9 @@ async function askKnowMore(
   }
   for (const c of kept.corrections) {
     console.log(`[Know more ask] Statement ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
+  }
+  for (const r of kept.repairs) {
+    console.log(`[Know more ask] Statement ${r.index + 1}'s quote repaired from [${r.source}]: model "${r.model.replace(/\s+/g, " ")}" | source "${r.sentence.replace(/\s+/g, " ")}"`);
   }
   return { answer: kept.answer, model: reply.model, searchedAs };
 }

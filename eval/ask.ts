@@ -159,6 +159,8 @@ async function askItem(id: string, questions: string[], cases: AskCase[] | null)
       answer: body?.answer ?? null,
       refused: body?.refused ?? null,
       searched_as: body?.searched_as ?? null,
+      // Quotes the model miscopied, with the source's sentence shown instead (server/quoteRepair.ts)
+      repairs: checked.filter((s: any) => typeof s.repaired_from === "string").map((s: any) => ({ source: s.source, model: s.repaired_from, sentence: s.quote })),
       statements: checked,
     });
   }

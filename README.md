@@ -96,8 +96,11 @@ changes the verdict.
 - **Know more.** A report whose answer cites sources shows a "Load background points" button.
   The server keeps the check's claim and numbered sources in memory for an hour. One
   gemini-3.5-flash-lite call (`POST /api/know-more`, no backup model) returns 3 to 5 points of
-  background, each with a word-for-word quote from one source. A point is dropped when its quote
-  is not in that source, or when a number, date or capitalised name in the point is not in its
+  background, each with a word-for-word quote from one source. A quote of 8 or more words that is
+  one or two words off a sentence of its source is replaced by that sentence, unless a differing
+  word is a number, a name, a date or one like "not"
+  ([`server/quoteRepair.ts`](server/quoteRepair.ts)). A point is dropped when its quote
+  is still not in that source, or when a number, date or capitalised name in the point is not in its
   quote ([`server/knowMore.ts`](server/knowMore.ts)).
 - **Ask about this claim.** Under the loaded points, a box takes a question of up to 300
   characters (`POST /api/know-more/ask`). Only then, the server reads the pages of up to 3 of the

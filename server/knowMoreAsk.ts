@@ -27,7 +27,7 @@
 // verdictWordsMissing).
 
 import { quoteForm } from "./backupCheck";
-import { knowMorePoints, withoutRepeatedQuotes, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint } from "./knowMore";
+import { knowMorePoints, withoutRepeatedQuotes, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint, type QuoteRepair } from "./knowMore";
 
 // The longest question taken, in characters
 export const KNOW_MORE_ASK_MAX_CHARS = 300;
@@ -202,7 +202,8 @@ export const refusedAnswer = (why: KnowMoreRefusal): KnowMoreAnswer => ({ text: 
  * ("verdict_word_not_in_quote"). With none kept, the answer's text is KNOW_MORE_ASK_NOT_ANSWERED;
  * with only related ones, KNOW_MORE_ASK_NOT_DIRECT. To a "why" question, a statement whose quote
  * gives no reason is related, whatever the model marked (see lacksReason). Statements that would
- * show the same quote alone are shown once (see withoutRepeatedQuotes).
+ * show the same quote alone are shown once (see withoutRepeatedQuotes). A repaired quote (see
+ * server/quoteRepair.ts) is judged by the source's sentence, not by the model's version of it.
  */
 export function askAnswer(
   reply: unknown,
@@ -216,11 +217,12 @@ export function askAnswer(
   dropped: Partial<Record<AskDrop, number>>;
   drops: AskDropped[];
   corrections: Array<{ index: number; from: number[]; to: number }>;
+  repairs: QuoteRepair[];
 } {
   const r = reply && typeof reply === "object" && !Array.isArray(reply) ? (reply as Record<string, unknown>) : {};
   const scope = typeof r.scope === "string" ? r.scope : null;
   const raw = Array.isArray(r.statements) ? r.statements : [];
-  if (scope === "off_topic") return { answer: refusedAnswer("off_topic"), scope, offered: raw.length, dropped: {}, drops: [], corrections: [] };
+  if (scope === "off_topic") return { answer: refusedAnswer("off_topic"), scope, offered: raw.length, dropped: {}, drops: [], corrections: [], repairs: [] };
   const dropped: Partial<Record<AskDrop, number>> = {};
   const drops: AskDropped[] = [];
   // A statement is written as { statement, source, quote }: the points' checks read { point, source, quote }
@@ -252,14 +254,22 @@ export function askAnswer(
   );
   for (const [why, n] of Object.entries(kept.dropped)) dropped[why as AskDrop] = (dropped[why as AskDrop] ?? 0) + (n ?? 0);
   drops.push(...kept.drops.map((d) => ({ ...d, index: items[d.index].index })));
-  drops.sort((a, b) => a.index - b.index);
   // The kept points are the items that were not dropped, in order: each takes its item's mark back
   const droppedItems = new Set(kept.drops.map((d) => d.index));
   const keptItems = items.filter((_item, i) => !droppedItems.has(i));
-  const marked = (kept.points ?? []).map((point, i): AskStatement => {
-    const fit = (raw[keptItems[i].index] as Record<string, unknown>).fit;
-    return { ...point, fit: fit === "direct" && scope !== "not_in_sources" && !lacksReason(question, point.quote) ? "direct" : "related" };
+  const marked = (kept.points ?? []).flatMap((point, i): AskStatement[] => {
+    const { index } = keptItems[i];
+    // The checks above read the model's version of a repaired quote, so its sentence is read too
+    const missing = point.repaired_from === undefined ? [] : verdictWordsMissing(point.text, point.quote);
+    if (missing.length > 0) {
+      dropped.verdict_word_not_in_quote = (dropped.verdict_word_not_in_quote ?? 0) + 1;
+      drops.push({ index, why: "verdict_word_not_in_quote", point: point.text, detail: `${missing.join(", ")} not in the repaired quote`, quote: point.quote });
+      return [];
+    }
+    const fit = (raw[index] as Record<string, unknown>).fit;
+    return [{ ...point, fit: fit === "direct" && scope !== "not_in_sources" && !lacksReason(question, point.quote) ? "direct" : "related" }];
   });
+  drops.sort((a, b) => a.index - b.index);
   const direct = marked.filter((s) => s.fit === "direct");
   const statements = withoutRepeatedQuotes([...direct, ...marked.filter((s) => s.fit === "related")]).slice(0, KNOW_MORE_ASK_MAX_STATEMENTS);
   const text = statements.length === 0 ? KNOW_MORE_ASK_NOT_ANSWERED : direct.length === 0 ? KNOW_MORE_ASK_NOT_DIRECT : null;
@@ -270,6 +280,7 @@ export function askAnswer(
     dropped,
     drops,
     corrections: kept.corrections.map((c) => ({ ...c, index: items[c.index].index })),
+    repairs: kept.repairs.map((r) => ({ ...r, index: items[r.index].index })),
   };
 }
 

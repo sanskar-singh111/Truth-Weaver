@@ -10,7 +10,9 @@
 //      are (see quoteInSource in server/backupCheck.ts: the same normalisation, and a quote
 //      shortened with "..." checked piece by piece). A quote that is not in the source the point
 //      cites but is word for word in another numbered source counts under that source's number
-//      (see quoteSourceOf), and the correction is reported;
+//      (see quoteSourceOf), and the correction is reported. A quote of 8 words or more that is a
+//      word or two off one sentence of its source becomes that sentence (see
+//      server/quoteRepair.ts), and the repair is reported;
 //   3. every number, year and month name in the point is in its quote (see missingFromQuote), and
 //      so is every capitalised word, which is how names and places are written (see
 //      namesMissingFromQuote).
@@ -19,6 +21,7 @@
 
 import crypto from "crypto";
 import { capQuote, quoteForm, quoteSourceOf } from "./backupCheck";
+import { repairQuote } from "./quoteRepair";
 import { stemPattern } from "./relevance";
 
 export const KNOW_MORE_MAX = 5;
@@ -35,13 +38,16 @@ export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" 
 /**
  * A kept point: its text, which ends with the number of the source its quote is in, and that
  * quote. `quote_only` is true when the report shows the quote alone (see showsQuoteOnly): the
- * point adds a word that is not in its quote, or it only repeats its quote.
+ * point adds a word that is not in its quote, or it only repeats its quote. `repaired_from` is
+ * the model's version of a quote that was repaired: `quote` is then the source's own sentence,
+ * always shown alone, since the point was written from the miscopied one.
  */
 export interface KnowMorePoint {
   text: string;
   source: number;
   quote: string;
   quote_only: boolean;
+  repaired_from?: string;
 }
 
 // A point whose words are at least this share in its quote only repeats it (see showsQuoteOnly)
@@ -299,22 +305,40 @@ export function checkKnowMorePoint(
   const cited = citedIn(text);
   if (cited.length === 0) return { why: "no_citation", detail: null };
   if (typeof quote !== "string" || !quote.trim()) return { why: "no_quote", detail: null };
-  const found = quoteSourceOf(quote, cited, sources, sourceTexts);
+  let found = quoteSourceOf(quote, cited, sources, sourceTexts);
+  let repaired: string | null = null;
+  // Not word for word anywhere: a near miss of a sentence in a source the point cites is repaired
+  for (const n of found === null ? cited.filter((c) => sources.includes(c)) : []) {
+    repaired = repairQuote(quote, sourceTexts(n));
+    if (repaired !== null) {
+      found = n;
+      break;
+    }
+  }
   if (found === null) return { why: "quote_not_in_source", detail: `not word for word in [${cited.join("][")}] or another source` };
-  const shown = capQuote(quote, quoteMaxWords);
+  const shown = capQuote(repaired ?? quote, quoteMaxWords);
   const missing = missingFromQuote(text, shown);
   if (missing.length > 0) return { why: "number_not_in_quote", detail: `${missing.join(", ")} not in the quote from [${found}]` };
   const names = namesMissingFromQuote(text, shown, lowerCaseWords(sources.flatMap(sourceTexts)));
   if (names.length > 0) return { why: "name_not_in_quote", detail: `${names.join(", ")} not in the quote from [${found}]` };
   // A complete sentence with no final punctuation gets a full stop
   const kept = withSource(ending === "no_stop" ? `${text.replace(CITATION, " ").replace(/\s+/g, " ").trim()}.` : text, found);
-  return { kept: { text: kept, source: found, quote: shown, quote_only: showsQuoteOnly(kept, shown, question) }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
+  const checkedPoint = { text: kept, source: found, quote: shown, quote_only: repaired !== null || showsQuoteOnly(kept, shown, question) };
+  return { kept: repaired === null ? checkedPoint : { ...checkedPoint, repaired_from: quote.trim() }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
+}
+
+/** A repaired quote, for the server log: the model's version and the source's sentence shown for it */
+export interface QuoteRepair {
+  index: number;
+  source: number;
+  model: string;
+  sentence: string;
 }
 
 /**
  * The points kept from the model's "know_more" (at most KNOW_MORE_MAX, in its order), how many were
- * dropped for each reason, each dropped point with why, and the points whose source number was
- * corrected. `points` is null when none is kept, so the report hides the section. Each quote is cut
+ * dropped for each reason, each dropped point with why, the points whose source number was
+ * corrected, and the kept points whose quote was repaired. `points` is null when none is kept, so the report hides the section. Each quote is cut
  * to its first `quoteMaxWords` words. `question` is the reader's, for the statements that answer one.
  */
 export function knowMorePoints(
@@ -328,7 +352,9 @@ export function knowMorePoints(
   dropped: Partial<Record<KnowMoreDrop, number>>;
   drops: KnowMoreDropped[];
   corrections: Array<{ index: number; from: number[]; to: number }>;
+  repairs: QuoteRepair[];
 } {
+  const repairs: QuoteRepair[] = [];
   const dropped: Partial<Record<KnowMoreDrop, number>> = {};
   const drops: KnowMoreDropped[] = [];
   const corrections: Array<{ index: number; from: number[]; to: number }> = [];
@@ -349,9 +375,11 @@ export function knowMorePoints(
       return;
     }
     if (checked.corrected) corrections.push({ index, ...checked.corrected });
-    if (kept.length < KNOW_MORE_MAX) kept.push(checked.kept);
+    if (kept.length >= KNOW_MORE_MAX) return;
+    kept.push(checked.kept);
+    if (checked.kept.repaired_from !== undefined) repairs.push({ index, source: checked.kept.source, model: checked.kept.repaired_from, sentence: checked.kept.quote });
   });
-  return { points: kept.length > 0 ? kept : null, dropped, drops, corrections };
+  return { points: kept.length > 0 ? kept : null, dropped, drops, corrections, repairs };
 }
 
 // How long a check's claim and sources are kept for Know more, and how many checks at most
