@@ -105,8 +105,10 @@ function isBlockedV6(address: string): boolean {
   if (allZero(0, 12)) return true; // ::, ::1 and the deprecated IPv4-compatible block
   // ::ffff:0:a.b.c.d (IPv4-translated)
   if (allZero(0, 8) && b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0) return isBlockedV4(embeddedV4(12));
-  // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64): judged by the IPv4 address they carry
-  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) return isBlockedV4(embeddedV4(12));
+  // 64:ff9b::/96 (NAT64): judged by the IPv4 address it carries. The rest of 64:ff9b::/32, with
+  // 64:ff9b:1::/48 for a network's own NAT64 (RFC 8215), is not public and can carry the IPv4
+  // address in other places; refused outright
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) return !allZero(4, 12) || isBlockedV4(embeddedV4(12));
   // 2002::/16 (6to4): the IPv4 address is in bytes 2 to 5
   if (b[0] === 0x20 && b[1] === 0x02) return isBlockedV4(embeddedV4(2));
   // 2001::/32 (Teredo) hides its IPv4 address; refused outright

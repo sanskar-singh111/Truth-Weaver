@@ -39,6 +39,8 @@ test("refuses IPv6 loopback, unspecified, link-local, unique-local, multicast an
     "::127.0.0.1", "::ffff:0:127.0.0.1",
     // NAT64 and 6to4 carrying a refused IPv4 address
     "64:ff9b::a9fe:a9fe", "64:ff9b::127.0.0.1", "2002:7f00:1::1", "2002:a9fe:a9fe::",
+    // A network's own NAT64 range, wherever it carries the IPv4 address, even next to a public one
+    "64:ff9b:1::7f00:1", "64:ff9b:1:7f00:0:100:808:808", "64:ff9b:1::808:808",
     // Teredo and documentation
     "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1",
   ]) {
