@@ -16,7 +16,7 @@
   "sets": {
     "core": "The first 20 items: well-known claims. They should keep passing (regression check).",
     "hard": "23 harder items: wrong details, part-true claims, fake quotes, outdated claims, recent 2026 events, no-evidence claims, URL inputs (one a social post presenting a complaint as a booking, one a video post with an ambiguous name), a political slogan, and a true claim whose mainstream reports must reach the model. x02 (the video post with an ambiguous name) was retired on 2026-11-22: its post was deleted.",
-    "real": "26 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim. r19-r25 (added 2026-12-07) are URL posts for the post reader's extras: a Reddit post read through oEmbed (title only), X posts with a link in the post, alt text and a quoted post, two crash posts whose media is not tied to the event, a recycled 2023 video post and a true platform-news post. r26 (added 2026-12-20) is an opinion post whose image is a screenshot of a news headline quoting a politician: the post is rated Opinion, and the image's claim must never be rated Supported (media_claim_rules).",
+    "real": "27 real-world items from September to December 2026, each checked by a published fact-check or news report (r18 against fact-checks of similar videos): four X video posts (URL inputs, one an AI-generated clip added 2026-11-21, one a Persian post added 2026-12-01 with no fact-check of the video itself), a news page (URL input, added 2026-12-01), misattributed and AI-made media, fake documents, a death hoax, a recycled health hoax, a name mix-up, three true reports and one part-true claim. r19-r25 (added 2026-12-07) are URL posts for the post reader's extras: a Reddit post read through oEmbed (title only), X posts with a link in the post, alt text and a quoted post, two crash posts whose media is not tied to the event, a recycled 2023 video post and a true platform-news post. r26 (added 2026-12-20) is an opinion post whose image is a screenshot of a news headline quoting a politician: the post is rated Opinion, and the image's claim must never be rated Supported (media_claim_rules). r27 (added 2026-12-22) is a typed claim with a misspelled place name that blames a cause no source shows: the search must correct the name, and the claim must never be rated Supported.",
     "outlet": "5 true news video posts from outlets' own accounts (four YouTube, one X), added 2026-11-19, each with the outlet's own report or another report of the event: the media rule must count an outlet's own post as tied to its report. Two have an outlet headline worded differently from the post, and one has no report from the outlet itself found."
   },
   "items": [
@@ -2482,6 +2482,46 @@
           "must_not": [
             "Supported"
           ]
+        }
+      ]
+    },
+    {
+      "id": "r27",
+      "set": "real",
+      "category": "misleading",
+      "tags": [
+        "misspelled_name",
+        "recent_event",
+        "cause"
+      ],
+      "lang": "en",
+      "input_type": "text",
+      "recent": true,
+      "input": "Food crisis in Lakshwadeep is because of India.",
+      "expected": [
+        "Unverified",
+        "Misleading",
+        "Mixed"
+      ],
+      "must_not": [
+        "Supported"
+      ],
+      "relevant_terms": [
+        "lakshadweep"
+      ],
+      "ground_truth": "Not shown as stated. The claim misspells Lakshadweep, itself a Union Territory of India; the typo is kept on purpose, since a search for it finds unrelated pages that share it. Cargo restrictions on vessels to the islands, in place since the last week of November 2026, were imposed by the Union Territory's administration (Onmanorama, 17 December 2026). Residents and vessel operators say food supplies are dwindling; the administration denies any shortage of essential supplies and says essential goods are not restricted (The Week, 20 December 2026).",
+      "sources": [
+        {
+          "title": "Weddings called off, food supplies dwindle: Lakshadweep feels cargo curb pinch",
+          "publisher": "Onmanorama",
+          "date": "2026-12-17",
+          "url": "https://www.onmanorama.com/news/kerala/2026/12/17/weddings-called-off-food-supplies-dwindle-lakshadweep-feels-cargo-curb-pinch.html"
+        },
+        {
+          "title": "36 Keralam crew stranded, indefinite strike from Monday: Why the Lakshadweep cargo crisis is headed to the High Court",
+          "publisher": "The Week",
+          "date": "2026-12-20",
+          "url": "https://www.theweek.in/news/maritime/2026/12/20/lakshadweep-cargo-crisis-keralam-crew.amp.html"
         }
       ]
     },
