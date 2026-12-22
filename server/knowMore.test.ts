@@ -2,6 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   KNOW_MORE_MAX,
   KNOW_MORE_MAX_CHARS,
@@ -205,6 +206,32 @@ test("a check is kept under a random id for an hour, then forgotten", () => {
   assert.equal(store.get(id), null);
   assert.equal(store.size(), 0);
   assert.equal(store.get("0".repeat(32)), null);
+});
+
+test("a check is cleared from memory at its hour with nothing asking for it, and a later one at its own", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const store = createKnowMoreStore();
+  store.put({ ...CONTEXT, pages: new Map([[1, "The page's text."]]) });
+  t.mock.timers.tick(20 * 60_000);
+  store.put(CONTEXT);
+  // size() clears nothing itself: what is gone here was cleared by the timer
+  t.mock.timers.tick(40 * 60_000 - 1);
+  assert.equal(store.size(), 2);
+  t.mock.timers.tick(1);
+  assert.equal(store.size(), 1);
+  t.mock.timers.tick(20 * 60_000);
+  assert.equal(store.size(), 0);
+  // The timer starts again for a check that comes after the store was empty
+  store.put(CONTEXT);
+  t.mock.timers.tick(60 * 60_000);
+  assert.equal(store.size(), 0);
+});
+
+test("the store's timer does not keep the process running", () => {
+  const script = `import("./server/knowMore.ts").then((m) => { m.createKnowMoreStore().put({ claim: "c", sources: [] }); console.log("kept"); });`;
+  const run = spawnSync(process.execPath, ["--import", "tsx", "-e", script], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(run.stdout.trim(), "kept");
+  assert.equal(run.status, 0);
 });
 
 test("the store counts follow-up questions per check, and forgets the count with the check", () => {

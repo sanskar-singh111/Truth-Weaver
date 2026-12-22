@@ -330,7 +330,9 @@ export interface KnowMoreContext {
 
 /**
  * The checks kept for Know more, in memory only: each under a random id for KNOW_MORE_TTL_MS
- * after it is put in, then forgotten. With more than `max`, the oldest goes first.
+ * after it is put in, then forgotten. With more than `max`, the oldest goes first. A timer set for
+ * the oldest check's hour clears it even when nothing else asks for the store; it never keeps the
+ * process running.
  */
 export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: () => number } = {}) {
   const ttlMs = opts.ttlMs ?? KNOW_MORE_TTL_MS;
@@ -342,6 +344,18 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
     const t = now();
     for (const [id, entry] of kept) if (t - entry.at >= ttlMs) kept.delete(id);
   };
+  // One timer at most, for the check that expires first: checks are held in the order they came
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clearWhenExpired = () => {
+    const oldest = kept.values().next().value;
+    if (timer !== null || !oldest) return;
+    timer = setTimeout(() => {
+      timer = null;
+      sweep();
+      clearWhenExpired();
+    }, Math.max(1, oldest.at + ttlMs - now()));
+    timer.unref?.();
+  };
   return {
     /** Keeps a check's claim and sources, and returns the id they are kept under */
     put(context: KnowMoreContext): string {
@@ -349,6 +363,7 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
       const id = crypto.randomBytes(16).toString("hex");
       kept.set(id, { at: now(), context, questions: 0, pending: 0 });
       while (kept.size > max) kept.delete(kept.keys().next().value as string);
+      clearWhenExpired();
       return id;
     },
     /** The claim and sources kept under an id, or null when none are (never kept, or expired) */
@@ -383,8 +398,8 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
       entry.pending = Math.max(0, entry.pending - 1);
       if (counts) entry.questions++;
     },
+    /** How many checks are in memory now. It clears nothing itself, so it shows what the timer did. */
     size(): number {
-      sweep();
       return kept.size;
     },
   };
