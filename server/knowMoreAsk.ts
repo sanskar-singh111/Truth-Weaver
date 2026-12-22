@@ -1,7 +1,8 @@
 // "Know more" follow-up questions: a reader asks a question about a checked claim (POST
 // /api/know-more/ask) and gets an answer written only from that check's numbered sources, the same
 // ones kept in memory for the background points (see server/knowMore.ts). One Gemini call per
-// question, never a backup tier.
+// question, never a backup tier, and a short one before it when the question is in another language
+// than the sources (see server/askTranslate.ts).
 //
 // Gemini answers with up to KNOW_MORE_ASK_MAX_STATEMENTS short statements, each with the number of
 // the source it comes from and a quote from that source (see KNOW_MORE_ASK_PROMPT and

@@ -43,7 +43,8 @@ const PROVIDERS: Provider[] = [
       </>,
       <>
         When you ask a question about a check (&ldquo;Ask about this claim&rdquo;): your question, with the
-        check&apos;s claim and the texts of its numbered sources. No files.
+        check&apos;s claim and the texts of its numbered sources. A question in another language than the sources is
+        sent once more before that, with the sources&apos; titles, to be translated. No files.
       </>,
     ],
     policy: GOOGLE_PRIVACY,
@@ -339,7 +340,8 @@ export default function PrivacyPolicy() {
             <span className={strong}>Questions about a check:</span> a question you ask under &ldquo;Ask about this
             claim&rdquo; is sent to Google Gemini with that check&apos;s claim and source texts, to be answered from those
             sources. To answer it, the server may fetch the full pages of up to three of the check&apos;s sources and
-            send Gemini the parts that match your question. The question is not stored: the server does not keep it in memory or write it to its log. Your questions and
+            send Gemini the parts that match your question. A question in another language than the sources is first translated
+            by Gemini, and the report shows the translation. Neither is stored: the server does not keep them in memory or write them to its log. Your questions and
             their answers stay in the page until you leave or reload it. While the server keeps a check, it counts how
             many questions were asked about it (not what they were), to limit them.
           </li>

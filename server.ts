@@ -61,6 +61,7 @@ import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, withoutRepeatedQuotes, type KnowMoreContext } from "./server/knowMore";
 import { askContextFor } from "./server/askPages";
+import { ASK_TRANSLATE_PROMPT, ASK_TRANSLATE_SCHEMA, questionToAnswer } from "./server/askTranslate";
 import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionCounts, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
@@ -5835,6 +5836,9 @@ const KNOW_MORE_ASK_EXPIRED = `This check's sources are no longer kept: they are
 // The Know more call's output cap and its time
 const KNOW_MORE_MAX_OUTPUT_TOKENS = 2048;
 const KNOW_MORE_CALL_TIMEOUT_MS = Math.max(GEMINI_MIN_DEADLINE_MS, envMs("KNOW_MORE_CALL_TIMEOUT_MS", 30_000));
+// The call that puts a question into the sources' language: a short answer, or none
+const ASK_TRANSLATE_TIMEOUT_MS = 8_000;
+const ASK_TRANSLATE_MAX_OUTPUT_TOKENS = 512;
 
 /**
  * One Know more Gemini call (background points or a follow-up answer): GEMINI_RELIABLE_MODEL,
@@ -5945,20 +5949,34 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
 /**
  * A follow-up question about a checked claim (see server/knowMoreAsk.ts): one Know more Gemini
  * call with the check's numbered sources, up to three of them with text from their own pages, and
- * the question. Returns the answer with the statements kept by the checks, or a refusal (model null when it was refused in code, without a call), or
- * null when Gemini gave no usable answer. The question is not logged. Nothing here reads or
- * changes the check's verdict.
+ * the question. A question in another language than the sources is first translated into theirs
+ * (see server/askTranslate.ts), when `mayTranslate`, asked right before that call, allows it: the
+ * translation is then what is answered, and is returned as `searchedAs`. Returns the answer with
+ * the statements kept by the checks, or a refusal (model null when it was refused in code, without
+ * an answering call), or null when Gemini gave no usable answer. The question is not logged.
+ * Nothing here reads or changes the check's verdict.
  */
-async function askKnowMore(context: KnowMoreContext, question: string): Promise<{ answer: KnowMoreAnswer; model: string | null } | null> {
+async function askKnowMore(
+  context: KnowMoreContext,
+  asked: string,
+  mayTranslate: () => boolean
+): Promise<{ answer: KnowMoreAnswer; model: string | null; searchedAs: string | null } | null> {
   // A question that asks to change the verdict or set aside the rules is refused without a call
-  const refusal = questionRefusal(question);
+  const refusal = questionRefusal(asked);
   if (refusal) {
     console.log(`[Know more ask] Refused without a model call: ${refusal.replace(/_/g, " ")}.`);
-    return { answer: refusedAnswer(refusal), model: null };
+    return { answer: refusedAnswer(refusal), model: null, searchedAs: null };
   }
   if (!geminiPool.hasKeys()) {
     console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
     return null;
+  }
+  const { question, searchedAs } = await questionToAnswer(asked, context, (userMessage, why) => translateQuestion(userMessage, why, mayTranslate));
+  // The refusals' patterns are English, so a translation is looked at again
+  const refusedNow = searchedAs === null ? null : questionRefusal(question);
+  if (refusedNow) {
+    console.log(`[Know more ask] Refused after its translation, without an answering call: ${refusedNow.replace(/_/g, " ")}.`);
+    return { answer: refusedAnswer(refusedNow), model: null, searchedAs };
   }
   // Up to three of the check's sources are read from their own pages for this question (see
   // server/askPages.ts); quotes are then looked for in exactly the texts the model is given
@@ -5991,7 +6009,54 @@ async function askKnowMore(context: KnowMoreContext, question: string): Promise<
   for (const c of kept.corrections) {
     console.log(`[Know more ask] Statement ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
   }
-  return { answer: kept.answer, model: reply.model };
+  return { answer: kept.answer, model: reply.model, searchedAs };
+}
+
+/**
+ * The call that translates a question (see questionToAnswer): one try at GEMINI_RELIABLE_MODEL,
+ * its parsed reply, or null when it is not made or gives nothing. A failure other than a 429 never
+ * cools the model down for the answering call that follows, which is then made with the question
+ * as asked. Neither the question nor its translation is logged.
+ */
+async function translateQuestion(userMessage: string, why: "script" | "words", allowed: () => boolean): Promise<unknown> {
+  const model = GEMINI_RELIABLE_MODEL;
+  const asIs = "the question is answered as asked";
+  const keyIdx = geminiPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "gemini", "question translator", model, i));
+  if (keyIdx === -1) {
+    console.log(`[Know more ask] Not translated: ${model} is cooling down; ${asIs}.`);
+    return null;
+  }
+  if (!allowed()) {
+    console.log(`[Know more ask] Not translated: the visitor's limit leaves no room for a second call; ${asIs}.`);
+    return null;
+  }
+  const startedAt = Date.now();
+  try {
+    const response = await timedModelCall("question translator", "gemini", model, geminiPool.keys.length, ASK_TRANSLATE_TIMEOUT_MS, (signal) =>
+      new GoogleGenAI({ apiKey: geminiPool.keys[keyIdx], httpOptions: { timeout: geminiDeadlineMs(ASK_TRANSLATE_TIMEOUT_MS) } }).models.generateContent({
+        model,
+        contents: userMessage,
+        config: {
+          systemInstruction: ASK_TRANSLATE_PROMPT,
+          temperature: 0,
+          maxOutputTokens: ASK_TRANSLATE_MAX_OUTPUT_TOKENS,
+          responseMimeType: "application/json",
+          responseJsonSchema: ASK_TRANSLATE_SCHEMA,
+          abortSignal: signal,
+        },
+      })
+    );
+    const usage: any = response.usageMetadata ?? {};
+    console.log(
+      `[Know more ask] Translation call (${why === "script" ? "another script than the sources" : "few words shared with the sources"}) | ${model} | 200 OK in ${secondsSince(startedAt)}s ` +
+        `(actual usage: ${usage.promptTokenCount ?? "?"} prompt + ${usage.candidatesTokenCount ?? "?"} output tokens).`
+    );
+    return JSON.parse(response.text || "null");
+  } catch (err: any) {
+    coolGeminiAfter429(model, keyIdx, err);
+    console.warn(`[Know more ask] The translation call failed after ${secondsSince(startedAt)}s (${err instanceof SyntaxError ? "its answer was not JSON" : describeLlmError(err, ASK_TRANSLATE_TIMEOUT_MS)}); ${asIs}.`);
+    return null;
+  }
 }
 
 function isTimeoutError(err: any): boolean {
@@ -10297,8 +10362,9 @@ async function startServer() {
   // know_more_id and the question. The question is not stored or logged. At most
   // KNOW_MORE_ASK_PER_CHECK questions per check, counting only those the model replied to (see
   // questionCounts), and a per-IP limit of its own, apart from /api/verify's and the background
-  // points', which counts every try since each may cost a model call. A question refused for the
-  // per-check limit is not counted against the IP's.
+  // points', which counts every try since each may cost a model call, and a question that is
+  // translated first twice, for its two calls (with no room left for the second, it is answered as
+  // asked). A question refused for the per-check limit is not counted against the IP's.
   const knowMoreAskRateLimiter = createRateLimiter(knowMoreAskRateLimitConfigFromEnv());
   app.post(["/know-more/ask", "/api/know-more/ask"], async (req: Request, res: Response) => {
     if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Questions about a check are not turned on on this server." });
@@ -10316,13 +10382,14 @@ async function startServer() {
     if (place === "limit") {
       return res.status(429).json({ detail: `You have asked all ${KNOW_MORE_ASK_PER_CHECK} questions this check allows.`, limit: "per_check" });
     }
-    const verdict = knowMoreAskRateLimiter.check(req.ip || req.socket.remoteAddress || "unknown");
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const verdict = knowMoreAskRateLimiter.check(ip);
     if (!verdict.allowed) {
       knowMoreStore.endQuestion(id, false);
       res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
       return res.status(429).json({ detail: verdict.message, limit: verdict.limit, retry_after_seconds: verdict.retryAfterSeconds });
     }
-    const asked = await askKnowMore(context, question).catch((err: any) => {
+    const asked = await askKnowMore(context, question, () => knowMoreAskRateLimiter.check(ip).allowed).catch((err: any) => {
       console.error("[Know more ask] Error:", err);
       return null;
     });
@@ -10331,7 +10398,7 @@ async function startServer() {
     const used = knowMoreStore.questionsAsked(id) ?? KNOW_MORE_ASK_PER_CHECK;
     console.log(`[Know more ask] ${counts ? "Counted" : `Not counted (${asked ? "refused in code" : "no model answered"})`}: ${used} of this check's ${KNOW_MORE_ASK_PER_CHECK} questions are used.`);
     if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
-    return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model, questions_left: KNOW_MORE_ASK_PER_CHECK - used });
+    return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, searched_as: asked.searchedAs, model: asked.model, questions_left: KNOW_MORE_ASK_PER_CHECK - used });
   });
 
   // Vite middleware setup. Vite is loaded in development only: the production server serves

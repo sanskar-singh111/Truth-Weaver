@@ -103,7 +103,10 @@ changes the verdict.
   characters (`POST /api/know-more/ask`). Only then, the server reads the pages of up to 3 of the
   check's sources, those sharing the most words with the question, and gives the model up to 4,000
   characters of each around the matching passages. A page that fails to load or is for subscribers
-  leaves its source with the short excerpt ([`server/askPages.ts`](server/askPages.ts)). The answer is 1 to 4 statements, each with a source
+  leaves its source with the short excerpt ([`server/askPages.ts`](server/askPages.ts)). A question
+  in another language than the sources, romanised Hindi included, is first translated into theirs
+  with one more short call, and the answer shows it as "Searched as: ..."
+  ([`server/askTranslate.ts`](server/askTranslate.ts)). The answer is 1 to 4 statements, each with a source
   number and a quote, checked the same way. The model marks each one as answering the question
   or only related to it (to a "why" question, one whose quote gives no reason is always related); related ones are shown apart, and with no direct one the answer says so
   first. If none holds up, the answer says the sources don't answer the question. A question off the claim's topic, or one asking to change the verdict, is

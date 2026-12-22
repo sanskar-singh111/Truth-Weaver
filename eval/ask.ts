@@ -143,6 +143,7 @@ for (const question of questions as string[]) {
     seconds: (Date.now() - t) / 1000,
     answer: body?.answer ?? null,
     refused: body?.refused ?? null,
+    searched_as: body?.searched_as ?? null,
     statements: await Promise.all(statements.map(async (s: any) => ({ ...s, check: await citationCheck(s) }))),
   });
 }

@@ -2079,6 +2079,8 @@ function AskAboutClaim({ resultId, citations }: { resultId: string; citations: N
           {asked.map((qa, idx) => (
             <li key={idx} className="space-y-1.5 text-xs sm:text-sm">
               <p className="font-medium text-[#2D2A26] dark:text-[#EDE8E1]">{qa.question}</p>
+              {/* The question in the sources' language, when that is what was looked for in them */}
+              {qa.answer.searched_as && <p className={note}>Searched as: {qa.answer.searched_as}</p>}
               {/* The server's text: the sources don't answer it (directly), or the question is refused */}
               {qa.answer.text && <p className="leading-relaxed text-[#5C554E] dark:text-[#D6CEC3]">{qa.answer.text}</p>}
               <AskStatements statements={qa.answer.statements.filter((st) => st.fit === "direct")} citations={citations} />

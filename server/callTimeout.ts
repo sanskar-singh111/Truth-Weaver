@@ -70,7 +70,7 @@ export function timeoutDetail(limitMs: number, elapsedMs: number): string {
 // that purpose only, for DIRECT_CALL_TIMEOUT_COOLDOWN_MS. A 429 is a quota and stays shared.
 // ------------------------------------------------------------------------------
 
-export type DirectCallPurpose = "query writer" | "verifier" | "visual notes" | "transcription";
+export type DirectCallPurpose = "query writer" | "verifier" | "visual notes" | "transcription" | "question translator";
 export const DIRECT_CALL_TIMEOUT_COOLDOWN_MS = 60_000;
 
 interface CooldownStore {

@@ -147,7 +147,8 @@ export async function askAboutClaim(resultId: string, question: string): Promise
   const text = typeof body.answer === "string" && body.answer.trim() !== "" ? body.answer : null;
   if (statements.length === 0 && text === null) return { error: failed };
   const refused = body.refused === "off_topic" || body.refused === "verdict_change" || body.refused === "instructions" ? body.refused : null;
-  return { text, statements, refused, questions_left: typeof body.questions_left === "number" ? body.questions_left : null };
+  const searched_as = typeof body.searched_as === "string" && body.searched_as.trim() !== "" ? body.searched_as : null;
+  return { text, statements, refused, searched_as, questions_left: typeof body.questions_left === "number" ? body.questions_left : null };
 }
 
 // GET /api/engine: what the server status pill and the Engine tab show

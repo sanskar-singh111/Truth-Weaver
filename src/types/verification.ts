@@ -490,6 +490,8 @@ export interface KnowMoreAskAnswer {
   text: string | null;
   statements: KnowMoreAskStatement[];
   refused: "off_topic" | "verdict_change" | "instructions" | null;
+  // The question put into the sources' language, when it was answered from that translation
+  searched_as: string | null;
   // How many more questions this check allows, when the server said
   questions_left: number | null;
 }
