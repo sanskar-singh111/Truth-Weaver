@@ -213,14 +213,32 @@ test("the store counts follow-up questions per check, and forgets the count with
   const id = store.put(CONTEXT);
   const other = store.put(CONTEXT);
   assert.equal(store.questionsAsked(id), 0);
-  store.countQuestion(id);
-  store.countQuestion(id);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(store.startQuestion(id, 5), "started");
+    store.endQuestion(id, true);
+  }
   assert.equal(store.questionsAsked(id), 2);
   assert.equal(store.questionsAsked(other), 0);
   t = 60 * 60_000;
   assert.equal(store.questionsAsked(id), null);
-  store.countQuestion(id);
+  assert.equal(store.startQuestion(id, 5), "limit");
+  store.endQuestion(id, true);
   assert.equal(store.questionsAsked(id), null);
+});
+
+test("a question holds its place while it is answered, and gives it back when it does not count", () => {
+  const store = createKnowMoreStore();
+  const id = store.put(CONTEXT);
+  assert.equal(store.startQuestion(id, 2), "started");
+  assert.equal(store.startQuestion(id, 2), "started");
+  // Both places are held by questions still being answered: not the limit yet
+  assert.equal(store.startQuestion(id, 2), "busy");
+  store.endQuestion(id, false);
+  store.endQuestion(id, true);
+  assert.equal(store.questionsAsked(id), 1);
+  assert.equal(store.startQuestion(id, 2), "started");
+  store.endQuestion(id, true);
+  assert.equal(store.startQuestion(id, 2), "limit");
 });
 
 test("past its size, the store forgets the oldest check first", () => {

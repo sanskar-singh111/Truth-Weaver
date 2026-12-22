@@ -60,7 +60,7 @@ import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuth
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
-import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
+import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionCounts, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
 import { EVAL_GEMINI_MODEL_HEADER, answeringGeminiModels, forcedGeminiModel, parseForcedGeminiModel, runWithForcedGeminiModel } from "./server/evalGeminiModel";
@@ -10282,9 +10282,10 @@ async function startServer() {
 
   // A follow-up question about a checked result (see askKnowMore). The body names the result's
   // know_more_id and the question. The question is not stored or logged. At most
-  // KNOW_MORE_ASK_PER_CHECK questions per check, and a per-IP limit of its own, apart from
-  // /api/verify's and the background points'. A question refused for the per-check limit is not
-  // counted against the IP's.
+  // KNOW_MORE_ASK_PER_CHECK questions per check, counting only those the model replied to (see
+  // questionCounts), and a per-IP limit of its own, apart from /api/verify's and the background
+  // points', which counts every try since each may cost a model call. A question refused for the
+  // per-check limit is not counted against the IP's.
   const knowMoreAskRateLimiter = createRateLimiter(knowMoreAskRateLimitConfigFromEnv());
   app.post(["/know-more/ask", "/api/know-more/ask"], async (req: Request, res: Response) => {
     if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Questions about a check are not turned on on this server." });
@@ -10297,24 +10298,27 @@ async function startServer() {
       console.log("[Know more ask] Asked about a result whose claim and sources are no longer kept.");
       return res.status(410).json({ detail: KNOW_MORE_ASK_EXPIRED, expired: true });
     }
-    if ((knowMoreStore.questionsAsked(id) ?? 0) >= KNOW_MORE_ASK_PER_CHECK) {
+    const place = knowMoreStore.startQuestion(id, KNOW_MORE_ASK_PER_CHECK);
+    if (place === "busy") return res.status(429).json({ detail: "Another question about this check is still being answered. Try again in a moment." });
+    if (place === "limit") {
       return res.status(429).json({ detail: `You have asked all ${KNOW_MORE_ASK_PER_CHECK} questions this check allows.`, limit: "per_check" });
     }
     const verdict = knowMoreAskRateLimiter.check(req.ip || req.socket.remoteAddress || "unknown");
     if (!verdict.allowed) {
+      knowMoreStore.endQuestion(id, false);
       res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
       return res.status(429).json({ detail: verdict.message, limit: verdict.limit, retry_after_seconds: verdict.retryAfterSeconds });
     }
-    knowMoreStore.countQuestion(id);
-    const questionsLeft = KNOW_MORE_ASK_PER_CHECK - (knowMoreStore.questionsAsked(id) ?? KNOW_MORE_ASK_PER_CHECK);
-    try {
-      const asked = await askKnowMore(context, question);
-      if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
-      return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model, questions_left: questionsLeft });
-    } catch (err: any) {
+    const asked = await askKnowMore(context, question).catch((err: any) => {
       console.error("[Know more ask] Error:", err);
-      return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
-    }
+      return null;
+    });
+    const counts = questionCounts(asked);
+    knowMoreStore.endQuestion(id, counts);
+    const used = knowMoreStore.questionsAsked(id) ?? KNOW_MORE_ASK_PER_CHECK;
+    console.log(`[Know more ask] ${counts ? "Counted" : `Not counted (${asked ? "refused in code" : "no model answered"})`}: ${used} of this check's ${KNOW_MORE_ASK_PER_CHECK} questions are used.`);
+    if (!asked) return res.status(503).json({ detail: KNOW_MORE_ASK_FAILED });
+    return res.json({ answer: asked.answer.text, statements: asked.answer.statements, refused: asked.answer.refused, model: asked.model, questions_left: KNOW_MORE_ASK_PER_CHECK - used });
   });
 
   // Vite middleware setup. Vite is loaded in development only: the production server serves

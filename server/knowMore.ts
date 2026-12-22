@@ -331,8 +331,8 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
   const ttlMs = opts.ttlMs ?? KNOW_MORE_TTL_MS;
   const max = opts.max ?? KNOW_MORE_STORE_MAX;
   const now = opts.now ?? Date.now;
-  // Each check with how many follow-up questions have been asked about it
-  const kept = new Map<string, { at: number; context: KnowMoreContext; questions: number }>();
+  // Each check with how many follow-up questions about it count, and how many are being answered now
+  const kept = new Map<string, { at: number; context: KnowMoreContext; questions: number; pending: number }>();
   const sweep = () => {
     const t = now();
     for (const [id, entry] of kept) if (t - entry.at >= ttlMs) kept.delete(id);
@@ -342,7 +342,7 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
     put(context: KnowMoreContext): string {
       sweep();
       const id = crypto.randomBytes(16).toString("hex");
-      kept.set(id, { at: now(), context, questions: 0 });
+      kept.set(id, { at: now(), context, questions: 0, pending: 0 });
       while (kept.size > max) kept.delete(kept.keys().next().value as string);
       return id;
     },
@@ -351,16 +351,32 @@ export function createKnowMoreStore(opts: { ttlMs?: number; max?: number; now?: 
       sweep();
       return kept.get(id)?.context ?? null;
     },
-    /** How many follow-up questions have been asked about a check, or null when it is not kept */
+    /** How many follow-up questions about a check count toward its limit, or null when it is not kept */
     questionsAsked(id: string): number | null {
       sweep();
       return kept.get(id)?.questions ?? null;
     },
-    /** Counts one follow-up question about a check (none when it is not kept); the questions are not kept */
-    countQuestion(id: string): void {
+    /**
+     * Starts one follow-up question about a check that takes at most `max`: "started" holds a place
+     * for it until endQuestion, "limit" when `max` questions already count, "busy" when the places
+     * left are held by questions still being answered. The questions themselves are not kept.
+     */
+    startQuestion(id: string, max: number): "started" | "limit" | "busy" {
       sweep();
       const entry = kept.get(id);
-      if (entry) entry.questions++;
+      if (!entry) return "limit";
+      if (entry.questions >= max) return "limit";
+      if (entry.questions + entry.pending >= max) return "busy";
+      entry.pending++;
+      return "started";
+    },
+    /** Ends a started question: it counts toward the check's limit only when `counts` */
+    endQuestion(id: string, counts: boolean): void {
+      sweep();
+      const entry = kept.get(id);
+      if (!entry) return;
+      entry.pending = Math.max(0, entry.pending - 1);
+      if (counts) entry.questions++;
     },
     size(): number {
       sweep();

@@ -12,16 +12,19 @@ import {
   KNOW_MORE_ASK_SCHEMA,
   KNOW_MORE_ASK_NO_VERDICT_CHANGE,
   KNOW_MORE_ASK_OFF_TOPIC,
+  KNOW_MORE_ASK_PER_CHECK,
   askAnswer,
   asData,
   cleanQuestion,
   knowMoreAskUserMessage,
   mainScript,
+  questionCounts,
   questionRefusal,
+  refusedAnswer,
   scriptNotQuote,
   verdictWordsMissing,
 } from "./knowMoreAsk";
-import { KNOW_MORE_QUOTE_MAX_WORDS, knowMorePoints, type KnowMoreContext } from "./knowMore";
+import { createKnowMoreStore, KNOW_MORE_QUOTE_MAX_WORDS, knowMorePoints, type KnowMoreContext } from "./knowMore";
 
 const SOURCES: Record<number, string> = {
   1: "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work, the city council said.",
@@ -358,4 +361,34 @@ test("the prompt and schema ask for each statement's fit", () => {
   const item = KNOW_MORE_ASK_SCHEMA.properties.statements.items;
   assert.deepEqual(item.properties.fit.enum, ["direct", "related"]);
   assert.ok(item.required.includes("fit"));
+});
+
+test("only questions the model answered or refused count toward a check's limit", () => {
+  const store = createKnowMoreStore();
+  const id = store.put({ claim: "The bridge in Eastvale is closed.", sources: [] });
+  const model = "some-model";
+  // One question: started, answered this way (null: the call failed), ended
+  const put = (asked: { model: string | null } | null) => {
+    const place = store.startQuestion(id, KNOW_MORE_ASK_PER_CHECK);
+    if (place === "started") store.endQuestion(id, questionCounts(asked));
+    return place;
+  };
+  // Failed calls, the reader's retries after them, and questions refused in code use nothing up
+  for (let i = 0; i < 10; i++) {
+    assert.equal(put(null), "started");
+    assert.equal(put({ ...refusedAnswer("instructions"), model: null }), "started");
+  }
+  assert.equal(store.questionsAsked(id), 0);
+  // An answer, an answer the sources don't give, and the model's own refusal each count
+  put({ ...ask([statement("The bridge opened in March 2019.", 1, "opened on 12 March 2019 after four years of work")]).answer, model });
+  put({ ...ask([], "not_in_sources").answer, model });
+  put({ ...ask([], "off_topic").answer, model });
+  assert.equal(store.questionsAsked(id), 3);
+  // With failures between them, the check still takes all its questions, then no more
+  for (let i = 3; i < KNOW_MORE_ASK_PER_CHECK; i++) {
+    put(null);
+    assert.equal(put({ model }), "started");
+  }
+  assert.equal(store.questionsAsked(id), KNOW_MORE_ASK_PER_CHECK);
+  assert.equal(put({ model }), "limit");
 });

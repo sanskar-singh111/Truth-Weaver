@@ -104,7 +104,8 @@ changes the verdict.
   number and a quote, checked the same way. The model marks each one as answering the question
   or only related to it; related ones are shown apart, and with no direct one the answer says so
   first. If none holds up, the answer says the sources don't answer the question. A question off the claim's topic, or one asking to change the verdict, is
-  refused. Each check takes up to 5 questions ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
+  refused. Each check takes up to 5 questions, counting only
+  those the model answered or refused ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
 
 Both have per-IP limits ([`server/rateLimit.ts`](server/rateLimit.ts)). The evaluation below
 scores verdicts only and does not cover them.

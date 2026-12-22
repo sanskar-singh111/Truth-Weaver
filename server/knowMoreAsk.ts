@@ -39,6 +39,14 @@ export const KNOW_MORE_ASK_QUOTE_MAX_WORDS = 60;
 // The most questions asked about one check (the per-IP limits are in server/rateLimit.ts)
 export const KNOW_MORE_ASK_PER_CHECK = 5;
 
+/**
+ * Whether a question counts toward KNOW_MORE_ASK_PER_CHECK: only when the model replied to it, with
+ * an answer, with "the sources don't answer that" or with a refusal. One whose call failed (null),
+ * which the page shows only as an error to try again, and one refused in code without a call (no
+ * model) do not. Loading the background points is not a question and never counts.
+ */
+export const questionCounts = (asked: { model: string | null } | null): boolean => asked !== null && asked.model !== null;
+
 // The answer when no statement is kept, or the sources do not cover the question
 export const KNOW_MORE_ASK_NOT_ANSWERED = "The sources from this check don't answer that.";
 // What the answer says first when every kept statement is only related to the question
