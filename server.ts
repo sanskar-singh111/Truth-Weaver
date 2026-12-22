@@ -191,6 +191,7 @@ import {
   type MediaTieSource,
 } from "./server/mediaFactCheck";
 import { describeClaimText, describeNotesContent, describeTextLines, LOG_USER_TEXT, quotedOrLength } from "./server/logContent";
+import { applySpelling, readSpellingFixes, SPELLING_INSTRUCTION, spellingRetryQuery, spellWrittenFields, type SpellingFix } from "./server/spelling";
 import { createResultCache, notCacheableReason, RESULT_CACHE_TTL_MS, uploadCacheKey } from "./server/resultCache";
 import {
   LENS_REDIRECT_TIMEOUT_MS,
@@ -6227,6 +6228,10 @@ const QUERY_WRITER_MAX_TOKENS = 2_500;
 // organisations, the smaller one is the fallback. Each attempt has QUERY_WRITER_TIMEOUT_MS.
 // Without a usable Groq key, Gemini's lite model writes it (see askQuickModel).
 const QUERY_WRITER_GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+// Output room for the names a claim misspells (see findMisspelledNames), the model's reasoning included
+const SPELLING_MAX_TOKENS = 600;
+// Longest one attempt at them may take: it answers in under a second, and the searches wait for it
+const SPELLING_TIMEOUT_MS = 3_500;
 const TRANSLATE_MAX_CHARS = 300;
 const TRANSLATE_INSTRUCTION =
   "Translate the user's text into English, to be used as a web search query. Keep names, numbers and dates exactly. Reply with the English text only: one line, no quotes, no notes.";
@@ -7161,6 +7166,34 @@ function logNotes(notes: VisualNotes): VisualNotes {
 }
 
 /**
+ * The names a typed claim or a social post misspells, with their correct spelling, asked of the
+ * query writer's models before anything is searched (see server/spelling.ts). Used in search queries
+ * and to judge what they find, never in the claim shown. Empty when no name is misspelled or no
+ * model answered: the text is then searched as it is.
+ */
+async function findMisspelledNames(text: string): Promise<SpellingFix[]> {
+  const startedAt = Date.now();
+  const failures: string[] = [];
+  for (const groqModel of groqPool.hasKeys() ? QUERY_WRITER_GROQ_MODELS : [undefined]) {
+    const answer = await askQuickModel(SPELLING_INSTRUCTION, `Text:\n"""\n${text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`, { maxTokens: SPELLING_MAX_TOKENS, json: true, timeoutMs: SPELLING_TIMEOUT_MS, groqModel });
+    const parsed = "error" in answer ? null : cleanLlmJson(answer.text);
+    if ("error" in answer || !Array.isArray(parsed?.names)) {
+      failures.push("error" in answer ? `${answer.who ?? "no model"}: ${answer.error}` : `${answer.who} gave no list of names${answer.detail ? ` (${answer.detail})` : ""}`);
+      continue;
+    }
+    const fixes = readSpellingFixes(parsed, text);
+    const left = parsed.names.length - fixes.length;
+    console.log(
+      `[Search] Spelling of names checked by ${answer.who} in ${secondsSince(startedAt)}s: ` +
+        `${fixes.map((f) => `"${f.written}" is searched as "${f.correct}"`).join(", ") || "none misspelled"}${left > 0 ? ` (${left} suggestion(s) not used)` : ""}.`
+    );
+    return fixes;
+  }
+  console.warn(`[Search] The spelling of names was not checked (${failures.join("; ")}).`);
+  return [];
+}
+
+/**
  * The search query for a social post, or for a typed claim that is long or noisy, written by
  * the quick model (see askQuickModel): the names in it spelled correctly, the core event and
  * the month and year of the post. The same call gives the anchors and event words that judge
@@ -7182,6 +7215,8 @@ export async function writeSearchQuery(input: {
   visualNotes?: VisualNotes | null;
   // The claims the video's speaker makes, picked from a machine transcript (see pickVideoClaims)
   videoClaims?: string[];
+  // The names the text misspells (see findMisspelledNames)
+  spelling?: SpellingFix[];
 }): Promise<WrittenQuery | null> {
   const startedAt = Date.now();
   const notes = input.visualNotes?.status === "made" ? input.visualNotes : null;
@@ -7216,6 +7251,10 @@ export async function writeSearchQuery(input: {
           : []),
       ]
     : ["Source: a claim typed by a user", "Posted: not known"];
+  const spelling = input.spelling ?? [];
+  if (spelling.length > 0) {
+    header.push(`Names the text misspells (use the correct spelling in every field): ${spelling.map((f) => `"${f.written}" is "${f.correct}"`).join("; ")}`);
+  }
   const prompt = `${header.join("\n")}\nText:\n"""\n${input.text.slice(0, QUERY_WRITER_INPUT_MAX_CHARS)}\n"""`;
   // gpt-oss-120b, then gpt-oss-20b; a failed call or an answer without an English query moves
   // on to the next. Without a Groq key, one attempt that askQuickModel gives to Gemini's lite model.
@@ -7235,7 +7274,7 @@ export async function writeSearchQuery(input: {
       failures.push(answer.who ? `${answer.who} failed after ${secondsSince(attemptStartedAt)}s: ${answer.error}` : answer.error);
       continue;
     }
-    const candidate = cleanLlmJson(answer.text);
+    const candidate = spellWrittenFields(cleanLlmJson(answer.text), spelling);
     const candidateQuery = cleanWrittenText(candidate?.query);
     if (candidateQuery.length < 4 || isMostlyDevanagari(candidateQuery)) {
       failures.push(`${answer.who} gave no English query${answer.detail ? `; ${answer.detail}` : ""}; answer began: "${clipText(answer.text, 160)}"`);
@@ -7374,7 +7413,14 @@ async function verifyClaimCascade(
   // A social post, or a typed claim that is long or noisy, is searched with a query the quick
   // model writes (see writeSearchQuery). When that call fails, the built query is used.
   const isSocialPost = postHasText && Boolean(unfurled && SOCIAL_POST_PLATFORMS.has(unfurled.platform));
-  const willWriteQuery = runSearch && (isSocialPost || (!postHasText && isLongOrNoisyClaim(userText)));
+  // A misspelled name in a typed claim or a post is searched in its correct spelling (see
+  // findMisspelledNames); a typed claim with one gets a written query too, whatever its length.
+  // cleanClaim, the claim the report shows and the model rates, keeps the text as submitted.
+  const spelledText = isSocialPost && unfurled ? unfurled.verbatimContent : !postHasText ? userText : "";
+  const spelling = runSearch && spelledText && !isMostlyDevanagari(spelledText) ? await findMisspelledNames(spelledText) : [];
+  // The claim as the searches' results are judged against
+  const searchedClaim = applySpelling(cleanClaim, spelling);
+  const willWriteQuery = runSearch && (isSocialPost || (!postHasText && (isLongOrNoisyClaim(userText) || spelling.length > 0)));
   // A post or page with a publication date: every web search built for it names that date (its
   // month and year when recent, else its year; see server/postDate.ts), so a headline is not
   // matched with this year's reports of a different event. The news searches are limited to the
@@ -7600,14 +7646,15 @@ async function verifyClaimCascade(
                 dateTerm: postDateTerm,
                 visualNotes,
                 videoClaims: speechForQuery?.claims.map((c) => c.claim) ?? [],
+                spelling,
               }
-            : { text: userText }
+            : { text: userText, spelling }
         )
       : null;
   if (visualNotes) visualNotes.query_writer = writtenQuery?.who ?? null;
   const hindiClaim = runSearch && isMostlyDevanagari(builtQuery);
   // A claim in Devanagari is searched in Hindi first, any other claim in English
-  const evidenceQuery = dated(!writtenQuery ? builtQuery : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query);
+  const evidenceQuery = dated(!writtenQuery ? applySpelling(builtQuery, spelling) : hindiClaim ? writtenQuery.hindiKeywords ?? builtQuery : writtenQuery.query);
 
   // A social post with an image of its own that shows news-like text (a headline, a quote put to a
   // named person, an outlet's name): the image's text is read line by line and its claims are
@@ -7862,7 +7909,7 @@ async function verifyClaimCascade(
   // Besides an anchor, the post's places and its month and year pin the event down for these
   // (a fact-check page naming the county rather than the town)
   const postWhereWhen = {
-    places: relevance ? postPlaceTerms(writtenQuery?.neutralQuery, unfurled?.verbatimContent || userText, relevance) : [],
+    places: relevance ? postPlaceTerms(writtenQuery?.neutralQuery, applySpelling(unfurled?.verbatimContent || userText, spelling), relevance) : [],
     month: postMonthOf(unfurled?.publishedDate),
   };
   if (relevance) {
@@ -7880,7 +7927,7 @@ async function verifyClaimCascade(
   const aboutEvent = (r: any) =>
     relevance
       ? relevantResult(r, relevance)
-      : aboutClaimWithoutAnchors(captionFactCheck(r) ? `${r.title ?? ""} ${r.claim_text ?? ""}` : `${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim);
+      : aboutClaimWithoutAnchors(captionFactCheck(r) ? `${r.title ?? ""} ${r.claim_text ?? ""}` : `${r.title ?? ""} ${r.snippet ?? ""}`, searchedClaim);
   const foundSoFar = [
     ...mergeSearches(firstSearchResults, englishSearchResults),
     ...captionResults.filter((r: any) => quotesPost(r) || aboutEvent(r)),
@@ -7920,7 +7967,8 @@ async function verifyClaimCascade(
     // search is first a Tavily news search within about a week of the post's date (posts are
     // usually about the last few days). When there are still too few, or for any other claim,
     // the next search is the Hindi neutral query (or the Hindi keywords) for an India-related
-    // claim, else the first query plus "fact check". The news and Hindi searches use the
+    // claim, else the first query plus "fact check"; after a misspelled name was corrected, it
+    // is one retry with the corrected spelling. The news and Hindi searches use the
     // written neutral queries, which leave out the claimed outcome and the date.
     // Without anchors (no written query, or none came back) only the source type is checked
     const onTopic = (r: any) => isNotSocial(r) && (!relevance || relevantResult(r, relevance));
@@ -7955,7 +8003,10 @@ async function verifyClaimCascade(
     if (usable < SEARCH_MIN_NON_SOCIAL && !extraGate.run) skippedExtra('second search (Hindi or "fact check")');
     if (usable < SEARCH_MIN_NON_SOCIAL && extraGate.run) {
       const hindiQuery = writtenQuery?.neutralQueryHindi ?? writtenQuery?.hindiKeywords ?? null;
-      const secondQuery = dated(writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`);
+      // After a corrected spelling, that one search is a retry with it (see spellingRetryQuery)
+      const spelledRetry = spellingRetryQuery({ fixes: spelling, searched: evidenceQuery, neutralQuery: writtenQuery?.neutralQuery ?? null, text: spelledText });
+      if (spelledRetry) console.log("[Search] The next search is a retry with the corrected spelling.");
+      const secondQuery = dated(spelledRetry ?? (writtenQuery?.indiaRelated && hindiQuery ? hindiQuery : `${evidenceQuery.replace(/\s+fact check$/i, "")} fact check`));
       console.log(
         runNewsSearch
           ? `[Search] With the news search there are still ${usable} source(s) that count. Searching once more for: "${secondQuery}"`
@@ -8124,7 +8175,7 @@ async function verifyClaimCascade(
   // A page stands as a check of this post's media only when its title names the event (a
   // specific term of it, not "airport" or "video") and a video or image, or quotes the post; its
   // body text does not count (see titleNamesEventMedia). It must not be dated well before the post.
-  const eventTerms = specificEventTerms(relevance?.anchors ?? null, claimNameTerms(cleanClaim));
+  const eventTerms = specificEventTerms(relevance?.anchors ?? null, claimNameTerms(searchedClaim));
   const eventActionWords = specificEventWords(relevance?.eventWords);
   const aboutHere = (r: any) =>
     aboutThisEvent({
@@ -8240,9 +8291,9 @@ async function verifyClaimCascade(
       ? quotesPost(r)
       : relevance
       ? isRelevantResult(r, relevance)
-      : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, cleanClaim);
+      : aboutClaimWithoutAnchors(`${r.title ?? ""} ${r.snippet ?? ""}`, searchedClaim);
   // A shown article's page was read by its own search, so it does not take one of these reads
-  const pageReads = addPageExcerpts(liveSources, cleanClaim, relevance, (r) => !r.shown_article_for && isAboutClaim(r), deadline);
+  const pageReads = addPageExcerpts(liveSources, searchedClaim, relevance, (r) => !r.shown_article_for && isAboutClaim(r), deadline);
 
   const searchStatus: WebSearchStatus = !hasClaimsToCheck
     ? "skipped_no_claim_text"
@@ -8866,7 +8917,7 @@ async function verifyClaimCascade(
     canTieMedia({
       text,
       isFactChecker,
-      passesRelevance: relevance ? relevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, cleanClaim),
+      passesRelevance: relevance ? relevantResult(asResult, relevance) : aboutClaimWithoutAnchors(text, searchedClaim),
       namesAccount: namesAccount(text, unfurled?.authorHandle),
       isAboutPostItself: aboutPostItself(text, asResult),
     });

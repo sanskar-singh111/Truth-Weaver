@@ -58,7 +58,8 @@ flowchart TD
    transcribed, in an uploaded file or a linked video the server downloads (an X post's, for
    example).[^speech] The notes help write the search query and
    are never treated as facts about what happened.
-3. **Search.** A query writer names the people, places and event in the post. Tavily runs first,
+3. **Search.** A query writer names the people, places and event in the post. A misspelled
+   name is searched in its correct spelling; the claim shown keeps the original. Tavily runs first,
    SerpAPI when Tavily fails or finds too little, and Google's Fact Check Tools in parallel. A
    result counts as relevant only when its title or snippet names the claim's anchors and an
    event word ([`server/relevance.ts`](server/relevance.ts)). For a copied X or Reddit post, or a
