@@ -19,6 +19,7 @@
 
 import crypto from "crypto";
 import { capQuote, quoteForm, quoteSourceOf } from "./backupCheck";
+import { stemPattern } from "./relevance";
 
 export const KNOW_MORE_MAX = 5;
 // A point longer than this is dropped rather than cut, since cutting it would cut its numbers
@@ -33,8 +34,8 @@ export type KnowMoreDrop = "not_text" | "too_long" | "no_citation" | "no_quote" 
 
 /**
  * A kept point: its text, which ends with the number of the source its quote is in, and that
- * quote. `quote_only` is true when the point's words are nearly all in its quote (see
- * QUOTE_ONLY_OVERLAP): the report then shows the quote alone, once.
+ * quote. `quote_only` is true when the report shows the quote alone (see showsQuoteOnly): the
+ * point adds a word that is not in its quote, or it only repeats its quote.
  */
 export interface KnowMorePoint {
   text: string;
@@ -43,7 +44,7 @@ export interface KnowMorePoint {
   quote_only: boolean;
 }
 
-// A point whose words are at least this share in its quote is shown as the quote alone
+// A point whose words are at least this share in its quote only repeats it (see showsQuoteOnly)
 export const QUOTE_ONLY_OVERLAP = 0.8;
 // A point whose words are at least this share in an earlier kept point is dropped as a repeat
 export const REPEAT_OVERLAP = 0.7;
@@ -77,6 +78,50 @@ export function wordOverlap(text: string, other: string): number {
   let shared = 0;
   for (const w of words) if (otherWords.has(w)) shared++;
   return shared / words.size;
+}
+
+// Words that carry no fact of their own, which a point may add to its quote. Words that can change
+// what a sentence says are left out, though many stopword lists have them, so adding one counts:
+// negations (not, no, never, without), "may" and "will", "only" and "all", "if", "after" and "before".
+const STOPWORDS = new Set(
+  (
+    "a an the this that these those it its he him his she her hers they them their theirs we us our i me my you your " +
+    "who whom whose which what when where why how there here and or but so as also of to in on at for with by from into onto " +
+    "about during while then than between among through is am are was were be been being has have had having do does did doing s " +
+    "में है हैं था थी थे हो का के की को ने से पर और या एक यह ये वह वे इस इन उस उन इसे उसे इसके उसके इनके उनके जो जिस जिसके कि भी तो ही " +
+    "लिए कर करने किया किए की गया गई गए हुआ हुई हुए रहा रही रहे कौन किस किसने किसे क्या कब कहाँ कहां क्यों कैसे"
+  )
+    .split(" ")
+    .map(quoteForm)
+);
+
+/**
+ * The content words of a point or statement (its source numbers left out) that are in neither its
+ * quote nor the reader's question, in any form: "demanded" is in a quote that says "demanding"
+ * (see stemPattern; words in scripts other than Latin are compared as written). Figures are left
+ * to missingFromQuote, which drops a point with one that is not in its quote.
+ */
+export function addedWords(text: string, quote: string, question: string = ""): string[] {
+  const given = ` ${wordsOf(quoteForm(`${quote} ${question}`)).join(" ")} `;
+  return [...new Set(wordsOf(quoteForm(text.replace(CITATION, " "))))].filter(
+    (w) => !STOPWORDS.has(w) && !/^\p{N}+$/u.test(w) && !new RegExp(` ${stemPattern(w)} `, "iu").test(given)
+  );
+}
+
+/**
+ * Whether the report shows a point's quote alone, in place of its own words: when it adds a
+ * content word (see addedWords), since the quote does not back that word, or when its words are
+ * nearly all in its quote (see QUOTE_ONLY_OVERLAP), since it only repeats it
+ */
+export const showsQuoteOnly = (text: string, quote: string, question: string = ""): boolean =>
+  addedWords(text, quote, question).length > 0 || wordOverlap(text, quote) >= QUOTE_ONLY_OVERLAP;
+
+/**
+ * The points without those that would show the same line as an earlier one: two shown as their
+ * quote alone, with the same quote from the same source. The first is kept.
+ */
+export function withoutRepeatedQuotes<T extends KnowMorePoint>(points: T[]): T[] {
+  return points.filter((p, i) => !(p.quote_only && points.slice(0, i).some((e) => e.quote_only && e.source === p.source && quoteForm(e.quote) === quoteForm(p.quote))));
 }
 
 /** Why one point was dropped, for the server log, with its quote as the model gave it (null: none) */
@@ -235,9 +280,16 @@ type Checked = { kept: KnowMorePoint; corrected: { from: number[]; to: number } 
 /**
  * Whether one point the model gave is kept: `sourceTexts` gives a numbered source's texts by its
  * number (none: not a source the model was given), `sources` lists every numbered source. Its
- * quote is cut to its first `quoteMaxWords` words.
+ * quote is cut to its first `quoteMaxWords` words. `question` is the reader's, for a statement
+ * that answers one (see showsQuoteOnly).
  */
-export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts: (n: number) => string[], quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS): Checked {
+export function checkKnowMorePoint(
+  raw: unknown,
+  sources: number[],
+  sourceTexts: (n: number) => string[],
+  quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS,
+  question: string = ""
+): Checked {
   const { point, quote } = splitItem(raw);
   if (typeof point !== "string" || !point.trim()) return { why: "not_text", detail: null };
   const text = point.trim();
@@ -256,20 +308,21 @@ export function checkKnowMorePoint(raw: unknown, sources: number[], sourceTexts:
   if (names.length > 0) return { why: "name_not_in_quote", detail: `${names.join(", ")} not in the quote from [${found}]` };
   // A complete sentence with no final punctuation gets a full stop
   const kept = withSource(ending === "no_stop" ? `${text.replace(CITATION, " ").replace(/\s+/g, " ").trim()}.` : text, found);
-  return { kept: { text: kept, source: found, quote: shown, quote_only: wordOverlap(kept, shown) >= QUOTE_ONLY_OVERLAP }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
+  return { kept: { text: kept, source: found, quote: shown, quote_only: showsQuoteOnly(kept, shown, question) }, corrected: cited.includes(found) ? null : { from: cited, to: found } };
 }
 
 /**
  * The points kept from the model's "know_more" (at most KNOW_MORE_MAX, in its order), how many were
  * dropped for each reason, each dropped point with why, and the points whose source number was
  * corrected. `points` is null when none is kept, so the report hides the section. Each quote is cut
- * to its first `quoteMaxWords` words.
+ * to its first `quoteMaxWords` words. `question` is the reader's, for the statements that answer one.
  */
 export function knowMorePoints(
   raw: unknown,
   sources: number[],
   sourceTexts: (n: number) => string[],
-  quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS
+  quoteMaxWords: number = KNOW_MORE_QUOTE_MAX_WORDS,
+  question: string = ""
 ): {
   points: KnowMorePoint[] | null;
   dropped: Partial<Record<KnowMoreDrop, number>>;
@@ -284,7 +337,7 @@ export function knowMorePoints(
     const split = splitItem(item);
     const pointText = String(split.point ?? "").trim();
     const quoteText = typeof split.quote === "string" && split.quote.trim() ? split.quote.trim() : null;
-    let checked = checkKnowMorePoint(item, sources, sourceTexts, quoteMaxWords);
+    let checked = checkKnowMorePoint(item, sources, sourceTexts, quoteMaxWords, question);
     if ("kept" in checked) {
       const text = checked.kept.text;
       const earlier = kept.findIndex((p) => wordOverlap(text, p.text) >= REPEAT_OVERLAP);

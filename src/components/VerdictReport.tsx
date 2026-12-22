@@ -1986,7 +1986,7 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
               <li key={idx} className="flex items-start gap-2.5">
                 <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
                 <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-                  {/* A point that only repeats its quote shows the quote alone, once */}
+                  {/* A point that adds a word its quote does not have, or only repeats it, shows the quote alone */}
                   {point.quoteOnly && point.quote && point.source !== null ? (
                     <CitedText text={`\u201C${point.quote}\u201D [${point.source}]`} citations={citations} />
                   ) : (
@@ -2002,7 +2002,7 @@ function KnowMorePanel({ resultId, given, citations }: { resultId: string | null
             ))}
           </ul>
           <p className={note}>
-            Written by a model from this check's numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. A point that only repeats its quote is shown as the quote, in quotation marks. Background, not evidence for the verdict.
+            Written by a model from this check's numbered sources; each point ends with the source it comes from, and its quote was found word for word in that source. A point that only repeats its quote, or adds a word the quote doesn't have, is shown as the quote, in quotation marks. Background, not evidence for the verdict.
           </p>
         </>
       )}
@@ -2023,7 +2023,7 @@ function AskStatements({ statements, citations }: { statements: KnowMoreAskAnswe
         <li key={i} className="flex items-start gap-2.5">
           <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#3E664C] dark:bg-emerald-400 mt-2 shrink-0" />
           <span className="leading-relaxed text-[#2D2A26] dark:text-[#EDE8E1]">
-            {/* A statement that only repeats its quote shows the quote alone, once */}
+            {/* A statement that adds a word neither its quote nor the question has, or only repeats its quote, shows the quote alone */}
             {st.quote_only ? (
               <CitedText text={`Source says: \u201C${st.quote}\u201D [${st.source}]`} citations={citations} />
             ) : (

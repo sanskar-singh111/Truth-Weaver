@@ -26,7 +26,7 @@
 // verdictWordsMissing).
 
 import { quoteForm } from "./backupCheck";
-import { knowMorePoints, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint } from "./knowMore";
+import { knowMorePoints, withoutRepeatedQuotes, type KnowMoreContext, type KnowMoreDrop, type KnowMoreDropped, type KnowMorePoint } from "./knowMore";
 
 // The longest question taken, in characters
 export const KNOW_MORE_ASK_MAX_CHARS = 300;
@@ -200,7 +200,8 @@ export const refusedAnswer = (why: KnowMoreRefusal): KnowMoreAnswer => ({ text: 
  * then one with a word that rates the claim that its quote does not have
  * ("verdict_word_not_in_quote"). With none kept, the answer's text is KNOW_MORE_ASK_NOT_ANSWERED;
  * with only related ones, KNOW_MORE_ASK_NOT_DIRECT. To a "why" question, a statement whose quote
- * gives no reason is related, whatever the model marked (see lacksReason).
+ * gives no reason is related, whatever the model marked (see lacksReason). Statements that would
+ * show the same quote alone are shown once (see withoutRepeatedQuotes).
  */
 export function askAnswer(
   reply: unknown,
@@ -245,7 +246,8 @@ export function askAnswer(
     items.map((i) => i.item),
     sources,
     sourceTexts,
-    KNOW_MORE_ASK_QUOTE_MAX_WORDS
+    KNOW_MORE_ASK_QUOTE_MAX_WORDS,
+    question
   );
   for (const [why, n] of Object.entries(kept.dropped)) dropped[why as AskDrop] = (dropped[why as AskDrop] ?? 0) + (n ?? 0);
   drops.push(...kept.drops.map((d) => ({ ...d, index: items[d.index].index })));
@@ -258,7 +260,7 @@ export function askAnswer(
     return { ...point, fit: fit === "direct" && scope !== "not_in_sources" && !lacksReason(question, point.quote) ? "direct" : "related" };
   });
   const direct = marked.filter((s) => s.fit === "direct");
-  const statements = [...direct, ...marked.filter((s) => s.fit === "related")].slice(0, KNOW_MORE_ASK_MAX_STATEMENTS);
+  const statements = withoutRepeatedQuotes([...direct, ...marked.filter((s) => s.fit === "related")]).slice(0, KNOW_MORE_ASK_MAX_STATEMENTS);
   const text = statements.length === 0 ? KNOW_MORE_ASK_NOT_ANSWERED : direct.length === 0 ? KNOW_MORE_ASK_NOT_DIRECT : null;
   return {
     answer: { text, statements, refused: null },

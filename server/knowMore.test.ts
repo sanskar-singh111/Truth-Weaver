@@ -19,6 +19,9 @@ import {
   lowerCaseWords,
   namesMissingFromQuote,
   wordOverlap,
+  addedWords,
+  showsQuoteOnly,
+  withoutRepeatedQuotes,
   pointEnding,
   numbersIn,
   type KnowMoreContext,
@@ -44,7 +47,7 @@ const why = (raw: unknown) => {
 test("a point is kept when its quote is word for word in the source it cites and holds its numbers and months", () => {
   const r = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
   assert.ok("kept" in r);
-  assert.deepEqual(r.kept, { text: "The bridge opened in March 2019 [1].", source: 1, quote: "opened on 12 March 2019 after four years of work", quote_only: false });
+  assert.deepEqual(r.kept, { text: "The bridge opened in March 2019 [1].", source: 1, quote: "opened on 12 March 2019 after four years of work", quote_only: true });
   assert.equal(r.corrected, null);
 });
 
@@ -323,13 +326,57 @@ test("each dropped point is listed with the quote the model gave, in full", () =
   );
 });
 
-test("a point whose words are nearly all in its quote is marked to show the quote alone", () => {
+test("a point that adds a word to its quote, or only repeats it, is marked to show the quote alone", () => {
   const close = check(item("The harbour bridge in Eastvale opened on 12 March 2019 [1].", "The harbour bridge in Eastvale opened on 12 March 2019 after four years of work"));
   assert.ok("kept" in close);
   assert.equal(close.kept.quote_only, true);
-  const loose = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
-  assert.ok("kept" in loose);
-  assert.equal(loose.kept.quote_only, false);
+  // "bridge" is not in the quote
+  const adds = check(item("The bridge opened in March 2019 [1].", "opened on 12 March 2019 after four years of work"));
+  assert.ok("kept" in adds);
+  assert.equal(adds.kept.quote_only, true);
+  // Its own words, and little of its quote's wording: the point is shown, with its quote under it
+  const own = check(item("It was in March 2019 that it opened [1].", "opened on 12 March 2019 after four years of work"));
+  assert.ok("kept" in own);
+  assert.equal(own.kept.quote_only, false);
+});
+
+test("a statement at exactly the old 80% limit that adds one word shows the quote alone, and so does one below it", () => {
+  const quote = "the council gave the old ferry company six months";
+  // Eight of its ten different words are in the quote; "to" is a stopword, "appeal" is added
+  const at = "The council gave the old ferry company six months to appeal [1].";
+  assert.equal(wordOverlap(at, quote), 0.8);
+  assert.deepEqual(addedWords(at, quote), ["appeal"]);
+  assert.equal(showsQuoteOnly(at, quote), true);
+  // One more added word takes it below 80%, where its own words used to be shown
+  const below = "The council gave the old ferry company six months to appeal again [1].";
+  assert.ok(wordOverlap(below, quote) < 0.8);
+  assert.deepEqual(addedWords(below, quote), ["appeal", "again"]);
+  assert.equal(showsQuoteOnly(below, quote), true);
+});
+
+test("other forms of a quote's words are not added words, and other words are", () => {
+  assert.deepEqual(addedWords("Residents demanded repairs and the ferries stopped [1].", "a resident demanding a repair before the ferry stops"), []);
+  assert.deepEqual(addedWords("The council's planes landed [1].", "the plan of the council, landing"), ["planes"]);
+  // Words that change what a sentence says count as added
+  assert.deepEqual(addedWords("The bridge will not open [1].", "the bridge is open"), ["will", "not"]);
+  // A figure is left to the check that drops a point whose number is not in its quote
+  assert.deepEqual(addedWords("It carried 4,200 [1].", "carrying some 4200"), []);
+  assert.deepEqual(addedWords("पुल मार्च में बंद हुआ [1]।", "पुल मार्च में खुला था"), ["बंद"]);
+});
+
+test("a word the question gives is not an added word", () => {
+  const quote = "six months of work left it needing new cables, new paint, a new deck and new lights";
+  const text = "The bridge needed new cables [1].";
+  assert.deepEqual(addedWords(text, quote), ["bridge"]);
+  assert.deepEqual(addedWords(text, quote, "What did the bridges need?"), []);
+  assert.equal(showsQuoteOnly(text, quote), true);
+  assert.equal(showsQuoteOnly(text, quote, "What did the bridges need?"), false);
+});
+
+test("points that would show the same quote alone are shown once", () => {
+  const p = (text: string, quote_only: boolean, source = 1) => ({ text, source, quote: "opened on 12 March 2019", quote_only });
+  const points = [p("a", true), p("b", true), p("c", false), p("d", true, 2)];
+  assert.deepEqual(withoutRepeatedQuotes(points).map((x) => x.text), ["a", "c", "d"]);
 });
 
 test("word overlap is the share of a text's words in another, compared as quotes are, source numbers left out", () => {

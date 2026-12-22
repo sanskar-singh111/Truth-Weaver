@@ -355,6 +355,20 @@ test("each kept statement keeps its own mark when others around it are dropped",
   assert.deepEqual(left.answer.statements.map((s) => s.fit), ["related"]);
 });
 
+test("a statement that adds a word neither its quote nor the question has shows its quote alone", () => {
+  const quote = "opened on 12 March 2019 after four years of work";
+  const reply = { scope: "answered", statements: [statement("The bridge opened in March 2019.", 1, quote, "direct")] };
+  const shown = (question: string) => askAnswer(reply, sources, sourceTexts, question).answer.statements[0].quote_only;
+  assert.equal(shown("When did the bridge open?"), false);
+  assert.equal(shown("When was that?"), true);
+});
+
+test("two statements shown as the same quote are one line, the direct one's", () => {
+  const quote = "Officials closed the bridge for repairs in October 2025";
+  const r = ask([statement("Officials closed the bridge.", 2, quote, "related"), statement("Repairs led by engineers began in October 2025.", 2, quote, "direct")]);
+  assert.deepEqual(r.answer.statements.map((s) => [s.fit, s.quote]), [["direct", quote]]);
+});
+
 test("the prompt and schema ask for each statement's fit", () => {
   assert.match(KNOW_MORE_ASK_PROMPT, /"fit":"direct"\|"related"/);
   assert.match(KNOW_MORE_ASK_PROMPT, /When unsure, "related"/);

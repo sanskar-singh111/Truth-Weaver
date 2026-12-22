@@ -59,7 +59,7 @@ import { notePageImage, withSourceImages, type ImageKind, type SourceImageDeps }
 import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuthor";
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
-import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
+import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, withoutRepeatedQuotes, type KnowMoreContext } from "./server/knowMore";
 import { askContextFor } from "./server/askPages";
 import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionCounts, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
@@ -5939,7 +5939,7 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
   for (const c of kept.corrections) {
     console.log(`[Know more] Point ${c.index + 1}'s quote is not in [${c.from.join("][")}] but is word for word in [${c.to}], so it cites [${c.to}].`);
   }
-  return { points: kept.points ?? [], model: answer.model };
+  return { points: withoutRepeatedQuotes(kept.points ?? []), model: answer.model };
 }
 
 /**

@@ -474,7 +474,7 @@ export interface KnowMorePoint {
   text: string;
   source: number;
   quote: string;
-  // true when the point's words are nearly all in its quote: the report shows the quote alone
+  // true when the report shows the quote alone: the point adds a word its quote does not have, or only repeats it
   quote_only?: boolean;
 }
 
