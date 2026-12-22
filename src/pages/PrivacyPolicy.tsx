@@ -261,7 +261,8 @@ export default function PrivacyPolicy() {
           post, it also opens the first link inside the post (not a link to the same platform or to a profile) to read
           that page&apos;s headline and text. It may also fetch the pages of up to two of the
           sources a search found, to read what they say about the claim; for a video whose speech is checked, the page
-          of each article shown on screen that a search finds; and the preview image a page names (JPEG, PNG or WebP,
+          of each article shown on screen that a search finds; when you ask a question about a check, the full pages
+          of up to three of that check&apos;s sources, to answer from (your question is not sent to those sites); and the preview image a page names (JPEG, PNG or WebP,
           up to 2 MB), which it shrinks and sends inside the result. It downloads a linked video to cut frames and
           audio from it. Each of these sites receives only the request for its own page or file, from the
           server&apos;s address. For posts and videos, these services are also asked:
@@ -330,13 +331,15 @@ export default function PrivacyPolicy() {
           <li>
             <span className={strong}>Background points:</span> where the report offers to load background points
             (&ldquo;Know more&rdquo;), the server keeps a check&apos;s claim and the texts of its numbered sources in
-            memory for up to 1 hour after the check, so the points can be loaded, and then discards them. They are kept
+            memory for up to 1 hour after the check, so the points can be loaded, and then discards them. Text read from the sources&apos; own pages
+            for a question is kept with them for the same hour. They are kept
             under a random id sent with the result, are never written to a file, and are gone when the server restarts.
           </li>
           <li>
             <span className={strong}>Questions about a check:</span> a question you ask under &ldquo;Ask about this
             claim&rdquo; is sent to Google Gemini with that check&apos;s claim and source texts, to be answered from those
-            sources, and is not stored: the server does not keep it in memory or write it to its log. Your questions and
+            sources. To answer it, the server may fetch the full pages of up to three of the check&apos;s sources and
+            send Gemini the parts that match your question. The question is not stored: the server does not keep it in memory or write it to its log. Your questions and
             their answers stay in the page until you leave or reload it. While the server keeps a check, it counts how
             many questions were asked about it (not what they were), to limit them.
           </li>

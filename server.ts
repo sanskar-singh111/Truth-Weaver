@@ -60,6 +60,7 @@ import { handleFromProfileUrl, oembedPostText, xAuthor } from "./server/postAuth
 import { cleanLlmJson, readVerdictJson } from "./server/llmJson";
 import { geminiSchemaModels, VERDICT_JSON_SCHEMA } from "./server/verdictSchema";
 import { createKnowMoreStore, isKnowMoreId, KNOW_MORE_PROMPT, KNOW_MORE_SCHEMA, KNOW_MORE_TTL_MS, knowMorePoints, knowMoreUserMessage, type KnowMoreContext } from "./server/knowMore";
+import { askContextFor } from "./server/askPages";
 import { askAnswer, cleanQuestion, KNOW_MORE_ASK_MAX_CHARS, KNOW_MORE_ASK_PER_CHECK, KNOW_MORE_ASK_PROMPT, KNOW_MORE_ASK_SCHEMA, knowMoreAskUserMessage, questionCounts, questionRefusal, refusedAnswer, type KnowMoreAnswer } from "./server/knowMoreAsk";
 import { firstQuotaLogToday, geminiQuotaCooldown, readGeminiQuota429 } from "./server/geminiQuota";
 import { GEMINI_MIN_DEADLINE_MS, geminiCallFits, geminiDeadlineMs, geminiModelDeadline } from "./server/geminiDeadline";
@@ -5268,7 +5269,7 @@ function formatVerificationResponse(
       sources: knowMoreCitations.map((c) => {
         const seen = given?.given_texts?.[c.number] ?? given?.source_texts?.[c.number] ?? "";
         const texts = [given?.given_texts?.[c.number], given?.source_texts?.[c.number], c.title].filter((t): t is string => typeof t === "string" && t.trim() !== "");
-        return { n: c.number, title: c.title, publisher: c.publisher, date: c.date ?? null, text: seen || c.title || "", texts };
+        return { n: c.number, title: c.title, publisher: c.publisher, date: c.date ?? null, url: c.url ?? null, text: seen || c.title || "", texts };
       }),
     };
     data.know_more_id = knowMoreStore.put(context);
@@ -5943,8 +5944,8 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
 
 /**
  * A follow-up question about a checked claim (see server/knowMoreAsk.ts): one Know more Gemini
- * call with the check's numbered sources and the question. Returns the answer with the statements
- * kept by the checks, or a refusal (model null when it was refused in code, without a call), or
+ * call with the check's numbered sources, up to three of them with text from their own pages, and
+ * the question. Returns the answer with the statements kept by the checks, or a refusal (model null when it was refused in code, without a call), or
  * null when Gemini gave no usable answer. The question is not logged. Nothing here reads or
  * changes the check's verdict.
  */
@@ -5959,11 +5960,23 @@ async function askKnowMore(context: KnowMoreContext, question: string): Promise<
     console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
     return null;
   }
-  const reply = await knowMoreGeminiCall("Know more ask Gemini", KNOW_MORE_ASK_PROMPT, knowMoreAskUserMessage(context, question), KNOW_MORE_ASK_SCHEMA, "statements", false);
+  // Up to three of the check's sources are read from their own pages for this question (see
+  // server/askPages.ts); quotes are then looked for in exactly the texts the model is given
+  const startedAt = Date.now();
+  const { context: given, pages } = await askContextFor(context, question, async (url) => {
+    const page = await readPageHtml(url, PAGE_READ_TIMEOUT_MS);
+    if ("error" in page) console.log(`[Know more ask] ${url} could not be read (${page.error}).`);
+    return "error" in page ? null : page.html;
+  });
+  console.log(
+    `[Know more ask] Source pages in ${((Date.now() - startedAt) / 1000).toFixed(1)}s: ` +
+      `${pages.map((p) => `[${p.n}] ${p.given === null ? "no article text to use, its excerpt stays" : `${p.given} chars`}${p.kept ? " (kept from an earlier question)" : ""} ${p.url}`).join(" | ") || "none to read"}.`
+  );
+  const reply = await knowMoreGeminiCall("Know more ask Gemini", KNOW_MORE_ASK_PROMPT, knowMoreAskUserMessage(given, question), KNOW_MORE_ASK_SCHEMA, "statements", false);
   if (!reply) return null;
-  const numbers = context.sources.map((s) => s.n);
-  const sourceTexts = (n: number) => context.sources.find((s) => s.n === n)?.texts ?? [];
-  const kept = askAnswer(reply.parsed, numbers, sourceTexts);
+  const numbers = given.sources.map((s) => s.n);
+  const sourceTexts = (n: number) => given.sources.find((s) => s.n === n)?.texts ?? [];
+  const kept = askAnswer(reply.parsed, numbers, sourceTexts, question);
   const dropped = Object.entries(kept.dropped).map(([why, n]) => `${n} ${why.replace(/_/g, " ")}`);
   console.log(
     `[Know more ask] ${reply.model}: scope ${kept.scope ?? "not given"}; ` +

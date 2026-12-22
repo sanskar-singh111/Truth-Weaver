@@ -392,3 +392,17 @@ test("only questions the model answered or refused count toward a check's limit"
   assert.equal(store.questionsAsked(id), KNOW_MORE_ASK_PER_CHECK);
   assert.equal(put({ model }), "limit");
 });
+
+test("to a why question, a statement whose quote gives no reason is related, whatever the model marked", () => {
+  const texts = ["The port authority closed the harbour bridge on 3 October 2025.", "The port authority closed the harbour bridge because cracks were found in a pillar.", "दरारें मिलने के कारण पुल बंद किया गया।"];
+  const reply = (...quotes: number[]) => ({ scope: "answered", statements: quotes.map((i) => ({ statement: texts[i], source: i + 1, quote: texts[i].replace(/[.।]$/u, ""), fit: "direct" })) });
+  const asked = (question: string, ...quotes: number[]) => askAnswer(reply(...quotes), [1, 2, 3], (n) => [texts[n - 1]], question).answer;
+  const closed = asked("Why was the bridge closed?", 0);
+  assert.deepEqual(closed.statements.map((s) => s.fit), ["related"]);
+  assert.equal(closed.text, KNOW_MORE_ASK_NOT_DIRECT);
+  assert.deepEqual(asked("Why was the bridge closed?", 1).statements.map((s) => s.fit), ["direct"]);
+  assert.deepEqual(asked("पुल क्यों बंद किया गया?", 2).statements.map((s) => s.fit), ["direct"]);
+  assert.deepEqual(asked("पुल क्यों बंद किया गया?", 0).statements.map((s) => s.fit), ["related"]);
+  // Other questions are not touched
+  assert.deepEqual(asked("Who closed the bridge?", 0).statements.map((s) => s.fit), ["direct"]);
+});

@@ -11,9 +11,9 @@
 //   ask-<id>-<time>.jsonl   the check, each answer and each statement's citation check
 //
 // The citation check is mechanical: whether the quote is in one of the result's sources (its
-// title, snippet or page excerpt; the server checks the full page text, so "not found" there
-// can still be a sound quote), and whether every number, month and capitalised name of the
-// statement is in its quote, in the quote's script. A statement that passes still needs a
+// title, snippet or page excerpt), whether it is on the cited source's own page, which this script
+// fetches itself (null when the page cannot be read), and whether every number, month and
+// capitalised name of the statement is in its quote, in the quote's script. A statement that passes still needs a
 // reader's call on whether the quote states it, partly states it or does not.
 
 import fs from "fs";
@@ -91,10 +91,34 @@ const sourceTexts: string[] = (Array.isArray(result.sources) ? result.sources : 
   [s.title, s.snippet, s.page_excerpt].filter((t) => typeof t === "string").join("\n")
 );
 
+// The text of a cited source's page, fetched once per run; null when it cannot be read
+const pageTexts = new Map<number, Promise<string | null>>();
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…" };
+async function fetchPageText(n: number): Promise<string | null> {
+  const url = result.sources?.[n - 1]?.url;
+  if (typeof url !== "string" || !/^https?:/i.test(url)) return null;
+  try {
+    const page = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" }, signal: AbortSignal.timeout(10_000) });
+    if (!page.ok) return null;
+    const text = (await page.text()).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ");
+    return text
+      .replace(/&#(x?)([0-9a-f]+);/gi, (_, hex, code) => String.fromCodePoint(parseInt(code, hex ? 16 : 10)))
+      .replace(/&([a-z]+);/gi, (whole, name) => ENTITIES[name.toLowerCase()] ?? whole);
+  } catch {
+    return null;
+  }
+}
+
+// Letters and digits only, so that a tag inside a word or a space before a comma does not matter
+const lettersOf = (text: string) => quoteForm(text).replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
+
 /** Mechanical citation check of one kept statement (see the note at the top) */
-function citationCheck(statement: { text: string; quote: string }) {
+async function citationCheck(statement: { text: string; source: number; quote: string }) {
   const quote = quoteForm(statement.quote);
+  if (!pageTexts.has(statement.source)) pageTexts.set(statement.source, fetchPageText(statement.source));
+  const page = await pageTexts.get(statement.source);
   return {
+    on_source_page: page ? lettersOf(page).includes(lettersOf(statement.quote)) : null,
     quote_found_in: sourceTexts.flatMap((text, i) => (quoteForm(text).includes(quote) ? [i + 1] : [])),
     missing_numbers: missingFromQuote(statement.text, statement.quote),
     missing_names: namesMissingFromQuote(statement.text, statement.quote),
@@ -119,7 +143,7 @@ for (const question of questions as string[]) {
     seconds: (Date.now() - t) / 1000,
     answer: body?.answer ?? null,
     refused: body?.refused ?? null,
-    statements: statements.map((s: any) => ({ ...s, check: citationCheck(s) })),
+    statements: await Promise.all(statements.map(async (s: any) => ({ ...s, check: await citationCheck(s) }))),
   });
 }
 console.log(`\nSaved to ${path.relative(ROOT, out)}`);

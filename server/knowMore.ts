@@ -311,6 +311,8 @@ export interface KnowMoreSource {
   title: string | null;
   publisher: string | null;
   date: string | null;
+  // Its web address, for reading its page when a question is asked (see server/askPages.ts)
+  url?: string | null;
   // The text put in the Know more prompt: the one the verdict model saw
   text: string;
   // Every text of it a quote is looked for in (the text the model saw, the full one, the title)
@@ -321,6 +323,9 @@ export interface KnowMoreSource {
 export interface KnowMoreContext {
   claim: string;
   sources: KnowMoreSource[];
+  // The main text of each source's page read for a question so far, by source number; null for a
+  // page that gave none (see server/askPages.ts). Kept and forgotten with the check.
+  pages?: Map<number, string | null>;
 }
 
 /**
