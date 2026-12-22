@@ -96,28 +96,37 @@ changes the verdict.
 - **Know more.** A report whose answer cites sources shows a "Load background points" button.
   The server keeps the check's claim and numbered sources in memory for an hour. One
   gemini-3.5-flash-lite call (`POST /api/know-more`, no backup model) returns 3 to 5 points of
-  background, each with a word-for-word quote from one source. A quote of 8 or more words that is
-  one or two words off a sentence of its source is replaced by that sentence, unless a differing
-  word is a number, a name, a date or one like "not"
-  ([`server/quoteRepair.ts`](server/quoteRepair.ts)). A point is dropped when its quote
-  is still not in that source, or when a number, date or capitalised name in the point is not in its
+  background, each with a word-for-word quote from one source. A point is dropped when its quote
+  is not in that source, or when a number, date or capitalised name in the point is not in its
   quote ([`server/knowMore.ts`](server/knowMore.ts)).
 - **Ask about this claim.** Under the loaded points, a box takes a question of up to 300
-  characters (`POST /api/know-more/ask`). Only then, the server reads the pages of up to 3 of the
-  check's sources, those sharing the most words with the question, and gives the model up to 4,000
-  characters of each around the matching passages. A page that fails to load or is for subscribers
-  leaves its source with the short excerpt ([`server/askPages.ts`](server/askPages.ts)). A question
-  in another language than the sources, romanised Hindi included, is first translated into theirs
-  with one more short call, and the answer shows it as "Searched as: ..."
-  ([`server/askTranslate.ts`](server/askTranslate.ts)). The answer is 1 to 4 statements, each with a source
+  characters (`POST /api/know-more/ask`). The answer is 1 to 4 statements, each with a source
   number and a quote, checked the same way. The model marks each one as answering the question
-  or only related to it (to a "why" question, one whose quote gives no reason is always related); related ones are shown apart, and with no direct one the answer says so
-  first. If none holds up, the answer says the sources don't answer the question. A question off the claim's topic, or one asking to change the verdict, is
-  refused. Each check takes up to 5 questions, counting only
-  those the model answered or refused ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
+  or only related to it (to a "why" question, one whose quote gives no reason is always
+  related); related ones are shown apart, and with no direct one the answer says so first. If
+  none holds up, the answer says the sources don't answer the question. A question off the
+  claim's topic, or one asking to change the verdict, is refused. Each check takes up to 5
+  questions, counting only those the model answered or refused
+  ([`server/knowMoreAsk.ts`](server/knowMoreAsk.ts)).
+- **Full-page passages.** When a question is asked, and only then, the server reads the pages of
+  up to 3 of the check's sources, those sharing the most words with the question. The model gets
+  up to 4,000 characters of each: the opening and the passages with the question's words. A page
+  that fails to load or is for subscribers leaves its source with the short excerpt
+  ([`server/askPages.ts`](server/askPages.ts)).
+- **Questions in Hindi or Hinglish.** A question in another language than the sources, romanised
+  Hindi included, is first translated into theirs with one more short call. The passages are
+  picked and the question is answered from the translation, which the page shows as
+  "Searched as: ...". Quotes stay in the source's language. If the call fails, the question is
+  answered as asked ([`server/askTranslate.ts`](server/askTranslate.ts)).
+- **Near-miss quotes.** In points and answers only, a quote of 8 or more words that is at most 2
+  words off one whole sentence of the text the model was given for its source is replaced by that
+  sentence. It is dropped instead when a differing word is a number, a capitalised word, a date
+  or one like "not" or "only" ([`server/quoteRepair.ts`](server/quoteRepair.ts)). The quote
+  checks behind the verdict are unchanged and repair nothing.
 
 Both have per-IP limits ([`server/rateLimit.ts`](server/rateLimit.ts)). The evaluation below
-scores verdicts only and does not cover them.
+scores verdicts only and does not cover them; a small check of translated questions is in
+[`eval/RESULTS.md`](eval/RESULTS.md#ask-about-this-claim-23-december-2026).
 
 ## Why the server checks the model
 
@@ -260,6 +269,14 @@ harmful error: a true news page from 2024 rated Contradicted.[^harmful]
   ([`server/reverseImage.ts`](server/reverseImage.ts)).
 - Detector scores (Sightengine) are shown as signals, not proof, and are weaker on
   resized or re-shared media. Hindi is the only language besides English with its own handling.
+- **Answers to questions can miss.** The same question can be answered in one run and not in the
+  next. Of 17 Hindi and Hinglish questions asked on 23 December 2026 (3 different questions about
+  2 checks), 14 got a direct answer, 1 only related statements and 2 no answer. Answers are quotes
+  in the source's language, not translated back.
+- **Questions see part of a page.** At most 3 pages are read, and a page that refuses the server
+  leaves only its excerpt.
+- **Most miscopied quotes are still dropped.** A near-miss quote is repaired only against a whole
+  sentence, and never when a Hindi word differs, since Hindi has no capitals to tell a name by.
 - The server doesn't yet tell a party's denial about its own conduct (which isn't independent
   proof) from a denial about what that party itself said or issued (which is usually the best
   evidence).

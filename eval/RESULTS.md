@@ -1,10 +1,10 @@
 # Evaluation results
 
-Verdicts from the replays the README reports, one row per item. The items, their expected
-verdicts and the scoring rules are in [`claims.json`](claims.json); the runner is
-[`run.ts`](run.ts). Each run replayed every item's saved search, fact-check and page-read answers
-(its tape) and made no live search calls; the models answered live. The tapes, server logs and
-source texts are not in the repository.
+Verdicts from the replays the README reports, one row per item, and a small check of answers to
+readers' questions. The items, their expected verdicts and the scoring rules are in
+[`claims.json`](claims.json); the runner is [`run.ts`](run.ts). Each run replayed every item's
+saved search, fact-check and page-read answers (its tape) and made no live search calls; the
+models answered live. The tapes, server logs and source texts are not in the repository.
 
 Outcomes: **pass** (verdict in `expected`), **miss** (neither expected nor forbidden),
 **harmful** (verdict in `must_not`), **error** (no model answered) and **timeout** (no response
@@ -133,6 +133,38 @@ was invalid (the computer slept during it, which stretched the timers).
 | 2026-12-02 | r16 | real | Misleading, Contradicted | Unverified | miss | gemini-3.5-flash-lite |
 | 2026-12-02 | r17 | real | Supported | Supported | pass | gemini-3.5-flash-lite |
 | 2026-12-02 | r18 | real | Unverified, Misleading, Contradicted | Unverified | pass | gemini-3.5-flash-lite |
+
+## Ask about this claim, 23 December 2026
+
+Questions about r27 and r10, asked with [`ask.ts`](ask.ts) after replaying each check from its
+tape (0 live searches). They test the answers to questions, not verdicts. gemini-3.5-flash-lite
+translated and answered them.
+
+| Run | Item | Question in | Asked | Direct answer | Only related | No answer |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1, before the translator's final wording | r27 | Hindi | 3 | 3 | 0 | 0 |
+| 1 | r27 | Hinglish | 2 | 1 | 0 | 1 |
+| 2, commit 79846ad | r27 | Hindi | 3 | 2 | 1 | 0 |
+| 2 | r27 | Hinglish | 2 | 2 | 0 | 0 |
+| 2 | r10 | Hindi | 1 | 1 | 0 | 0 |
+| 2 | r27 | English | 1 | 1 | 0 | 0 |
+| 3, `--cases`, commit 13b9be7 | r27 | Hindi | 1 | 0 | 0 | 1 |
+| 3 | r27 | Hinglish | 1 | 1 | 0 | 0 |
+| 3 | r10 | Hindi | 1 | 1 | 0 | 0 |
+| 4, `--cases`, commit 9cc887d | r27 | Hindi | 1 | 1 | 0 | 0 |
+| 4 | r27 | Hinglish | 1 | 1 | 0 | 0 |
+| 4 | r10 | Hindi | 1 | 1 | 0 | 0 |
+
+- **Translation.** All 17 Hindi and Hinglish questions were translated and shown as "Searched
+  as: ..."; the English one was not. "cargo pe rok kisne lagayi?" was searched as "Who stopped
+  the cargo?" 5 times and "Who put a ban on cargo?" once, the time it got no answer.
+- **Full-page passages.** All 20 quotes shown were on their source's own page. For r10, 2 of the
+  3 pages refused the server (HTTP 403), so those sources kept their excerpts.
+- **Near-miss quotes.** In run 3 the model wrote "Vessel owners say" for "Vessel operators say",
+  and the statement was dropped. The repair was added after that run, and turns that quote into
+  the source's sentence. Run 4 needed no repair. Two older logged near misses are still dropped,
+  each for a number that differs. The repair covers Know more points and answers only; the quote
+  checks behind the verdicts above are unchanged.
 
 ## Notes
 
