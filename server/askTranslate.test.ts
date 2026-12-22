@@ -108,16 +108,18 @@ test("the question and titles go to the translator as data, and cannot end their
   assert.match(ASK_TRANSLATE_PROMPT, /Never answer the question/);
 });
 
-test("a translated question takes two of a visitor's calls, and none is made past the limit", async () => {
+test("a translated question takes one of a visitor's questions, like any other", async () => {
   const limiter = createRateLimiter({ ...knowMoreAskRateLimitConfigFromEnv({}), perMinute: 3 }, () => Date.UTC(2026, 0, 5, 12));
-  // As the endpoint does: one for the question, one more right before a translation call
+  // As the endpoint does: one for the question, whatever calls answering it takes
+  let translations = 0;
   const put = async (q: string) => {
     if (!limiter.check("10.0.0.1").allowed) return "refused";
-    const r = await questionToAnswer(q, english, async () => (limiter.check("10.0.0.1").allowed ? { question: "Who closed the bridge?" } : null));
+    const r = await questionToAnswer(q, english, async () => (translations++, { question: "Who closed the bridge?" }));
     return r.searchedAs === null ? "as asked" : "translated";
   };
-  assert.deepEqual([await put(HINDI_QUESTION), await put(HINDI_QUESTION), await put(HINDI_QUESTION)], ["translated", "as asked", "refused"]);
-  const other = createRateLimiter({ ...knowMoreAskRateLimitConfigFromEnv({}), perMinute: 1 }, () => 0);
-  assert.equal(other.check("10.0.0.2").allowed, true);
-  assert.match(other.check("10.0.0.2").message ?? "", /a translated one counts as two/);
+  const asked = [await put(HINDI_QUESTION), await put("Who closed the bridge?"), await put(ROMAN_QUESTION), await put(HINDI_QUESTION)];
+  // The last one the visitor has left is translated too
+  assert.deepEqual(asked, ["translated", "as asked", "translated", "refused"]);
+  assert.equal(translations, 2);
+  assert.match(limiter.check("10.0.0.1").message ?? "", /^Too many questions about checks in a row: the limit is 3 a minute/);
 });

@@ -5950,16 +5950,15 @@ async function loadKnowMore(context: KnowMoreContext): Promise<{ points: Array<{
  * A follow-up question about a checked claim (see server/knowMoreAsk.ts): one Know more Gemini
  * call with the check's numbered sources, up to three of them with text from their own pages, and
  * the question. A question in another language than the sources is first translated into theirs
- * (see server/askTranslate.ts), when `mayTranslate`, asked right before that call, allows it: the
- * translation is then what is answered, and is returned as `searchedAs`. Returns the answer with
+ * (see server/askTranslate.ts): the translation is then what is answered, and is returned as
+ * `searchedAs`. Returns the answer with
  * the statements kept by the checks, or a refusal (model null when it was refused in code, without
  * an answering call), or null when Gemini gave no usable answer. The question is not logged.
  * Nothing here reads or changes the check's verdict.
  */
 async function askKnowMore(
   context: KnowMoreContext,
-  asked: string,
-  mayTranslate: () => boolean
+  asked: string
 ): Promise<{ answer: KnowMoreAnswer; model: string | null; searchedAs: string | null } | null> {
   // A question that asks to change the verdict or set aside the rules is refused without a call
   const refusal = questionRefusal(asked);
@@ -5971,7 +5970,7 @@ async function askKnowMore(
     console.warn("[Know more ask] No Gemini key is set, so no question can be answered.");
     return null;
   }
-  const { question, searchedAs } = await questionToAnswer(asked, context, (userMessage, why) => translateQuestion(userMessage, why, mayTranslate));
+  const { question, searchedAs } = await questionToAnswer(asked, context, translateQuestion);
   // The refusals' patterns are English, so a translation is looked at again
   const refusedNow = searchedAs === null ? null : questionRefusal(question);
   if (refusedNow) {
@@ -6018,16 +6017,12 @@ async function askKnowMore(
  * cools the model down for the answering call that follows, which is then made with the question
  * as asked. Neither the question nor its translation is logged.
  */
-async function translateQuestion(userMessage: string, why: "script" | "words", allowed: () => boolean): Promise<unknown> {
+async function translateQuestion(userMessage: string, why: "script" | "words"): Promise<unknown> {
   const model = GEMINI_RELIABLE_MODEL;
   const asIs = "the question is answered as asked";
   const keyIdx = geminiPool.keys.findIndex((_key, i) => !directCallCooling(cooldowns, "gemini", "question translator", model, i));
   if (keyIdx === -1) {
     console.log(`[Know more ask] Not translated: ${model} is cooling down; ${asIs}.`);
-    return null;
-  }
-  if (!allowed()) {
-    console.log(`[Know more ask] Not translated: the visitor's limit leaves no room for a second call; ${asIs}.`);
     return null;
   }
   const startedAt = Date.now();
@@ -10362,9 +10357,9 @@ async function startServer() {
   // know_more_id and the question. The question is not stored or logged. At most
   // KNOW_MORE_ASK_PER_CHECK questions per check, counting only those the model replied to (see
   // questionCounts), and a per-IP limit of its own, apart from /api/verify's and the background
-  // points', which counts every try since each may cost a model call, and a question that is
-  // translated first twice, for its two calls (with no room left for the second, it is answered as
-  // asked). A question refused for the per-check limit is not counted against the IP's.
+  // points', which counts every try since each may cost a model call; a question that is
+  // translated first counts once, like any other. A question refused for the per-check limit is
+  // not counted against the IP's.
   const knowMoreAskRateLimiter = createRateLimiter(knowMoreAskRateLimitConfigFromEnv());
   app.post(["/know-more/ask", "/api/know-more/ask"], async (req: Request, res: Response) => {
     if (!KNOW_MORE_ENABLED) return res.status(404).json({ detail: "Questions about a check are not turned on on this server." });
@@ -10382,14 +10377,13 @@ async function startServer() {
     if (place === "limit") {
       return res.status(429).json({ detail: `You have asked all ${KNOW_MORE_ASK_PER_CHECK} questions this check allows.`, limit: "per_check" });
     }
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
-    const verdict = knowMoreAskRateLimiter.check(ip);
+    const verdict = knowMoreAskRateLimiter.check(req.ip || req.socket.remoteAddress || "unknown");
     if (!verdict.allowed) {
       knowMoreStore.endQuestion(id, false);
       res.setHeader("Retry-After", String(verdict.retryAfterSeconds));
       return res.status(429).json({ detail: verdict.message, limit: verdict.limit, retry_after_seconds: verdict.retryAfterSeconds });
     }
-    const asked = await askKnowMore(context, question, () => knowMoreAskRateLimiter.check(ip).allowed).catch((err: any) => {
+    const asked = await askKnowMore(context, question).catch((err: any) => {
       console.error("[Know more ask] Error:", err);
       return null;
     });
