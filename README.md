@@ -13,7 +13,7 @@ are in eval/RESULTS.md. -->
 
 ## Demo video
 
-[![Watch the demo](docs/demo-thumb.png)](https://youtu.be/DVHERB6ipf8)
+[![Watch the demo](docs/demo-thumb.png)](https://youtu.be/orNtcWsDtJg)
 
 ## What it does
 
